@@ -1,0 +1,181 @@
+import { invoke, Channel } from '@tauri-apps/api/core';
+
+export interface UserProfile {
+  id: number;
+  display_name: string;
+  email: string;
+  avatar: string | null;
+}
+
+export interface DriveInfo {
+  id: number;
+  name: string;
+  size: number;
+  used_size: number;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  color: string | null;
+  is_predefined: boolean;
+}
+
+export interface FileCategoryRef {
+  category_id?: number | null;
+  id?: number | null;
+}
+
+export interface FileItem {
+  id: number;
+  name: string;
+  sorted_name?: string | null;
+  path?: string | null;
+  type: 'dir' | 'file' | string;
+  parent_id?: number | null;
+  size?: number | null;
+  created_at?: number | null;
+  last_modified_at?: number | null;
+  has_thumbnail: boolean;
+  mime_type?: string | null;
+  extension_type?: string | null;
+  is_favorite: boolean;
+  color?: string | null;
+  categories: FileCategoryRef[];
+  etag?: string | null;
+}
+
+export interface PagedFiles {
+  files: FileItem[];
+  cursor: string | null;
+  has_more: boolean;
+}
+
+export interface PinnedSpace {
+  folder_id: number;
+  label: string;
+  color: string;
+  sort_order: number;
+}
+
+export interface UserPreferences {
+  theme: 'dark' | 'light' | 'system' | string;
+  accent: string;
+  card_width: number;
+  card_aspect: '16:10' | '1:1' | string;
+  show_size: boolean;
+  show_date: boolean;
+  show_categories: boolean;
+  show_extension: boolean;
+  default_view: 'grid' | 'list' | string;
+  double_click_action: 'quicklook' | 'download_open' | string;
+  conflict_policy: 'rename' | 'version' | 'error' | string;
+  download_dir: string;
+  thumb_cache_mb: number;
+  shortcuts: Record<string, string>;
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  drive_id: number;
+}
+
+export interface CacheStats {
+  disk_bytes: number;
+  limit_mb: number;
+}
+
+export interface QuickLookInfo {
+  preview_url: string;
+  media_url: string;
+}
+
+export interface TextPreviewResult {
+  too_large: boolean;
+  size: number;
+  content: string | null;
+}
+
+export interface BulkResult {
+  succeeded: number[];
+  failed: [number, string][];
+}
+
+export type TransferEvent =
+  | { event: 'Started'; data: { id: string; name: string; kind: string; total: number } }
+  | { event: 'Progress'; data: { id: string; name: string; kind: string; loaded: number; total: number } }
+  | { event: 'Completed'; data: { id: string; saved_path: string | null } }
+  | { event: 'Failed'; data: { id: string; error: string } }
+  | { event: 'Cancelled'; data: { id: string } };
+
+export const api = {
+  authStatus: () => invoke<AuthStatus>('auth_status'),
+  authSaveToken: (token: string) => invoke<[UserProfile, DriveInfo]>('auth_save_token', { token }),
+  authClearToken: () => invoke<void>('auth_clear_token'),
+  getProfile: () => invoke<UserProfile>('get_profile'),
+  getDriveInfo: () => invoke<DriveInfo>('get_drive_info'),
+  listFolder: (dirId: number, orderBy: string, orderDir: string, forceRefresh = false) =>
+    invoke<PagedFiles>('list_folder', { dirId, orderBy, orderDir, forceRefresh }),
+  listSpecialView: (view: string, categoryId?: number | null) =>
+    invoke<PagedFiles>('list_special_view', { view, categoryId: categoryId ?? null }),
+  searchFiles: (query: string, scope?: string | null) =>
+    invoke<PagedFiles>('search_files', { query, scope: scope ?? null }),
+  listCategories: () => invoke<Category[]>('list_categories'),
+  getQuicklookInfo: (fileId: number) => invoke<QuickLookInfo>('get_quicklook_info', { fileId }),
+  readTextPreview: (fileId: number, size: number) =>
+    invoke<TextPreviewResult>('read_text_preview', { fileId, size }),
+  createFolder: (parentId: number, name: string) =>
+    invoke<FileItem>('create_folder', { parentId, name }),
+  renameItem: (fileId: number, name: string) => invoke<void>('rename_item', { fileId, name }),
+  moveItems: (fileIds: number[], destDirId: number) =>
+    invoke<BulkResult>('move_items', { fileIds, destDirId }),
+  copyItems: (fileIds: number[], destDirId: number) =>
+    invoke<BulkResult>('copy_items', { fileIds, destDirId }),
+  duplicateItem: (fileId: number, name?: string | null) =>
+    invoke<FileItem>('duplicate_item', { fileId, name: name ?? null }),
+  trashItems: (fileIds: number[]) => invoke<BulkResult>('trash_items', { fileIds }),
+  toggleFavorite: (fileId: number, favorite: boolean) =>
+    invoke<void>('toggle_favorite', { fileId, favorite }),
+  setItemCategory: (fileId: number, categoryId: number, assign: boolean) =>
+    invoke<void>('set_item_category', { fileId, categoryId, assign }),
+  uploadLocalPaths: (
+    transferId: string,
+    paths: string[],
+    destDirId: number,
+    onEvent: (ev: TransferEvent) => void,
+  ) => {
+    const channel = new Channel<TransferEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>('upload_local_paths', { transferId, paths, destDirId, onEvent: channel });
+  },
+  downloadItems: (
+    transferId: string,
+    items: [number, string, boolean][],
+    onEvent: (ev: TransferEvent) => void,
+  ) => {
+    const channel = new Channel<TransferEvent>();
+    channel.onmessage = onEvent;
+    return invoke<string>('download_items', { transferId, items, onEvent: channel });
+  },
+  downloadAndOpen: (
+    transferId: string,
+    fileId: number,
+    name: string,
+    onEvent: (ev: TransferEvent) => void,
+  ) => {
+    const channel = new Channel<TransferEvent>();
+    channel.onmessage = onEvent;
+    return invoke<string>('download_and_open', { transferId, fileId, name, onEvent: channel });
+  },
+  cancelTransfer: (transferId: string) => invoke<boolean>('cancel_transfer', { transferId }),
+  getPreferences: () => invoke<UserPreferences>('get_preferences'),
+  savePreferences: (prefs: UserPreferences) => invoke<void>('save_preferences', { prefs }),
+  getPinnedSpaces: () => invoke<PinnedSpace[]>('get_pinned_spaces'),
+  savePinnedSpaces: (spaces: PinnedSpace[]) => invoke<void>('save_pinned_spaces', { spaces }),
+  getCacheStats: () => invoke<CacheStats>('get_cache_stats'),
+  clearThumbCache: () => invoke<number>('clear_thumb_cache'),
+};
+
+export function thumbUrl(fileId: number, width = 360, height = 240): string {
+  return `kdrive-thumb://localhost/${fileId}?w=${width}&h=${height}`;
+}

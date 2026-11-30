@@ -1,0 +1,56 @@
+import { Menu } from '@base-ui/react/menu';
+import { IconArrowsSort, IconCheck, IconChevronDown } from '@tabler/icons-react';
+import { useDriveStore, type SortField } from '../stores/driveStore';
+
+const SORT_OPTIONS: { field: SortField; label: string }[] = [
+  { field: 'last_modified_at', label: 'Modifié' },
+  { field: 'name', label: 'Nom' },
+  { field: 'size', label: 'Taille' },
+  { field: 'type', label: 'Type' },
+];
+
+export function SubHeaderBar() {
+  const sortBy = useDriveStore((s) => s.sortBy);
+  const sortDir = useDriveStore((s) => s.sortDir);
+  const setSort = useDriveStore((s) => s.setSort);
+  const itemsCount = useDriveStore((s) => s.items.length);
+  const selectedCount = useDriveStore((s) => s.selectedIds.size);
+
+  const currentLabel = SORT_OPTIONS.find((o) => o.field === sortBy)?.label ?? 'Modifié';
+
+  return (
+    <div className="px-6 pt-3 pb-2 flex items-center gap-3 shrink-0">
+      <Menu.Root>
+        <Menu.Trigger className="h-7 px-2.5 rounded-[8px] bg-surface border border-border-subtle hover:border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1.5 transition-colors cursor-pointer">
+          <IconArrowsSort size={13} stroke={1.75} />
+          <span>{currentLabel}</span>
+          <span className="text-ink-muted">{sortDir === 'desc' ? '↓' : '↑'}</span>
+          <IconChevronDown size={13} stroke={1.75} className="text-ink-muted" />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner sideOffset={6} align="start">
+            <Menu.Popup className="z-40 min-w-40 rounded-[12px] bg-surface border border-border-default p-1 shadow-xl">
+              {SORT_OPTIONS.map((opt) => (
+                <Menu.Item
+                  key={opt.field}
+                  onClick={() => void setSort(opt.field)}
+                  className="flex items-center justify-between px-2.5 py-1.5 rounded-[8px] text-[13px] text-ink-secondary hover:bg-surface-hover hover:text-ink cursor-pointer outline-none"
+                >
+                  <span>{opt.label}</span>
+                  {sortBy === opt.field && <IconCheck size={14} stroke={1.75} className="text-ink" />}
+                </Menu.Item>
+              ))}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+
+      <div className="h-px flex-1 bg-border-subtle" />
+
+      <div className="text-[11.5px] text-ink-muted tabular-data">
+        {selectedCount > 0 ? `${selectedCount} sélectionné(s) · ` : ''}
+        {itemsCount} élément{itemsCount > 1 ? 's' : ''}
+      </div>
+    </div>
+  );
+}
