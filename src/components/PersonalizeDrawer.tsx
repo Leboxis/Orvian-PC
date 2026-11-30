@@ -142,7 +142,7 @@ export function PersonalizeDrawer() {
             <div className="flex items-center justify-between">
               <span className="text-[13px] text-ink-secondary">Format miniature</span>
               <div className="flex gap-1.5">
-                {(['16:10', '1:1'] as const).map((ratio) => (
+                {(['4:3', '16:10', '1:1'] as const).map((ratio) => (
                   <button
                     key={ratio}
                     type="button"

@@ -146,12 +146,16 @@ export const FileCard = memo(function FileCard({
     >
       <div
         className={`relative w-full overflow-hidden rounded-[9px] bg-tray flex items-center justify-center ${
-          aspect === '1:1' ? 'aspect-square' : 'aspect-[16/10]'
+          aspect === '1:1'
+            ? 'aspect-square'
+            : aspect === '16:10'
+              ? 'aspect-[16/10]'
+              : 'aspect-[4/3]'
         }`}
       >
         {isDir ? (
           <IconFolderFilled
-            size={42}
+            size={48}
             style={{ color: color || 'var(--user-accent)' }}
             className="transition-transform duration-120 group-hover:scale-105"
           />
@@ -196,8 +200,8 @@ export const FileCard = memo(function FileCard({
             {!isDir ? formatBytes(size) : '\u00A0'}
           </div>
         )}
-        {resolvedCats.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap justify-center gap-1">
+        {showCategories && (
+          <div className="mt-1.5 min-h-[22px] flex flex-wrap items-center justify-center gap-1">
             {resolvedCats.map((cat) => (
               <span
                 key={cat.id}

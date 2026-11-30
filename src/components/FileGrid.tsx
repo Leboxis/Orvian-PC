@@ -76,10 +76,15 @@ export function FileGrid({
 
   const estimatedRowHeight = useMemo(() => {
     const cardW = (containerWidth - gap * (cols - 1)) / cols;
-    const thumbH = prefs.card_aspect === '1:1' ? cardW : cardW * 0.625;
-    const metaH = 44 + (prefs.show_size || prefs.show_date ? 18 : 0) + (prefs.show_categories ? 22 : 0);
-    return Math.max(140, Math.round(thumbH + metaH + gap));
-  }, [containerWidth, cols, prefs.card_aspect, prefs.show_size, prefs.show_date, prefs.show_categories]);
+    const thumbH =
+      prefs.card_aspect === '1:1'
+        ? cardW
+        : prefs.card_aspect === '16:10'
+          ? cardW * 0.625
+          : cardW * 0.75;
+    const metaH = 44 + (prefs.show_size ? 18 : 0) + (prefs.show_categories ? 28 : 0);
+    return Math.max(150, Math.round(thumbH + metaH + gap));
+  }, [containerWidth, cols, prefs.card_aspect, prefs.show_size, prefs.show_categories]);
 
   const virtualizer = useVirtualizer({
     count: rowCount,

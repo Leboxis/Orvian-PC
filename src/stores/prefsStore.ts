@@ -5,7 +5,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   theme: 'dark',
   accent: '#FF007A',
   card_width: 200,
-  card_aspect: '16:10',
+  card_aspect: '4:3',
   show_size: true,
   show_date: false,
   show_categories: true,

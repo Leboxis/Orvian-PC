@@ -69,7 +69,7 @@ export interface UserPreferences {
   theme: 'dark' | 'light' | 'system' | string;
   accent: string;
   card_width: number;
-  card_aspect: '16:10' | '1:1' | string;
+  card_aspect: '4:3' | '16:10' | '1:1' | string;
   show_size: boolean;
   show_date: boolean;
   show_categories: boolean;

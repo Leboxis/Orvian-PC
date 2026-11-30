@@ -77,7 +77,7 @@ impl Default for UserPreferences {
             theme: "dark".into(),
             accent: "#FF007A".into(),
             card_width: 200,
-            card_aspect: "16:10".into(),
+            card_aspect: "4:3".into(),
             show_size: true,
             show_date: false,
             show_categories: true,
