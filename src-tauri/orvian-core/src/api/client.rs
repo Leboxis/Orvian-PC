@@ -1,0 +1,636 @@
+use crate::api::models::*;
+use crate::error::AppError;
+use crate::DRIVE_ID;
+use reqwest::{Client, Method, RequestBuilder, Response};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::sync::RwLock;
+use std::time::Duration;
+
+const FILE_WITH_FIELDS: &str = "categories,is_favorite,capabilities";
+
+pub struct KDriveClient {
+    base_url: String,
+    http: Client,
+    token: RwLock<Option<String>>,
+}
+
+impl KDriveClient {
+    pub fn new(base_url: String, token: Option<String>) -> Result<Self, AppError> {
+        let http = Client::builder()
+            .gzip(true)
+            .brotli(true)
+            .pool_max_idle_per_host(12)
+            .build()?;
+        Ok(Self {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            http,
+            token: RwLock::new(token),
+        })
+    }
+
+    pub fn set_token(&self, token: Option<String>) {
+        if let Ok(mut guard) = self.token.write() {
+            *guard = token;
+        }
+    }
+
+    pub fn token(&self) -> Option<String> {
+        self.token.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn http(&self) -> &Client {
+        &self.http
+    }
+
+    pub fn authed(&self, method: Method, path: &str) -> Result<RequestBuilder, AppError> {
+        let tok = self.token().ok_or(AppError::AuthRequired)?;
+        let url = format!("{}{}", self.base_url, path);
+        Ok(self.http.request(method, url).bearer_auth(tok))
+    }
+
+    async fn parse_envelope<T: DeserializeOwned>(
+        &self,
+        resp: Response,
+    ) -> Result<(T, Option<String>, bool), AppError> {
+        let status = resp.status().as_u16();
+        if status == 401 {
+            return Err(AppError::AuthRequired);
+        }
+        let raw: Value = resp.json().await?;
+        let env: ApiEnvelope<Value> =
+            serde_json::from_value(raw).map_err(|e| AppError::Network(e.to_string()))?;
+
+        match env.result.as_str() {
+            "success" => {
+                let data_val = env.data.unwrap_or(Value::Null);
+                let data: T = serde_json::from_value(data_val)
+                    .map_err(|e| AppError::Network(format!("Decode error: {e}")))?;
+                Ok((data, env.cursor, env.has_more.unwrap_or(false)))
+            }
+            "asynchronous" => {
+                let uuid = env
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("uuid"))
+                    .and_then(|u| u.as_str())
+                    .ok_or_else(|| AppError::Network("Missing async task uuid".into()))?
+                    .to_string();
+                let resolved = self.poll_async_task(&uuid).await?;
+                let data: T = serde_json::from_value(resolved)
+                    .map_err(|e| AppError::Network(format!("Async decode error: {e}")))?;
+                Ok((data, None, false))
+            }
+            _ => {
+                let err = env.error.unwrap_or(ApiErrorBody {
+                    code: format!("http_{status}"),
+                    description: "Unknown Infomaniak API error".into(),
+                });
+                Err(AppError::Api {
+                    code: err.code,
+                    description: err.description,
+                    status,
+                })
+            }
+        }
+    }
+
+    pub async fn poll_async_task(&self, task_uuid: &str) -> Result<Value, AppError> {
+        let mut delay_ms = 250u64;
+        for _ in 0..80 {
+            let resp = self
+                .authed(Method::GET, &format!("/1/async/tasks/{task_uuid}"))?
+                .send()
+                .await?;
+            let (task, _, _): (AsyncTask, _, _) = Box::pin(self.parse_envelope(resp)).await?;
+            match task.status.as_str() {
+                "executed" => return Ok(task.response.unwrap_or(Value::Null)),
+                "failed" => {
+                    let err = task.error.unwrap_or(ApiErrorBody {
+                        code: "async_failed".into(),
+                        description: "Asynchronous task failed".into(),
+                    });
+                    return Err(AppError::Api {
+                        code: err.code,
+                        description: err.description,
+                        status: 500,
+                    });
+                }
+                _ => {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    delay_ms = (delay_ms * 2).min(2000);
+                }
+            }
+        }
+        Err(AppError::Network("Async task polling timed out".into()))
+    }
+
+    pub async fn get_profile(&self) -> Result<UserProfile, AppError> {
+        let resp = self.authed(Method::GET, "/2/profile")?.send().await?;
+        let (profile, _, _) = self.parse_envelope(resp).await?;
+        Ok(profile)
+    }
+
+    pub async fn get_drive_info(&self) -> Result<DriveInfo, AppError> {
+        let resp = self
+            .authed(Method::GET, &format!("/2/drive/{DRIVE_ID}"))?
+            .send()
+            .await?;
+        let (info, _, _) = self.parse_envelope(resp).await?;
+        Ok(info)
+    }
+
+    pub async fn list_directory(
+        &self,
+        dir_id: u64,
+        cursor: Option<&str>,
+        limit: u32,
+        order_by: &str,
+        order_dir: &str,
+    ) -> Result<PagedFiles, AppError> {
+        let mut req = self
+            .authed(
+                Method::GET,
+                &format!("/3/drive/{DRIVE_ID}/files/{dir_id}/files"),
+            )?
+            .query(&[
+                ("with", FILE_WITH_FIELDS),
+                ("limit", &limit.to_string()),
+                ("order_by", order_by),
+                (&format!("order_for[{order_by}]"), order_dir),
+            ]);
+        if let Some(c) = cursor {
+            req = req.query(&[("cursor", c)]);
+        }
+        let (files, next_cursor, has_more) = self.parse_envelope(req.send().await?).await?;
+        Ok(PagedFiles {
+            files,
+            cursor: next_cursor,
+            has_more,
+        })
+    }
+
+    pub async fn get_file(&self, file_id: u64) -> Result<FileItem, AppError> {
+        let resp = self
+            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/{file_id}"))?
+            .query(&[("with", FILE_WITH_FIELDS)])
+            .send()
+            .await?;
+        let (item, _, _) = self.parse_envelope(resp).await?;
+        Ok(item)
+    }
+
+    pub async fn list_special(
+        &self,
+        endpoint: &str,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<PagedFiles, AppError> {
+        let mut req = self
+            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/{endpoint}"))?
+            .query(&[("with", FILE_WITH_FIELDS), ("limit", &limit.to_string())]);
+        if let Some(c) = cursor {
+            req = req.query(&[("cursor", c)]);
+        }
+        let (files, next_cursor, has_more) = self.parse_envelope(req.send().await?).await?;
+        Ok(PagedFiles {
+            files,
+            cursor: next_cursor,
+            has_more,
+        })
+    }
+
+    pub async fn list_categories(&self) -> Result<Vec<Category>, AppError> {
+        let resp = self
+            .authed(Method::GET, &format!("/2/drive/{DRIVE_ID}/categories"))?
+            .send()
+            .await?;
+        let (cats, _, _) = self.parse_envelope(resp).await?;
+        Ok(cats)
+    }
+
+    pub async fn list_category_files(
+        &self,
+        cat_id: u64,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<PagedFiles, AppError> {
+        self.list_special(&format!("categories/{cat_id}/files"), cursor, limit)
+            .await
+    }
+
+    pub async fn search_files(
+        &self,
+        query: &str,
+        scope: Option<&str>,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<PagedFiles, AppError> {
+        let path = match scope {
+            Some("favorites") => format!("/3/drive/{DRIVE_ID}/files/search/favorites"),
+            Some("trash") => format!("/3/drive/{DRIVE_ID}/files/search/trash"),
+            Some("shared_with_me") => format!("/3/drive/{DRIVE_ID}/files/search/shared_with_me"),
+            _ => format!("/3/drive/{DRIVE_ID}/files/search"),
+        };
+        let mut req = self.authed(Method::GET, &path)?.query(&[
+            ("query", query),
+            ("with", FILE_WITH_FIELDS),
+            ("limit", &limit.to_string()),
+        ]);
+        if let Some(c) = cursor {
+            req = req.query(&[("cursor", c)]);
+        }
+        let (files, next_cursor, has_more) = self.parse_envelope(req.send().await?).await?;
+        Ok(PagedFiles {
+            files,
+            cursor: next_cursor,
+            has_more,
+        })
+    }
+
+    pub async fn list_activities(
+        &self,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<(Vec<Value>, Option<String>, bool), AppError> {
+        let mut req = self
+            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/activities"))?
+            .query(&[("limit", &limit.to_string())]);
+        if let Some(c) = cursor {
+            req = req.query(&[("cursor", c)]);
+        }
+        self.parse_envelope(req.send().await?).await
+    }
+
+    pub async fn create_directory(&self, parent_id: u64, name: &str) -> Result<FileItem, AppError> {
+        let resp = self
+            .authed(
+                Method::POST,
+                &format!("/3/drive/{DRIVE_ID}/files/{parent_id}/directory"),
+            )?
+            .json(&json!({ "name": name }))
+            .send()
+            .await?;
+        let (item, _, _) = self.parse_envelope(resp).await?;
+        Ok(item)
+    }
+
+    pub async fn rename_file(&self, file_id: u64, name: &str) -> Result<Value, AppError> {
+        let resp = self
+            .authed(
+                Method::POST,
+                &format!("/2/drive/{DRIVE_ID}/files/{file_id}/rename"),
+            )?
+            .json(&json!({ "name": name }))
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
+    pub async fn move_file(
+        &self,
+        file_id: u64,
+        dest_dir_id: u64,
+        conflict: &str,
+    ) -> Result<Value, AppError> {
+        let resp = self
+            .authed(
+                Method::POST,
+                &format!("/3/drive/{DRIVE_ID}/files/{file_id}/move/{dest_dir_id}"),
+            )?
+            .json(&json!({ "conflict": conflict }))
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
+    pub async fn copy_file(&self, file_id: u64, dest_dir_id: u64) -> Result<FileItem, AppError> {
+        let resp = self
+            .authed(
+                Method::POST,
+                &format!("/3/drive/{DRIVE_ID}/files/{file_id}/copy/{dest_dir_id}"),
+            )?
+            .send()
+            .await?;
+        let (item, _, _) = self.parse_envelope(resp).await?;
+        Ok(item)
+    }
+
+    pub async fn duplicate_file(&self, file_id: u64, name: Option<&str>) -> Result<FileItem, AppError> {
+        let mut req = self.authed(
+            Method::POST,
+            &format!("/3/drive/{DRIVE_ID}/files/{file_id}/duplicate"),
+        )?;
+        if let Some(n) = name {
+            req = req.json(&json!({ "name": n }));
+        }
+        let (item, _, _) = self.parse_envelope(req.send().await?).await?;
+        Ok(item)
+    }
+
+    pub async fn trash_file(&self, file_id: u64) -> Result<Value, AppError> {
+        let resp = self
+            .authed(Method::DELETE, &format!("/2/drive/{DRIVE_ID}/files/{file_id}"))?
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
+    pub async fn set_favorite(&self, file_id: u64, favorite: bool) -> Result<Value, AppError> {
+        let method = if favorite { Method::POST } else { Method::DELETE };
+        let resp = self
+            .authed(
+                method,
+                &format!("/2/drive/{DRIVE_ID}/files/{file_id}/favorite"),
+            )?
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
+    pub async fn set_file_category(
+        &self,
+        file_id: u64,
+        cat_id: u64,
+        assign: bool,
+    ) -> Result<Value, AppError> {
+        let method = if assign { Method::POST } else { Method::DELETE };
+        let resp = self
+            .authed(
+                method,
+                &format!("/2/drive/{DRIVE_ID}/files/{file_id}/categories/{cat_id}"),
+            )?
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
+    pub async fn build_archive(&self, file_ids: &[u64]) -> Result<ArchiveRef, AppError> {
+        let resp = self
+            .authed(Method::POST, &format!("/3/drive/{DRIVE_ID}/files/archives"))?
+            .json(&json!({ "files": file_ids }))
+            .send()
+            .await?;
+        let (archive, _, _) = self.parse_envelope(resp).await?;
+        Ok(archive)
+    }
+
+    pub async fn fetch_thumbnail(
+        &self,
+        file_id: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<(Vec<u8>, String), AppError> {
+        let resp = self
+            .authed(
+                Method::GET,
+                &format!("/2/drive/{DRIVE_ID}/files/{file_id}/thumbnail"),
+            )?
+            .query(&[("width", width.to_string()), ("height", height.to_string())])
+            .send()
+            .await?;
+        if resp.status().as_u16() == 401 {
+            return Err(AppError::AuthRequired);
+        }
+        if !resp.status().is_success() {
+            return Err(AppError::Api {
+                code: "thumbnail_error".into(),
+                description: format!("HTTP {}", resp.status()),
+                status: resp.status().as_u16(),
+            });
+        }
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let bytes = resp.bytes().await?.to_vec();
+        Ok((bytes, ct))
+    }
+
+    pub async fn upload_direct(
+        &self,
+        parent_id: u64,
+        file_name: &str,
+        conflict: &str,
+        bytes: Vec<u8>,
+    ) -> Result<FileItem, AppError> {
+        let total_size = bytes.len();
+        let resp = self
+            .authed(Method::POST, &format!("/3/drive/{DRIVE_ID}/upload"))?
+            .query(&[
+                ("directory_id", parent_id.to_string()),
+                ("file_name", file_name.to_string()),
+                ("total_size", total_size.to_string()),
+                ("conflict", conflict.to_string()),
+            ])
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes)
+            .send()
+            .await?;
+        let (item, _, _) = self.parse_envelope(resp).await?;
+        Ok(item)
+    }
+
+    pub async fn start_upload_session(
+        &self,
+        parent_id: u64,
+        file_name: &str,
+        total_size: u64,
+        total_chunks: u32,
+        conflict: &str,
+    ) -> Result<UploadSession, AppError> {
+        let resp = self
+            .authed(
+                Method::POST,
+                &format!("/3/drive/{DRIVE_ID}/upload/session/start"),
+            )?
+            .json(&json!({
+                "directory_id": parent_id,
+                "file_name": file_name,
+                "total_size": total_size,
+                "total_chunks": total_chunks,
+                "conflict": conflict,
+            }))
+            .send()
+            .await?;
+        let (session, _, _) = self.parse_envelope(resp).await?;
+        Ok(session)
+    }
+
+    pub async fn upload_session_chunk(
+        &self,
+        session_token: &str,
+        chunk_number: u32,
+        chunk_bytes: Vec<u8>,
+    ) -> Result<(), AppError> {
+        let resp = self
+            .authed(
+                Method::POST,
+                &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}/chunk"),
+            )?
+            .query(&[
+                ("chunk_number", chunk_number.to_string()),
+                ("chunk_size", chunk_bytes.len().to_string()),
+            ])
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(chunk_bytes)
+            .send()
+            .await?;
+        let (_val, _, _): (Value, _, _) = self.parse_envelope(resp).await?;
+        Ok(())
+    }
+
+    pub async fn finish_upload_session(&self, session_token: &str) -> Result<FileItem, AppError> {
+        let resp = self
+            .authed(
+                Method::POST,
+                &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}/finish"),
+            )?
+            .send()
+            .await?;
+        let (item, _, _) = self.parse_envelope(resp).await?;
+        Ok(item)
+    }
+
+    pub async fn cancel_upload_session(&self, session_token: &str) -> Result<(), AppError> {
+        let _ = self
+            .authed(
+                Method::DELETE,
+                &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}"),
+            )?
+            .send()
+            .await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn test_envelope_success_and_cursor_pagination() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .and(header("authorization", "Bearer tok-123"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [{
+                    "id": 10,
+                    "name": "Roadmap.pdf",
+                    "type": "file",
+                    "parent_id": 1,
+                    "size": 4096,
+                    "has_thumbnail": true,
+                    "is_favorite": true,
+                    "categories": [{ "category_id": 3 }]
+                }],
+                "cursor": "abc",
+                "has_more": true
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok-123".into())).unwrap();
+        let page = client
+            .list_directory(1, None, 100, "last_modified_at", "desc")
+            .await
+            .unwrap();
+        assert_eq!(page.files.len(), 1);
+        assert_eq!(page.files[0].id, 10);
+        assert_eq!(page.files[0].name, "Roadmap.pdf");
+        assert!(page.files[0].has_thumbnail);
+        assert!(page.files[0].is_favorite);
+        assert_eq!(page.files[0].categories[0].resolved_id(), Some(3));
+        assert_eq!(page.cursor.as_deref(), Some("abc"));
+        assert!(page.has_more);
+    }
+
+    #[tokio::test]
+    async fn test_http_401_maps_to_auth_required() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/2/drive/871043"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "result": "error",
+                "error": { "code": "not_authorized", "description": "Invalid token" }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("bad".into())).unwrap();
+        let err = client.get_drive_info().await.unwrap_err();
+        assert!(matches!(err, AppError::AuthRequired));
+    }
+
+    #[tokio::test]
+    async fn test_async_envelope_polls_until_executed() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/files/archives"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "asynchronous",
+                "data": { "uuid": "t-1" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/1/async/tasks/t-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": {
+                    "uuid": "t-1",
+                    "status": "executed",
+                    "response": { "uuid": "arch-99" }
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        let archive = client.build_archive(&[10, 11]).await.unwrap();
+        assert_eq!(archive.uuid, "arch-99");
+    }
+
+    #[tokio::test]
+    async fn test_api_error_envelope_preserves_code_and_description() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/2/drive/871043"))
+            .respond_with(ResponseTemplate::new(422).set_body_json(serde_json::json!({
+                "result": "error",
+                "error": { "code": "object_not_found", "description": "Missing" }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        let err = client.get_drive_info().await.unwrap_err();
+        match err {
+            AppError::Api {
+                code,
+                description,
+                status,
+            } => {
+                assert_eq!(code, "object_not_found");
+                assert_eq!(description, "Missing");
+                assert_eq!(status, 422);
+            }
+            other => panic!("expected Api error, got {:?}", other),
+        }
+    }
+}
