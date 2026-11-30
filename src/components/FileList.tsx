@@ -1,0 +1,88 @@
+import { useRef } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { IconFile, IconFolderFilled, IconStarFilled } from '@tabler/icons-react';
+import { formatBytes, formatDate } from '../lib/format';
+import type { FileItem } from '../lib/tauri';
+import { useDriveStore } from '../stores/driveStore';
+
+interface FileListProps {
+  items: FileItem[];
+  onOpenItem: (item: FileItem) => void;
+  onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
+}
+
+export function FileList({ items, onOpenItem, onContextMenu }: FileListProps) {
+  const parentRef = useRef<HTMLDivElement>(null);
+  const selectedIds = useDriveStore((s) => s.selectedIds);
+  const selectOnly = useDriveStore((s) => s.selectOnly);
+  const toggleSelect = useDriveStore((s) => s.toggleSelect);
+
+  const virtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: () => 44,
+    overscan: 6,
+  });
+
+  return (
+    <div ref={parentRef} className="h-full w-full overflow-y-auto pb-24">
+      <div
+        style={{
+          height: `${virtualizer.getTotalSize()}px`,
+          width: '100%',
+          position: 'relative',
+        }}
+      >
+        {virtualizer.getVirtualItems().map((vRow) => {
+          const item = items[vRow.index];
+          const selected = selectedIds.has(item.id);
+          const isDir = item.type === 'dir';
+          return (
+            <div
+              key={item.id}
+              onClick={(e) => {
+                if (e.ctrlKey || e.metaKey) toggleSelect(item.id);
+                else selectOnly(item.id);
+              }}
+              onDoubleClick={() => onOpenItem(item)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (!selected) selectOnly(item.id);
+                onContextMenu(item, { x: e.clientX, y: e.clientY });
+              }}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                height: '44px',
+                transform: `translateY(${vRow.start}px)`,
+              }}
+              className={`flex items-center gap-3 px-3 rounded-[10px] border-b border-border-subtle text-[13.5px] cursor-pointer transition-colors duration-100 ${
+                selected ? 'bg-surface-active text-ink' : 'hover:bg-surface-hover text-ink'
+              }`}
+            >
+              {isDir ? (
+                <IconFolderFilled
+                  size={18}
+                  style={{ color: item.color || 'var(--user-accent)' }}
+                  className="shrink-0"
+                />
+              ) : (
+                <IconFile size={18} stroke={1.75} className="text-ink-muted shrink-0" />
+              )}
+              <span className="flex-1 truncate font-medium">{item.name}</span>
+              {item.is_favorite && <IconStarFilled size={13} className="text-amber-400 shrink-0" />}
+              <span className="w-24 text-right text-[12px] text-ink-secondary tabular-data shrink-0">
+                {isDir ? '—' : formatBytes(item.size)}
+              </span>
+              <span className="w-28 text-right text-[12px] text-ink-muted tabular-data shrink-0">
+                {formatDate(item.last_modified_at)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

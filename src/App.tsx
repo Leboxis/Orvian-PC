@@ -1,24 +1,55 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { IconTag } from '@tabler/icons-react';
+import { ContextMenu } from './components/ContextMenu';
+import { FileGrid } from './components/FileGrid';
+import { FileList } from './components/FileList';
 import { Sidebar } from './components/Sidebar';
 import { SubHeaderBar } from './components/SubHeaderBar';
 import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
-import { api } from './lib/tauri';
+import { api, type FileItem } from './lib/tauri';
 import { useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
 
 export default function App() {
   const authenticated = useDriveStore((s) => s.authenticated);
   const authChecked = useDriveStore((s) => s.authChecked);
+  const view = useDriveStore((s) => s.view);
+  const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
+  const items = useDriveStore((s) => s.items);
+  const categories = useDriveStore((s) => s.categories);
+  const viewMode = useDriveStore((s) => s.viewMode);
+  const localFilter = useDriveStore((s) => s.localFilter);
+  const selectedIds = useDriveStore((s) => s.selectedIds);
+  const focusedId = useDriveStore((s) => s.focusedId);
+  const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
+
   const bootstrap = useDriveStore((s) => s.bootstrap);
   const setAuthenticated = useDriveStore((s) => s.setAuthenticated);
+  const openFolder = useDriveStore((s) => s.openFolder);
+  const openSpecialView = useDriveStore((s) => s.openSpecialView);
+  const goUp = useDriveStore((s) => s.goUp);
   const refreshCurrent = useDriveStore((s) => s.refreshCurrent);
-  const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
+  const selectOnly = useDriveStore((s) => s.selectOnly);
+  const openQuickLook = useDriveStore((s) => s.openQuickLook);
   const handleTransferEvent = useDriveStore((s) => s.handleTransferEvent);
 
+  const prefs = usePrefsStore((s) => s.prefs);
+  const pinnedSpaces = usePrefsStore((s) => s.pinnedSpaces);
   const loadPrefs = usePrefsStore((s) => s.loadPrefs);
+  const pinFolder = usePrefsStore((s) => s.pinFolder);
+  const unpinFolder = usePrefsStore((s) => s.unpinFolder);
+
+  const [ctxMenu, setCtxMenu] = useState<{ item: FileItem; pos: { x: number; y: number } } | null>(null);
+
+  const visibleItems = useMemo(() => {
+    const q = localFilter.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((i) => i.name.toLowerCase().includes(q));
+  }, [items, localFilter]);
 
   useEffect(() => {
     void loadPrefs();
@@ -28,6 +59,7 @@ export default function App() {
   useEffect(() => {
     let unlistenAuth: (() => void) | undefined;
     let unlistenFolder: (() => void) | undefined;
+    let unlistenDrop: (() => void) | undefined;
     void listen('auth-required', () => setAuthenticated(false))
       .then((u) => {
         unlistenAuth = u;
@@ -40,11 +72,76 @@ export default function App() {
         unlistenFolder = u;
       })
       .catch(() => {});
+    try {
+      void getCurrentWebview()
+        .onDragDropEvent((ev) => {
+          if (ev.payload.type === 'drop' && ev.payload.paths.length > 0) {
+            const destId = useDriveStore.getState().breadcrumbs.at(-1)?.id ?? 1;
+            const txId = `drop-${Date.now()}`;
+            void api
+              .uploadLocalPaths(txId, ev.payload.paths, destId, handleTransferEvent)
+              .then(() => refreshCurrent());
+          }
+        })
+        .then((u) => {
+          unlistenDrop = u;
+        })
+        .catch(() => {});
+    } catch {
+      // non-Tauri jsdom test environment
+    }
     return () => {
       unlistenAuth?.();
       unlistenFolder?.();
+      unlistenDrop?.();
     };
-  }, [refreshCurrent, setAuthenticated]);
+  }, [handleTransferEvent, refreshCurrent, setAuthenticated]);
+
+  const handleOpenItem = useCallback(
+    (item: FileItem) => {
+      if (item.type === 'dir') {
+        void openFolder(item.id, item.name);
+        return;
+      }
+      if (prefs.double_click_action === 'download_open') {
+        void api.downloadAndOpen(`open-${Date.now()}`, item.id, item.name, handleTransferEvent);
+      } else {
+        openQuickLook(item.id);
+      }
+    },
+    [handleTransferEvent, openFolder, openQuickLook, prefs.double_click_action],
+  );
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        void goUp();
+      } else if (e.key === ' ' && focusedId != null) {
+        e.preventDefault();
+        const item = visibleItems.find((i) => i.id === focusedId);
+        if (item && item.type !== 'dir') openQuickLook(item.id);
+      } else if (e.key === 'Enter' && focusedId != null) {
+        const item = visibleItems.find((i) => i.id === focusedId);
+        if (item) handleOpenItem(item);
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const idx = visibleItems.findIndex((i) => i.id === focusedId);
+        const next = visibleItems[Math.min(visibleItems.length - 1, idx + 1)];
+        if (next) selectOnly(next.id);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const idx = visibleItems.findIndex((i) => i.id === focusedId);
+        const prev = visibleItems[Math.max(0, idx - 1)];
+        if (prev) selectOnly(prev.id);
+      } else if (e.key === 'Delete' && selectedIds.size > 0) {
+        void api.trashItems(Array.from(selectedIds)).then(() => refreshCurrent());
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [focusedId, goUp, handleOpenItem, openQuickLook, refreshCurrent, selectOnly, selectedIds, visibleItems]);
 
   const handleNewFolder = async () => {
     const name = window.prompt('Nom du nouveau dossier :');
@@ -59,8 +156,14 @@ export default function App() {
     if (!selected) return;
     const paths = Array.isArray(selected) ? selected : [selected];
     const destId = breadcrumbs[breadcrumbs.length - 1]?.id ?? 1;
-    const txId = `up-${Date.now()}`;
-    await api.uploadLocalPaths(txId, paths, destId, handleTransferEvent);
+    await api.uploadLocalPaths(`up-${Date.now()}`, paths, destId, handleTransferEvent);
+    await refreshCurrent();
+  };
+
+  const handleDropMove = async (destDirId: number) => {
+    const ids = Array.from(selectedIds).filter((id) => id !== destDirId);
+    if (ids.length === 0) return;
+    await api.moveItems(ids, destDirId);
     await refreshCurrent();
   };
 
@@ -74,9 +177,100 @@ export default function App() {
         <div className="flex-1 flex flex-col min-w-0 bg-canvas relative">
           <Topbar />
           <SubHeaderBar />
-          <main className="flex-1 min-h-0 overflow-hidden px-6 pb-4" />
+          <main className="flex-1 min-h-0 overflow-hidden px-6 pb-4">
+            {view === 'categories' && activeCategoryId == null ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 pt-2">
+                {categories.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => void openSpecialView('categories', cat.id)}
+                    className="rounded-[14px] bg-surface border border-border-subtle hover:border-border-default p-4 flex items-center gap-3 text-left transition-colors cursor-pointer"
+                  >
+                    <span
+                      className="w-8 h-8 rounded-[9px] flex items-center justify-center shrink-0"
+                      style={{
+                        backgroundColor: cat.color ? `${cat.color}24` : 'var(--badge-neutral-bg)',
+                        color: cat.color || 'var(--badge-neutral-ink)',
+                      }}
+                    >
+                      <IconTag size={16} stroke={1.75} />
+                    </span>
+                    <span className="text-[13.5px] font-medium text-ink truncate">{cat.name}</span>
+                  </button>
+                ))}
+              </div>
+            ) : viewMode === 'grid' ? (
+              <FileGrid
+                items={visibleItems}
+                categories={categories}
+                onOpenItem={handleOpenItem}
+                onContextMenu={(item, pos) => setCtxMenu({ item, pos })}
+                onDropMove={(destId) => void handleDropMove(destId)}
+              />
+            ) : (
+              <FileList
+                items={visibleItems}
+                onOpenItem={handleOpenItem}
+                onContextMenu={(item, pos) => setCtxMenu({ item, pos })}
+              />
+            )}
+          </main>
         </div>
       </div>
+
+      {ctxMenu && (
+        <ContextMenu
+          item={ctxMenu.item}
+          position={ctxMenu.pos}
+          categories={categories}
+          isPinned={pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)}
+          onClose={() => setCtxMenu(null)}
+          onQuickLook={() => openQuickLook(ctxMenu.item.id)}
+          onDownload={() => {
+            const targets =
+              selectedIds.size > 1
+                ? visibleItems
+                    .filter((i) => selectedIds.has(i.id))
+                    .map((i): [number, string, boolean] => [i.id, i.name, i.type === 'dir'])
+                : ([[ctxMenu.item.id, ctxMenu.item.name, ctxMenu.item.type === 'dir']] as [
+                    number,
+                    string,
+                    boolean,
+                  ][]);
+            void api.downloadItems(`dl-${Date.now()}`, targets, handleTransferEvent);
+          }}
+          onRename={() => {
+            const next = window.prompt('Nouveau nom :', ctxMenu.item.name);
+            if (!next?.trim() || next.trim() === ctxMenu.item.name) return;
+            void api.renameItem(ctxMenu.item.id, next.trim()).then(() => refreshCurrent());
+          }}
+          onDuplicate={() => {
+            void api.duplicateItem(ctxMenu.item.id).then(() => refreshCurrent());
+          }}
+          onToggleFavorite={() => {
+            void api
+              .toggleFavorite(ctxMenu.item.id, !ctxMenu.item.is_favorite)
+              .then(() => refreshCurrent());
+          }}
+          onToggleCategory={(catId, assign) => {
+            void api
+              .setItemCategory(ctxMenu.item.id, catId, assign)
+              .then(() => refreshCurrent());
+          }}
+          onTogglePin={() => {
+            if (pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)) {
+              void unpinFolder(ctxMenu.item.id);
+            } else {
+              void pinFolder(ctxMenu.item.id, ctxMenu.item.name, ctxMenu.item.color ?? '#FF007A');
+            }
+          }}
+          onTrash={() => {
+            const ids = selectedIds.size > 1 ? Array.from(selectedIds) : [ctxMenu.item.id];
+            void api.trashItems(ids).then(() => refreshCurrent());
+          }}
+        />
+      )}
 
       {authChecked && !authenticated && <TokenOnboardingModal />}
     </div>
