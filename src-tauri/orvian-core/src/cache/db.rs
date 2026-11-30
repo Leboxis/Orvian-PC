@@ -1,0 +1,393 @@
+use crate::api::models::{Category, FileCategoryRef, FileItem};
+use crate::error::AppError;
+use redb::{Database, ReadableTable, TableDefinition};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::Path;
+
+const FILES_TABLE: TableDefinition<u64, &str> = TableDefinition::new("files");
+const PARENT_IDX_TABLE: TableDefinition<(u64, u64), ()> = TableDefinition::new("parent_idx");
+const META_TABLE: TableDefinition<&str, &str> = TableDefinition::new("meta");
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PinnedSpace {
+    pub folder_id: u64,
+    pub label: String,
+    pub color: String,
+    pub sort_order: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UserPreferences {
+    pub theme: String,
+    pub accent: String,
+    pub card_width: u32,
+    pub card_aspect: String,
+    pub show_size: bool,
+    pub show_date: bool,
+    pub show_categories: bool,
+    pub show_extension: bool,
+    pub default_view: String,
+    pub double_click_action: String,
+    pub conflict_policy: String,
+    pub download_dir: String,
+    pub thumb_cache_mb: u64,
+    pub shortcuts: std::collections::HashMap<String, String>,
+}
+
+impl Default for UserPreferences {
+    fn default() -> Self {
+        let mut shortcuts = std::collections::HashMap::new();
+        shortcuts.insert("search".into(), "Ctrl+K".into());
+        shortcuts.insert("quicklook".into(), "Space".into());
+        shortcuts.insert("rename".into(), "F2".into());
+        shortcuts.insert("trash".into(), "Delete".into());
+        shortcuts.insert("new_folder".into(), "Ctrl+Shift+N".into());
+        Self {
+            theme: "dark".into(),
+            accent: "#FF007A".into(),
+            card_width: 200,
+            card_aspect: "16:10".into(),
+            show_size: true,
+            show_date: true,
+            show_categories: true,
+            show_extension: false,
+            default_view: "grid".into(),
+            double_click_action: "quicklook".into(),
+            conflict_policy: "rename".into(),
+            download_dir: String::new(),
+            thumb_cache_mb: 512,
+            shortcuts,
+        }
+    }
+}
+
+pub struct CacheDb {
+    db: Database,
+}
+
+fn db_err(e: impl std::fmt::Display) -> AppError {
+    AppError::Db(e.to_string())
+}
+
+impl CacheDb {
+    pub fn open(path: &Path) -> Result<Self, AppError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let db = Database::create(path).map_err(db_err)?;
+        let cache = Self { db };
+        cache.init_tables()?;
+        Ok(cache)
+    }
+
+    pub fn open_in_memory() -> Result<Self, AppError> {
+        let db = Database::builder()
+            .create_with_backend(redb::backends::InMemoryBackend::new())
+            .map_err(db_err)?;
+        let cache = Self { db };
+        cache.init_tables()?;
+        Ok(cache)
+    }
+
+    fn init_tables(&self) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let _ = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            let _ = txn.open_table(PARENT_IDX_TABLE).map_err(db_err)?;
+            let _ = txn.open_table(META_TABLE).map_err(db_err)?;
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn upsert_directory_files(
+        &self,
+        parent_id: u64,
+        items: &[FileItem],
+        replace_parent: bool,
+    ) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            let mut pidx = txn.open_table(PARENT_IDX_TABLE).map_err(db_err)?;
+
+            if replace_parent {
+                let incoming_ids: HashSet<u64> = items.iter().map(|i| i.id).collect();
+                let existing: Vec<u64> = pidx
+                    .range((parent_id, 0u64)..=(parent_id, u64::MAX))
+                    .map_err(db_err)?
+                    .filter_map(|r| r.ok().map(|(k, _)| k.value().1))
+                    .collect();
+                for old_id in existing {
+                    if !incoming_ids.contains(&old_id) {
+                        pidx.remove((parent_id, old_id)).map_err(db_err)?;
+                        files.remove(old_id).map_err(db_err)?;
+                    }
+                }
+            }
+
+            for item in items {
+                let mut cloned = item.clone();
+                if cloned.parent_id.is_none() {
+                    cloned.parent_id = Some(parent_id);
+                }
+                let json = serde_json::to_string(&cloned).map_err(db_err)?;
+                files.insert(cloned.id, json.as_str()).map_err(db_err)?;
+                pidx.insert((parent_id, cloned.id), ()).map_err(db_err)?;
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_directory_files(
+        &self,
+        parent_id: u64,
+        order_by: &str,
+        desc: bool,
+    ) -> Result<Vec<FileItem>, AppError> {
+        let txn = self.db.begin_read().map_err(db_err)?;
+        let files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+        let pidx = txn.open_table(PARENT_IDX_TABLE).map_err(db_err)?;
+
+        let mut result = Vec::new();
+        for entry in pidx
+            .range((parent_id, 0u64)..=(parent_id, u64::MAX))
+            .map_err(db_err)?
+        {
+            let (key, _) = entry.map_err(db_err)?;
+            let file_id = key.value().1;
+            if let Some(val) = files.get(file_id).map_err(db_err)? {
+                if let Ok(item) = serde_json::from_str::<FileItem>(val.value()) {
+                    result.push(item);
+                }
+            }
+        }
+
+        result.sort_by(|a, b| {
+            let dir_ord = (b.kind == "dir").cmp(&(a.kind == "dir"));
+            if dir_ord != std::cmp::Ordering::Equal {
+                return dir_ord;
+            }
+            let ord = match order_by {
+                "size" => a.size.unwrap_or(0).cmp(&b.size.unwrap_or(0)),
+                "last_modified_at" => a
+                    .last_modified_at
+                    .unwrap_or(0)
+                    .cmp(&b.last_modified_at.unwrap_or(0)),
+                "type" => a.kind.cmp(&b.kind).then_with(|| {
+                    a.name
+                        .to_lowercase()
+                        .cmp(&b.name.to_lowercase())
+                }),
+                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            };
+            if desc { ord.reverse() } else { ord }
+        });
+        Ok(result)
+    }
+
+    pub fn remove_files(&self, ids: &[u64]) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            let mut pidx = txn.open_table(PARENT_IDX_TABLE).map_err(db_err)?;
+            for &id in ids {
+                let parent = files
+                    .get(id)
+                    .map_err(db_err)?
+                    .and_then(|v| serde_json::from_str::<FileItem>(v.value()).ok())
+                    .and_then(|f| f.parent_id);
+                files.remove(id).map_err(db_err)?;
+                if let Some(pid) = parent {
+                    pidx.remove((pid, id)).map_err(db_err)?;
+                }
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn update_file_favorite(&self, file_id: u64, favorite: bool) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            let existing = files
+                .get(file_id)
+                .map_err(db_err)?
+                .and_then(|v| serde_json::from_str::<FileItem>(v.value()).ok());
+            if let Some(mut item) = existing {
+                item.is_favorite = favorite;
+                let json = serde_json::to_string(&item).map_err(db_err)?;
+                files.insert(file_id, json.as_str()).map_err(db_err)?;
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn update_file_category(
+        &self,
+        file_id: u64,
+        cat_id: u64,
+        assign: bool,
+    ) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            let existing = files
+                .get(file_id)
+                .map_err(db_err)?
+                .and_then(|v| serde_json::from_str::<FileItem>(v.value()).ok());
+            if let Some(mut item) = existing {
+                if assign {
+                    if !item.categories.iter().any(|c| c.resolved_id() == Some(cat_id)) {
+                        item.categories.push(FileCategoryRef {
+                            category_id: Some(cat_id),
+                            id: Some(cat_id),
+                        });
+                    }
+                } else {
+                    item.categories.retain(|c| c.resolved_id() != Some(cat_id));
+                }
+                let json = serde_json::to_string(&item).map_err(db_err)?;
+                files.insert(file_id, json.as_str()).map_err(db_err)?;
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    fn get_meta<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Result<Option<T>, AppError> {
+        let txn = self.db.begin_read().map_err(db_err)?;
+        let meta = txn.open_table(META_TABLE).map_err(db_err)?;
+        match meta.get(key).map_err(db_err)? {
+            Some(v) => serde_json::from_str(v.value()).map(Some).map_err(db_err),
+            None => Ok(None),
+        }
+    }
+
+    fn set_meta<T: Serialize>(&self, key: &str, value: &T) -> Result<(), AppError> {
+        let json = serde_json::to_string(value).map_err(db_err)?;
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
+            meta.insert(key, json.as_str()).map_err(db_err)?;
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_pinned_spaces(&self) -> Result<Vec<PinnedSpace>, AppError> {
+        Ok(self.get_meta("pinned_spaces")?.unwrap_or_default())
+    }
+
+    pub fn save_pinned_spaces(&self, spaces: &[PinnedSpace]) -> Result<(), AppError> {
+        self.set_meta("pinned_spaces", &spaces)
+    }
+
+    pub fn get_preferences(&self) -> Result<UserPreferences, AppError> {
+        Ok(self.get_meta("preferences")?.unwrap_or_default())
+    }
+
+    pub fn save_preferences(&self, prefs: &UserPreferences) -> Result<(), AppError> {
+        self.set_meta("preferences", prefs)
+    }
+
+    pub fn upsert_categories(&self, cats: &[Category]) -> Result<(), AppError> {
+        self.set_meta("categories", &cats)
+    }
+
+    pub fn get_categories(&self) -> Result<Vec<Category>, AppError> {
+        Ok(self.get_meta("categories")?.unwrap_or_default())
+    }
+
+    pub fn get_activity_cursor(&self) -> Result<Option<String>, AppError> {
+        self.get_meta("activity_cursor")
+    }
+
+    pub fn set_activity_cursor(&self, cursor: &str) -> Result<(), AppError> {
+        self.set_meta("activity_cursor", &cursor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_file(id: u64, name: &str, parent_id: u64) -> FileItem {
+        FileItem {
+            id,
+            name: name.into(),
+            sorted_name: Some(name.to_lowercase()),
+            path: None,
+            kind: "file".into(),
+            parent_id: Some(parent_id),
+            size: Some(id * 100),
+            created_at: Some(1000),
+            last_modified_at: Some(2000 + id as i64),
+            has_thumbnail: false,
+            mime_type: None,
+            extension_type: None,
+            is_favorite: false,
+            color: None,
+            categories: vec![],
+            etag: None,
+        }
+    }
+
+    #[test]
+    fn test_swr_directory_upsert_and_stale_pruning() {
+        let db = CacheDb::open_in_memory().unwrap();
+        let initial = vec![
+            sample_file(1, "a.txt", 10),
+            sample_file(2, "b.txt", 10),
+            sample_file(3, "c.txt", 10),
+        ];
+        db.upsert_directory_files(10, &initial, true).unwrap();
+        assert_eq!(db.get_directory_files(10, "name", false).unwrap().len(), 3);
+
+        let refreshed = vec![sample_file(1, "a.txt", 10), sample_file(3, "c.txt", 10)];
+        db.upsert_directory_files(10, &refreshed, true).unwrap();
+        let rows = db.get_directory_files(10, "name", false).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, 1);
+        assert_eq!(rows[1].id, 3);
+    }
+
+    #[test]
+    fn test_pinned_spaces_and_preferences_roundtrip() {
+        let db = CacheDb::open_in_memory().unwrap();
+        let mut prefs = UserPreferences::default();
+        prefs.accent = "#389BFF".into();
+        prefs.card_width = 240;
+        prefs.conflict_policy = "rename".into();
+        db.save_preferences(&prefs).unwrap();
+        assert_eq!(db.get_preferences().unwrap(), prefs);
+
+        let spaces = vec![PinnedSpace {
+            folder_id: 55,
+            label: "Marketing".into(),
+            color: "#FF007A".into(),
+            sort_order: 0,
+        }];
+        db.save_pinned_spaces(&spaces).unwrap();
+        assert_eq!(db.get_pinned_spaces().unwrap(), spaces);
+    }
+
+    #[test]
+    fn test_partial_failure_reconciliation() {
+        let db = CacheDb::open_in_memory().unwrap();
+        let items = vec![
+            sample_file(1, "a.txt", 10),
+            sample_file(2, "b.txt", 10),
+            sample_file(3, "c.txt", 10),
+        ];
+        db.upsert_directory_files(10, &items, true).unwrap();
+        db.remove_files(&[2]).unwrap();
+        let rows = db.get_directory_files(10, "name", false).unwrap();
+        assert_eq!(rows.iter().map(|f| f.id).collect::<Vec<_>>(), vec![1, 3]);
+    }
+}
