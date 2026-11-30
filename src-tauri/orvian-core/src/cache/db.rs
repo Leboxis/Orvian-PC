@@ -1,4 +1,4 @@
-use crate::api::models::{Category, FileCategoryRef, FileItem};
+use crate::api::models::{Category, FileCategoryRef, FileItem, PagedFiles};
 use crate::error::AppError;
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -340,6 +340,14 @@ impl CacheDb {
 
     pub fn set_activity_cursor(&self, cursor: &str) -> Result<(), AppError> {
         self.set_meta("activity_cursor", &cursor)
+    }
+
+    pub fn get_cached_special_view(&self, key: &str) -> Result<Option<PagedFiles>, AppError> {
+        self.get_meta(&format!("special_view:{key}"))
+    }
+
+    pub fn set_cached_special_view(&self, key: &str, page: &PagedFiles) -> Result<(), AppError> {
+        self.set_meta(&format!("special_view:{key}"), page)
     }
 }
 

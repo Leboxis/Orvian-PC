@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconArrowsSort,
   IconChevronRight,
   IconGripVertical,
   IconTag,
 } from '@tabler/icons-react';
-import { motion, Reorder } from 'motion/react';
+import { motion } from 'motion/react';
 import type { Category } from '../lib/tauri';
 
 const ORDER_STORAGE_KEY = 'orvian:category-order';
@@ -34,12 +34,23 @@ interface SortableCategoryStackProps {
   onOpenCategory: (categoryId: number) => void;
 }
 
+interface ActiveDrag {
+  id: number;
+  width: number;
+  offsetX: number;
+  offsetY: number;
+  x: number;
+  y: number;
+}
+
 export function SortableCategoryStack({
   categories,
   onOpenCategory,
 }: SortableCategoryStackProps) {
   const [rearranging, setRearranging] = useState(false);
   const [orderIds, setOrderIds] = useState<number[]>(() => readSavedOrder());
+  const [drag, setDrag] = useState<ActiveDrag | null>(null);
+  const dragIdRef = useRef<number | null>(null);
 
   const orderedCategories = useMemo(() => {
     if (orderIds.length === 0) return categories;
@@ -55,20 +66,65 @@ export function SortableCategoryStack({
     });
   }, [categories, orderIds]);
 
+  const orderedRef = useRef(orderedCategories);
+  orderedRef.current = orderedCategories;
+
   useEffect(() => {
     if (!rearranging) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setRearranging(false);
+      if (e.key === 'Escape') {
+        setDrag(null);
+        dragIdRef.current = null;
+        setRearranging(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [rearranging]);
 
-  const handleReorder = (nextList: Category[]) => {
+  const commitOrder = (nextList: Category[]) => {
     const ids = nextList.map((c) => c.id);
     setOrderIds(ids);
     saveOrder(ids);
   };
+
+  useEffect(() => {
+    if (!drag) return;
+    const onPointerMove = (e: PointerEvent) => {
+      setDrag((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
+      const activeId = dragIdRef.current;
+      if (activeId == null) return;
+      const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const targetCard = el?.closest('[data-cat-id]') as HTMLElement | null;
+      if (!targetCard) return;
+      const targetId = Number(targetCard.getAttribute('data-cat-id'));
+      if (!Number.isFinite(targetId) || targetId === activeId) return;
+
+      const list = orderedRef.current;
+      const fromIdx = list.findIndex((c) => c.id === activeId);
+      const toIdx = list.findIndex((c) => c.id === targetId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+
+      const next = [...list];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      commitOrder(next);
+    };
+
+    const onPointerUp = () => {
+      dragIdRef.current = null;
+      setDrag(null);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [drag !== null]);
 
   const moveByKeyboard = (index: number, delta: number) => {
     const target = index + delta;
@@ -76,7 +132,7 @@ export function SortableCategoryStack({
     const next = [...orderedCategories];
     const [moved] = next.splice(index, 1);
     next.splice(target, 0, moved);
-    handleReorder(next);
+    commitOrder(next);
   };
 
   const renderCardContent = (cat: Category, index: number) => (
@@ -117,9 +173,12 @@ export function SortableCategoryStack({
     </>
   );
 
+  const draggedCat = drag ? orderedCategories.find((c) => c.id === drag.id) ?? null : null;
+  const draggedIdx = drag ? orderedCategories.findIndex((c) => c.id === drag.id) : -1;
+
   return (
     <div className="h-full overflow-y-auto pt-2 pb-16">
-      <div className="max-w-2xl mx-auto flex flex-col gap-3">
+      <div className="max-w-4xl mx-auto flex flex-col gap-3">
         <div className="flex items-center justify-between px-1">
           <span className="text-[12px] text-ink-muted tabular-data">
             {orderedCategories.length}{' '}
@@ -135,7 +194,11 @@ export function SortableCategoryStack({
                 ? 'Terminer le réarrangement'
                 : 'Réarranger les catégories'
             }
-            onClick={() => setRearranging((v) => !v)}
+            onClick={() => {
+              setDrag(null);
+              dragIdRef.current = null;
+              setRearranging((v) => !v);
+            }}
             style={
               rearranging
                 ? {
@@ -155,42 +218,58 @@ export function SortableCategoryStack({
           </button>
         </div>
 
-        {rearranging ? (
-          <Reorder.Group
-            axis="y"
-            values={orderedCategories}
-            onReorder={handleReorder}
-            className="flex flex-col gap-2 list-none p-0 m-0"
-          >
-            {orderedCategories.map((cat, index) => (
-              <Reorder.Item
-                key={cat.id}
-                value={cat}
-                whileDrag={{
-                  scale: 1.015,
-                  boxShadow: '0 10px 28px rgba(0,0,0,0.22)',
-                  zIndex: 20,
-                }}
-                transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowUp') {
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {orderedCategories.map((cat, index) => {
+            const isDragging = drag?.id === cat.id;
+            if (rearranging) {
+              return (
+                <motion.div
+                  key={cat.id}
+                  layout
+                  data-cat-id={cat.id}
+                  transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                  tabIndex={0}
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
                     e.preventDefault();
-                    moveByKeyboard(index, -1);
-                  } else if (e.key === 'ArrowDown') {
-                    e.preventDefault();
-                    moveByKeyboard(index, 1);
-                  }
-                }}
-                className="group relative rounded-[14px] bg-surface border border-border-default px-4 py-3 flex items-center gap-3.5 select-none cursor-grab active:cursor-grabbing outline-none focus-visible:ring-2 focus-visible:ring-[var(--user-accent)]"
-              >
-                {renderCardContent(cat, index)}
-              </Reorder.Item>
-            ))}
-          </Reorder.Group>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {orderedCategories.map((cat, index) => (
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    dragIdRef.current = cat.id;
+                    setDrag({
+                      id: cat.id,
+                      width: rect.width,
+                      offsetX: e.clientX - rect.left,
+                      offsetY: e.clientY - rect.top,
+                      x: e.clientX,
+                      y: e.clientY,
+                    });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      moveByKeyboard(index, -2);
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      moveByKeyboard(index, 2);
+                    } else if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      moveByKeyboard(index, -1);
+                    } else if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      moveByKeyboard(index, 1);
+                    }
+                  }}
+                  className={`group relative rounded-[14px] border px-4 py-3 flex items-center gap-3.5 select-none touch-none outline-none focus-visible:ring-2 focus-visible:ring-[var(--user-accent)] ${
+                    isDragging
+                      ? 'bg-tray/60 border-dashed border-[var(--user-accent)]/50 opacity-35'
+                      : 'bg-surface border-border-default cursor-grab active:cursor-grabbing hover:bg-surface-hover/50'
+                  }`}
+                >
+                  {renderCardContent(cat, index)}
+                </motion.div>
+              );
+            }
+
+            return (
               <motion.button
                 key={cat.id}
                 layout
@@ -201,10 +280,26 @@ export function SortableCategoryStack({
               >
                 {renderCardContent(cat, index)}
               </motion.button>
-            ))}
-          </div>
-        )}
+            );
+          })}
+        </div>
       </div>
+
+      {drag && draggedCat && (
+        <div
+          style={{
+            position: 'fixed',
+            left: drag.x - drag.offsetX,
+            top: drag.y - drag.offsetY,
+            width: drag.width,
+            zIndex: 75,
+            pointerEvents: 'none',
+          }}
+          className="rounded-[14px] bg-surface border border-[var(--user-accent)]/55 px-4 py-3 flex items-center gap-3.5 shadow-2xl scale-[1.02]"
+        >
+          {renderCardContent(draggedCat, Math.max(0, draggedIdx))}
+        </div>
+      )}
     </div>
   );
 }

@@ -130,12 +130,14 @@ export const api = {
     categoryId?: number | null,
     cursor?: string | null,
     limit?: number | null,
+    forceRefresh = false,
   ) =>
     invoke<PagedFiles>('list_special_view', {
       view,
       categoryId: categoryId ?? null,
       cursor: cursor ?? null,
       limit: limit ?? null,
+      forceRefresh,
     }),
   searchFiles: (query: string, scope?: string | null) =>
     invoke<PagedFiles>('search_files', { query, scope: scope ?? null }),

@@ -36,6 +36,18 @@ export function FileGrid({
   const selectOnly = useDriveStore((s) => s.selectOnly);
   const toggleSelect = useDriveStore((s) => s.toggleSelect);
   const clearSelection = useDriveStore((s) => s.clearSelection);
+  const prefetchFolder = useDriveStore((s) => s.prefetchFolder);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  const handleHoverDir = useCallback(
+    (dirId: number) => {
+      if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = window.setTimeout(() => {
+        prefetchFolder(dirId);
+      }, 70);
+    },
+    [prefetchFolder],
+  );
 
   const prefs = usePrefsStore((s) => s.prefs);
 
@@ -186,6 +198,7 @@ export function FileGrid({
                     onDoubleClick={handleCardDoubleClick}
                     onContextMenu={handleCardContextMenu}
                     onDropMove={onDropMove}
+                    onHoverDir={handleHoverDir}
                   />
                 );
               })}

@@ -180,14 +180,76 @@ pub async fn list_folder(
         }
     }
 
-    let fresh = handle_auth_err(
+    let page1 = handle_auth_err(
         &app,
-        fetch_all_directory_pages(&state.client, dir_id, &order_by, &order_dir).await,
+        state
+            .client
+            .list_directory(dir_id, None, 200, &order_by, &order_dir)
+            .await,
     )?;
     state
         .db
-        .upsert_directory_files(dir_id, &fresh.files, !fresh.has_more)?;
-    Ok(fresh)
+        .upsert_directory_files(dir_id, &page1.files, !page1.has_more)?;
+
+    if page1.has_more && page1.cursor.is_some() {
+        let client = state.client.clone();
+        let db = state.db.clone();
+        let app_bg = app.clone();
+        let ob = order_by.clone();
+        let od = order_dir.clone();
+        let mut all = page1.files.clone();
+        let mut cur = page1.cursor.clone();
+        tokio::spawn(async move {
+            let mut has_more = true;
+            for _ in 0..4 {
+                let Some(c) = cur.as_deref() else { break };
+                match client.list_directory(dir_id, Some(c), 200, &ob, &od).await {
+                    Ok(next) => {
+                        all.extend(next.files);
+                        cur = next.cursor;
+                        has_more = next.has_more;
+                        if !has_more || cur.is_none() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let _ = db.upsert_directory_files(dir_id, &all, !has_more);
+            let _ = app_bg.emit("folder-updated", dir_id);
+        });
+    }
+    Ok(page1)
+}
+
+async fn fetch_special_view_page(
+    client: &orvian_core::api::client::KDriveClient,
+    view: &str,
+    category_id: Option<u64>,
+    cursor: Option<&str>,
+    limit: Option<u32>,
+) -> Result<PagedFiles, AppError> {
+    match view {
+        "recents" => client.list_recent_files(cursor, limit.unwrap_or(24)).await,
+        "favorites" => {
+            client
+                .list_special("files/favorites", cursor, limit.unwrap_or(200))
+                .await
+        }
+        "trash" => {
+            client
+                .list_special("trash", cursor, limit.unwrap_or(200))
+                .await
+        }
+        "category" => {
+            let cid = category_id
+                .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
+            client
+                .list_category_files(cid, cursor, limit.unwrap_or(200))
+                .await
+        }
+        _ => Err(AppError::InvalidInput(format!("Vue inconnue: {view}"))),
+    }
 }
 
 #[tauri::command]
@@ -198,31 +260,50 @@ pub async fn list_special_view(
     category_id: Option<u64>,
     cursor: Option<String>,
     limit: Option<u32>,
+    force_refresh: Option<bool>,
 ) -> Result<PagedFiles, AppError> {
-    let res = match view.as_str() {
-        "recents" => state
-            .client
-            .list_recent_files(cursor.as_deref(), limit.unwrap_or(24))
-            .await,
-        "favorites" => state
-            .client
-            .list_special("files/favorites", cursor.as_deref(), limit.unwrap_or(200))
-            .await,
-        "trash" => state
-            .client
-            .list_special("trash", cursor.as_deref(), limit.unwrap_or(200))
-            .await,
-        "category" => {
-            let cid = category_id
-                .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
-            state
-                .client
-                .list_category_files(cid, cursor.as_deref(), limit.unwrap_or(200))
-                .await
-        }
-        _ => return Err(AppError::InvalidInput(format!("Vue inconnue: {view}"))),
+    let force = force_refresh.unwrap_or(false);
+    let cache_key = match (view.as_str(), category_id) {
+        ("category", Some(cid)) => format!("category:{cid}"),
+        (v, _) => v.to_string(),
     };
-    handle_auth_err(&app, res)
+
+    if cursor.is_none() && !force {
+        if let Ok(Some(cached)) = state.db.get_cached_special_view(&cache_key) {
+            if !cached.files.is_empty() {
+                let client = state.client.clone();
+                let db = state.db.clone();
+                let app_bg = app.clone();
+                let view_bg = view.clone();
+                let key_bg = cache_key.clone();
+                let cached_snapshot = cached.files.clone();
+                tokio::spawn(async move {
+                    match fetch_special_view_page(&client, &view_bg, category_id, None, limit).await {
+                        Ok(fresh) => {
+                            let _ = db.set_cached_special_view(&key_bg, &fresh);
+                            if fresh.files != cached_snapshot {
+                                let _ = app_bg.emit("special-view-updated", key_bg);
+                            }
+                        }
+                        Err(AppError::AuthRequired) => {
+                            let _ = app_bg.emit("auth-required", ());
+                        }
+                        Err(_) => {}
+                    }
+                });
+                return Ok(cached);
+            }
+        }
+    }
+
+    let fresh = handle_auth_err(
+        &app,
+        fetch_special_view_page(&state.client, &view, category_id, cursor.as_deref(), limit).await,
+    )?;
+    if cursor.is_none() {
+        let _ = state.db.set_cached_special_view(&cache_key, &fresh);
+    }
+    Ok(fresh)
 }
 
 #[tauri::command]

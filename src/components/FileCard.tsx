@@ -35,6 +35,7 @@ export interface FileCardProps {
   onDoubleClick: (id: number) => void;
   onContextMenu: (id: number, e: MouseEvent) => void;
   onDropMove?: (destDirId: number, draggedId: number | null) => void;
+  onHoverDir?: (dirId: number) => void;
 }
 
 function FileGlyph({ name }: { name: string }) {
@@ -81,6 +82,7 @@ export const FileCard = memo(function FileCard({
   onDoubleClick,
   onContextMenu,
   onDropMove,
+  onHoverDir,
 }: FileCardProps) {
   const [imgErr, setImgErr] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
@@ -127,6 +129,7 @@ export const FileCard = memo(function FileCard({
       }
       onClick={(e) => onClick(id, e)}
       onDoubleClick={() => onDoubleClick(id)}
+      onMouseEnter={isDir && onHoverDir ? () => onHoverDir(id) : undefined}
       onContextMenu={(e) => {
         e.preventDefault();
         onContextMenu(id, e);
@@ -185,9 +188,9 @@ export const FileCard = memo(function FileCard({
         <div className="text-[13px] font-medium text-ink truncate leading-snug" title={name}>
           {name}
         </div>
-        {showSize && (
+        {showSize && !isDir && (
           <div className="mt-0.5 text-[11.5px] text-ink-muted tabular-data truncate text-center">
-            {!isDir ? formatBytes(size) : 'Dossier'}
+            {formatBytes(size)}
           </div>
         )}
         {resolvedCats.length > 0 && (

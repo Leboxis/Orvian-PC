@@ -92,6 +92,7 @@ export default function App() {
   useEffect(() => {
     let unlistenAuth: (() => void) | undefined;
     let unlistenFolder: (() => void) | undefined;
+    let unlistenSpecial: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
     void listen('auth-required', () => setAuthenticated(false))
       .then((u) => {
@@ -109,6 +110,32 @@ export default function App() {
     })
       .then((u) => {
         unlistenFolder = u;
+      })
+      .catch(() => {});
+    void listen<string>('special-view-updated', (ev) => {
+      const st = useDriveStore.getState();
+      const activeKey =
+        st.view === 'categories' && st.activeCategoryId != null
+          ? `category:${st.activeCategoryId}`
+          : st.view;
+      if (ev.payload === activeKey && st.view !== 'drive' && st.view !== 'search') {
+        const apiView = st.view === 'categories' ? 'category' : st.view;
+        const limit = st.view === 'recents' ? 24 : null;
+        void api
+          .listSpecialView(apiView, st.activeCategoryId, null, limit, false)
+          .then((page) => {
+            if (page?.files) {
+              useDriveStore.setState({
+                items: st.view === 'recents' ? page.files.slice(0, 24) : page.files,
+                hasMore: Boolean(page.has_more && page.cursor),
+                nextCursor: page.cursor ?? null,
+              });
+            }
+          });
+      }
+    })
+      .then((u) => {
+        unlistenSpecial = u;
       })
       .catch(() => {});
     try {
@@ -150,6 +177,7 @@ export default function App() {
     return () => {
       unlistenAuth?.();
       unlistenFolder?.();
+      unlistenSpecial?.();
       unlistenDrop?.();
     };
   }, [handleTransferEvent, refreshCurrent, setAuthenticated, startOptimisticTransfer]);

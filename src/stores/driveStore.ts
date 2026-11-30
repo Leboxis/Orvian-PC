@@ -57,9 +57,15 @@ interface DriveState {
   bootstrap: () => Promise<void>;
   resolveDefaultRoot: () => Promise<void>;
   openFolder: (dirId: number, name?: string, forceRefresh?: boolean) => Promise<void>;
+  prefetchFolder: (dirId: number) => void;
+  prefetchCommonViews: () => void;
   navigateBreadcrumb: (index: number) => Promise<void>;
   goUp: () => Promise<void>;
-  openSpecialView: (view: Exclude<NavView, 'drive' | 'search'>, categoryId?: number | null) => Promise<void>;
+  openSpecialView: (
+    view: Exclude<NavView, 'drive' | 'search'>,
+    categoryId?: number | null,
+    forceRefresh?: boolean,
+  ) => Promise<void>;
   loadMoreRecents: () => Promise<void>;
   runRemoteSearch: (query: string) => Promise<void>;
   refreshCurrent: () => Promise<void>;
@@ -76,6 +82,15 @@ interface DriveState {
   handleTransferEvent: (ev: TransferEvent) => void;
   dismissTransfer: (id: string) => void;
 }
+
+interface CachedViewEntry {
+  files: FileItem[];
+  cursor: string | null;
+  hasMore: boolean;
+}
+
+const memoryViewCache = new Map<string, CachedViewEntry>();
+const inflightPrefetches = new Set<string>();
 
 export const useDriveStore = create<DriveState>((set, get) => ({
   authenticated: false,
@@ -142,6 +157,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         const nextRoot = { id: firstDir.id, name: firstDir.name };
         set({ rootFolder: nextRoot, breadcrumbs: [nextRoot] });
         await get().openFolder(nextRoot.id, nextRoot.name, false);
+        get().prefetchCommonViews();
         return;
       }
     } catch {
@@ -150,6 +166,63 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     const fallback = { id: 1, name: 'Mon Drive' };
     set({ rootFolder: fallback, breadcrumbs: [fallback] });
     await get().openFolder(1, 'Mon Drive', false);
+    get().prefetchCommonViews();
+  },
+
+  prefetchFolder: (dirId) => {
+    const { sortBy, sortDir } = get();
+    const key = `folder:${dirId}:${sortBy}:${sortDir}`;
+    if (memoryViewCache.has(key) || inflightPrefetches.has(key)) return;
+    inflightPrefetches.add(key);
+    void api
+      .listFolder(dirId, sortBy, sortDir, false)
+      .then((page) => {
+        if (page?.files) {
+          memoryViewCache.set(key, {
+            files: page.files,
+            cursor: page.cursor ?? null,
+            hasMore: Boolean(page.has_more),
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        inflightPrefetches.delete(key);
+      });
+  },
+
+  prefetchCommonViews: () => {
+    const prefetchSpecial = (key: string, apiView: string, limit: number | null) => {
+      if (inflightPrefetches.has(key)) return;
+      inflightPrefetches.add(key);
+      void api
+        .listSpecialView(apiView, null, null, limit, false)
+        .then((page) => {
+          if (page?.files) {
+            const files = apiView === 'recents' ? page.files.slice(0, 24) : page.files;
+            memoryViewCache.set(key, {
+              files,
+              cursor: page.cursor ?? null,
+              hasMore: Boolean(page.has_more && page.cursor),
+            });
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          inflightPrefetches.delete(key);
+        });
+    };
+
+    prefetchSpecial('recents', 'recents', 24);
+    prefetchSpecial('favorites', 'favorites', null);
+    prefetchSpecial('trash', 'trash', null);
+
+    const topDirs = get()
+      .items.filter((i) => i.type === 'dir')
+      .slice(0, 6);
+    for (const dir of topDirs) {
+      get().prefetchFolder(dir.id);
+    }
   },
 
   openFolder: async (dirId, name, forceRefresh = false) => {
@@ -161,18 +234,36 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       const idx = breadcrumbs.findIndex((b) => b.id === dirId);
       nextCrumbs = idx >= 0 ? breadcrumbs.slice(0, idx + 1) : [...breadcrumbs, { id: dirId, name }];
     }
+    const cacheKey = `folder:${dirId}:${sortBy}:${sortDir}`;
+    const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
     set({
       view: 'drive',
       activeCategoryId: null,
       breadcrumbs: nextCrumbs,
-      loading: true,
+      items: cached ? cached.files : [],
+      hasMore: false,
+      nextCursor: null,
+      loading: !cached,
+      loadingMore: false,
       error: null,
       selectedIds: new Set(),
       localFilter: '',
     });
     try {
       const page = await api.listFolder(dirId, sortBy, sortDir, forceRefresh);
-      set({ items: page?.files ?? [], loading: false });
+      const files = page?.files ?? [];
+      memoryViewCache.set(cacheKey, {
+        files,
+        cursor: page?.cursor ?? null,
+        hasMore: Boolean(page?.has_more),
+      });
+      const latest = get();
+      if (latest.view === 'drive' && latest.breadcrumbs.at(-1)?.id === dirId) {
+        set({ items: files, loading: false });
+      }
+      for (const sub of files.filter((f) => f.type === 'dir').slice(0, 4)) {
+        get().prefetchFolder(sub.id);
+      }
     } catch (e) {
       set({ loading: false, error: String(e) });
     }
@@ -191,15 +282,17 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     await get().navigateBreadcrumb(crumbs.length - 2);
   },
 
-  openSpecialView: async (view, categoryId = null) => {
+  openSpecialView: async (view, categoryId = null, forceRefresh = false) => {
+    const cacheKey = view === 'categories' && categoryId != null ? `category:${categoryId}` : view;
+    const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
     set({
       view,
       activeCategoryId: categoryId,
-      items: [],
-      loading: true,
+      items: cached ? cached.files : [],
+      loading: !cached,
       loadingMore: false,
-      hasMore: false,
-      nextCursor: null,
+      hasMore: cached ? cached.hasMore : false,
+      nextCursor: cached ? cached.cursor : null,
       error: null,
       selectedIds: new Set(),
       localFilter: '',
@@ -212,14 +305,20 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     try {
       const apiView = view === 'categories' ? 'category' : view;
       const limit = view === 'recents' ? 24 : null;
-      const page = await api.listSpecialView(apiView, categoryId, null, limit);
-      const files = page?.files ?? [];
-      set({
-        items: view === 'recents' ? files.slice(0, 24) : files,
-        hasMore: Boolean(page?.has_more && page?.cursor),
-        nextCursor: page?.cursor ?? null,
-        loading: false,
-      });
+      const page = await api.listSpecialView(apiView, categoryId, null, limit, forceRefresh);
+      const files = view === 'recents' ? (page?.files ?? []).slice(0, 24) : (page?.files ?? []);
+      const hasMore = Boolean(page?.has_more && page?.cursor);
+      const nextCursor = page?.cursor ?? null;
+      memoryViewCache.set(cacheKey, { files, cursor: nextCursor, hasMore });
+      const latest = get();
+      if (latest.view === view && latest.activeCategoryId === categoryId) {
+        set({
+          items: files,
+          hasMore,
+          nextCursor,
+          loading: false,
+        });
+      }
     } catch (e) {
       set({ loading: false, error: String(e) });
     }
@@ -264,7 +363,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     } else if (view === 'search') {
       await get().runRemoteSearch(searchQuery);
     } else {
-      await get().openSpecialView(view, activeCategoryId);
+      await get().openSpecialView(view, activeCategoryId, true);
     }
   },
 
