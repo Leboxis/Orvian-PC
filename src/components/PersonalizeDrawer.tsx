@@ -231,6 +231,50 @@ export function PersonalizeDrawer() {
             </h3>
 
             <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
+              <span>Position de la barre vidéo (mpv)</span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ['floating', 'Flottant'],
+                    ['bottom', 'Bas'],
+                    ['top', 'Haut'],
+                  ] as const
+                ).map(([pos, label]) => (
+                  <button
+                    key={pos}
+                    type="button"
+                    onClick={() =>
+                      void updatePrefs({
+                        video_player: { ...prefs.video_player, controls_position: pos },
+                      })
+                    }
+                    className={`h-8 rounded-[9px] text-[12.5px] font-medium border cursor-pointer ${
+                      prefs.video_player.controls_position === pos
+                        ? 'bg-surface-active border-[var(--user-accent)] text-ink'
+                        : 'bg-surface border-border-subtle text-ink-secondary hover:text-ink'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </label>
+
+            <label className="flex items-center justify-between text-[13px] text-ink-secondary cursor-pointer">
+              <span>Masquer automatiquement les contrôles mpv</span>
+              <input
+                type="checkbox"
+                checked={prefs.video_player.auto_hide}
+                onChange={(e) =>
+                  void updatePrefs({
+                    video_player: { ...prefs.video_player, auto_hide: e.target.checked },
+                  })
+                }
+                className="w-4 h-4 accent-[var(--user-accent)] rounded-[4px]"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
               <span>Action au clic sur un fichier</span>
               <select
                 value={prefs.double_click_action}

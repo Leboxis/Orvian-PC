@@ -28,7 +28,12 @@ export function classifyPreview(name: string, mime?: string | null): 'image' | '
   const ext = getExtension(name);
   if (m.startsWith('image/') || ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'avif'].includes(ext)) return 'image';
   if (m === 'application/pdf' || ext === 'pdf') return 'pdf';
-  if (m.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv'].includes(ext)) return 'video';
+  if (
+    m.startsWith('video/') ||
+    ['mp4', 'mkv', 'avi', 'mpeg', 'mpg', 'mov', 'webm', 'wmv', 'flv', 'm4v', 'ts', 'm2ts', 'vob', '3gp', 'ogv', 'divx', 'asf', 'rmvb'].includes(ext)
+  ) {
+    return 'video';
+  }
   if (m.startsWith('audio/') || ['mp3', 'wav', 'ogg', 'flac', 'm4a'].includes(ext)) return 'audio';
   if (
     m.startsWith('text/') ||

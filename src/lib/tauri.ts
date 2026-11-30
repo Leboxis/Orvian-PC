@@ -182,6 +182,9 @@ export const api = {
   savePinnedSpaces: (spaces: PinnedSpace[]) => invoke<void>('save_pinned_spaces', { spaces }),
   getCacheStats: () => invoke<CacheStats>('get_cache_stats'),
   clearThumbCache: () => invoke<number>('clear_thumb_cache'),
+  playVideoMpv: (fileId: number, title: string) =>
+    invoke<void>('play_video_mpv', { fileId, title }),
+  stopVideoMpv: () => invoke<void>('stop_video_mpv'),
 };
 
 export function thumbUrl(fileId: number, isImage = false): string {

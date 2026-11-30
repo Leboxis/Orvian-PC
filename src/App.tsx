@@ -14,6 +14,7 @@ import { SubHeaderBar } from './components/SubHeaderBar';
 import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
 import { TransferPill } from './components/TransferPill';
+import { classifyPreview } from './lib/format';
 import { api, type FileItem } from './lib/tauri';
 import { useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
@@ -112,6 +113,10 @@ export default function App() {
     (item: FileItem) => {
       if (item.type === 'dir') {
         void openFolder(item.id, item.name);
+        return;
+      }
+      if (classifyPreview(item.name, item.mime_type) === 'video') {
+        void api.playVideoMpv(item.id, item.name);
         return;
       }
       if (prefs.double_click_action === 'download_open') {

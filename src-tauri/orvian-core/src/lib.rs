@@ -2,6 +2,7 @@ pub mod api;
 pub mod auth;
 pub mod cache;
 pub mod error;
+pub mod mpv;
 pub mod proxy;
 pub mod thumbs;
 pub mod transfers;
