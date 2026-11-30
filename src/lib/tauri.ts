@@ -141,6 +141,18 @@ export const api = {
     }),
   searchFiles: (query: string, scope?: string | null) =>
     invoke<PagedFiles>('search_files', { query, scope: scope ?? null }),
+  pickRandomMedia: (
+    view: string,
+    dirId?: number | null,
+    categoryId?: number | null,
+    query?: string | null,
+  ) =>
+    invoke<FileItem | null>('pick_random_media', {
+      view,
+      dirId: dirId ?? null,
+      categoryId: categoryId ?? null,
+      query: query ?? null,
+    }),
   listCategories: () => invoke<Category[]>('list_categories'),
   createCategory: (name: string, color: string) =>
     invoke<Category>('create_category', { name, color }),

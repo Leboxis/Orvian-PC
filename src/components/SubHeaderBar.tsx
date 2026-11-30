@@ -1,5 +1,10 @@
 import { Menu } from '@base-ui/react/menu';
-import { IconArrowsSort, IconCheck, IconChevronDown } from '@tabler/icons-react';
+import {
+  IconArrowsShuffle,
+  IconArrowsSort,
+  IconCheck,
+  IconChevronDown,
+} from '@tabler/icons-react';
 import { useDriveStore, type SortField } from '../stores/driveStore';
 
 const SORT_OPTIONS: { field: SortField; label: string }[] = [
@@ -17,6 +22,8 @@ export function SubHeaderBar() {
   const setSort = useDriveStore((s) => s.setSort);
   const itemsCount = useDriveStore((s) => s.items.length);
   const selectedCount = useDriveStore((s) => s.selectedIds.size);
+  const pickingRandom = useDriveStore((s) => s.pickingRandom);
+  const openRandomMedia = useDriveStore((s) => s.openRandomMedia);
 
   if (view === 'categories' && activeCategoryId == null) {
     return null;
@@ -50,6 +57,21 @@ export function SubHeaderBar() {
           </Menu.Positioner>
         </Menu.Portal>
       </Menu.Root>
+
+      <button
+        type="button"
+        aria-label="Ouvrir un média aléatoire"
+        title="Ouvrir un média aléatoire dans ce dossier"
+        disabled={pickingRandom}
+        onClick={() => void openRandomMedia()}
+        className="w-7 h-7 rounded-[8px] bg-surface border border-border-subtle hover:border-border-default text-ink-secondary hover:text-ink flex items-center justify-center transition-colors active:scale-[0.94] disabled:opacity-50 cursor-pointer shrink-0"
+      >
+        <IconArrowsShuffle
+          size={14}
+          stroke={1.75}
+          className={pickingRandom ? 'animate-pulse' : ''}
+        />
+      </button>
 
       <div className="h-px flex-1 bg-border-subtle" />
 

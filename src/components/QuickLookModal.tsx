@@ -21,11 +21,17 @@ interface QuickLookModalProps {
 
 export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
   const quickLookId = useDriveStore((s) => s.quickLookId);
+  const quickLookAdHoc = useDriveStore((s) => s.quickLookAdHoc);
   const openQuickLook = useDriveStore((s) => s.openQuickLook);
 
   const previewable = items.filter((i) => i.type !== 'dir');
   const currentIdx = previewable.findIndex((i) => i.id === quickLookId);
-  const item = currentIdx >= 0 ? previewable[currentIdx] : null;
+  const item =
+    currentIdx >= 0
+      ? previewable[currentIdx]
+      : quickLookAdHoc && quickLookAdHoc.id === quickLookId
+        ? quickLookAdHoc
+        : null;
 
   const [info, setInfo] = useState<QuickLookInfo | null>(null);
   const [textContent, setTextContent] = useState<string | null>(null);

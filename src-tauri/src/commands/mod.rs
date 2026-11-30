@@ -323,6 +323,24 @@ pub async fn search_files(
 }
 
 #[tauri::command]
+pub async fn pick_random_media(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    view: String,
+    dir_id: Option<u64>,
+    category_id: Option<u64>,
+    query: Option<String>,
+) -> Result<Option<FileItem>, AppError> {
+    handle_auth_err(
+        &app,
+        state
+            .client
+            .pick_random_media(&view, dir_id, category_id, query.as_deref())
+            .await,
+    )
+}
+
+#[tauri::command]
 pub async fn list_categories(
     app: AppHandle,
     state: State<'_, AppState>,

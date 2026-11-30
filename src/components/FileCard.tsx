@@ -172,8 +172,8 @@ export const FileCard = memo(function FileCard({
         )}
 
         {isFavorite && (
-          <span className="absolute top-1.5 right-1.5 w-5 h-5 rounded-full bg-canvas/80 flex items-center justify-center text-amber-400">
-            <IconStarFilled size={11} />
+          <span className="absolute top-2 right-2 flex items-center justify-center text-amber-400 drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)] pointer-events-none">
+            <IconStarFilled size={15} />
           </span>
         )}
 

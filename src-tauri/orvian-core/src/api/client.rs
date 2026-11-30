@@ -18,6 +18,51 @@ fn normalize_items(items: &mut [FileItem]) {
     }
 }
 
+fn is_media_file(item: &FileItem) -> bool {
+    if item.kind == "dir" {
+        return false;
+    }
+    if let Some(mime) = item.mime_type.as_deref() {
+        if mime.starts_with("image/") || mime.starts_with("video/") || mime.starts_with("audio/") {
+            return true;
+        }
+    }
+    let ext = item
+        .name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "avif"
+            | "bmp"
+            | "svg"
+            | "mp4"
+            | "webm"
+            | "mov"
+            | "mkv"
+            | "avi"
+            | "mpeg"
+            | "mpg"
+            | "m4v"
+            | "flv"
+            | "wmv"
+            | "ts"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "flac"
+            | "m4a"
+            | "aac"
+    )
+}
+
 pub struct KDriveClient {
     base_url: String,
     http: Client,
@@ -852,6 +897,64 @@ impl KDriveClient {
             .send()
             .await;
         Ok(())
+    }
+
+    pub async fn pick_random_media(
+        &self,
+        view: &str,
+        dir_id: Option<u64>,
+        category_id: Option<u64>,
+        query: Option<&str>,
+    ) -> Result<Option<FileItem>, AppError> {
+        use rand::Rng;
+
+        let mut all: Vec<FileItem> = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        for _ in 0..10 {
+            let page = match view {
+                "drive" => {
+                    let did = dir_id.unwrap_or(1);
+                    self.list_directory(did, cursor.as_deref(), 200, "last_modified_at", "desc")
+                        .await?
+                }
+                "recents" => self.list_recent_files(cursor.as_deref(), 100).await?,
+                "favorites" => {
+                    self.list_special("files/favorites", cursor.as_deref(), 200)
+                        .await?
+                }
+                "trash" => self.list_special("trash", cursor.as_deref(), 200).await?,
+                "category" => {
+                    let cid = category_id
+                        .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
+                    self.list_category_files(cid, cursor.as_deref(), 200).await?
+                }
+                "search" => {
+                    let q = query.unwrap_or("");
+                    if q.trim().is_empty() {
+                        break;
+                    }
+                    self.search_files(q, None, cursor.as_deref(), 200).await?
+                }
+                _ => break,
+            };
+
+            all.extend(page.files);
+            cursor = page.cursor;
+            if !page.has_more || cursor.is_none() || all.len() >= 2000 {
+                break;
+            }
+        }
+
+        let mut media: Vec<FileItem> = all.iter().filter(|f| is_media_file(f)).cloned().collect();
+        if media.is_empty() {
+            media = all.into_iter().filter(|f| f.kind != "dir").collect();
+        }
+        if media.is_empty() {
+            return Ok(None);
+        }
+        let idx = rand::rng().random_range(0..media.len());
+        Ok(Some(media.swap_remove(idx)))
     }
 }
 

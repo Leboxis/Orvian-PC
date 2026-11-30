@@ -50,6 +50,8 @@ interface DriveState {
   localFilter: string;
   searchQuery: string;
   quickLookId: number | null;
+  quickLookAdHoc: FileItem | null;
+  pickingRandom: boolean;
   transfers: Record<string, ActiveTransfer>;
 
   setAuthenticated: (auth: boolean) => void;
@@ -81,6 +83,7 @@ interface DriveState {
   clearSelection: () => void;
   setFocusedId: (id: number | null) => void;
   openQuickLook: (id: number | null) => void;
+  openRandomMedia: () => Promise<void>;
   startOptimisticTransfer: (id: string, name: string, kind: 'upload' | 'download') => void;
   handleTransferEvent: (ev: TransferEvent) => void;
   dismissTransfer: (id: string) => void;
@@ -119,6 +122,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   localFilter: '',
   searchQuery: '',
   quickLookId: null,
+  quickLookAdHoc: null,
+  pickingRandom: false,
   transfers: {},
 
   setAuthenticated: (authenticated) => set({ authenticated, authChecked: true }),
@@ -417,7 +422,31 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   setSelection: (ids) => set({ selectedIds: new Set(ids), focusedId: ids[ids.length - 1] ?? null }),
   clearSelection: () => set({ selectedIds: new Set() }),
   setFocusedId: (focusedId) => set({ focusedId }),
-  openQuickLook: (quickLookId) => set({ quickLookId }),
+  openQuickLook: (quickLookId) => set({ quickLookId, quickLookAdHoc: null }),
+
+  openRandomMedia: async () => {
+    const { view, breadcrumbs, rootFolder, activeCategoryId, searchQuery, pickingRandom } = get();
+    if (pickingRandom) return;
+    if (view === 'categories' && activeCategoryId == null) return;
+    set({ pickingRandom: true });
+    try {
+      const apiView = view === 'categories' ? 'category' : view;
+      const dirId = view === 'drive' ? (breadcrumbs.at(-1)?.id ?? rootFolder.id) : null;
+      const picked = await api.pickRandomMedia(
+        apiView,
+        dirId,
+        activeCategoryId,
+        view === 'search' ? searchQuery : null,
+      );
+      if (picked) {
+        set({ quickLookId: picked.id, quickLookAdHoc: picked });
+      }
+    } catch {
+      // ignore if folder has no media
+    } finally {
+      set({ pickingRandom: false });
+    }
+  },
 
   startOptimisticTransfer: (id, name, kind) =>
     set((s) => ({

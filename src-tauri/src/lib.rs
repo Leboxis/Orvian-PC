@@ -124,6 +124,7 @@ pub fn run() {
             commands::list_folder,
             commands::list_special_view,
             commands::search_files,
+            commands::pick_random_media,
             commands::list_categories,
             commands::create_category,
             commands::update_category,
