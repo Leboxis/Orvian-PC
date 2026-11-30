@@ -190,12 +190,6 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
               alt={item.name}
               className="max-w-full max-h-full object-contain rounded-[10px]"
             />
-          ) : kind === 'video' && info ? (
-            <VideoPlayer
-              src={needsTranscode ? info.transcode_url : info.media_url}
-              fallbackSrc={needsTranscode ? undefined : info.transcode_url}
-              title={item.name}
-            />
           ) : kind === 'audio' && info ? (
             <audio src={info.media_url} controls autoPlay className="w-full max-w-md" />
           ) : kind === 'pdf' && info ? (
