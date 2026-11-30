@@ -21,7 +21,9 @@ pub fn run() {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
                 let uri = req.uri().to_string();
-                let parsed = url::Url::parse(&uri).ok();
+                let parsed = url::Url::parse(&uri)
+                    .or_else(|_| url::Url::parse(&format!("http://kdrive-thumb.localhost{uri}")))
+                    .ok();
                 let file_id = parsed
                     .as_ref()
                     .and_then(|u| u.path().trim_start_matches('/').parse::<u64>().ok());
@@ -55,6 +57,7 @@ pub fn run() {
                         let resp = tauri::http::Response::builder()
                             .status(200)
                             .header("Content-Type", ct)
+                            .header("Access-Control-Allow-Origin", "*")
                             .header("Cache-Control", "public, max-age=86400")
                             .body(bytes)
                             .unwrap();

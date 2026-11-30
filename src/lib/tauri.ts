@@ -185,7 +185,8 @@ export const api = {
 };
 
 export function thumbUrl(fileId: number, isImage = false): string {
+  // Windows WebView2 intercepts Tauri v2 custom URI schemes via http://<scheme>.localhost/
   return isImage
-    ? `kdrive-thumb://localhost/${fileId}?w=1200&h=1200&hd=1`
-    : `kdrive-thumb://localhost/${fileId}?w=400&h=400`;
+    ? `http://kdrive-thumb.localhost/${fileId}?w=1200&h=1200&hd=1`
+    : `http://kdrive-thumb.localhost/${fileId}?w=400&h=400`;
 }
