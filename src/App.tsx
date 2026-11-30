@@ -7,6 +7,7 @@ import { CommandDock } from './components/CommandDock';
 import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
 import { FileList } from './components/FileList';
+import { PersonalizeDrawer } from './components/PersonalizeDrawer';
 import { QuickLookModal } from './components/QuickLookModal';
 import { Sidebar } from './components/Sidebar';
 import { SubHeaderBar } from './components/SubHeaderBar';
@@ -237,6 +238,7 @@ export default function App() {
         }}
       />
       <TransferPill />
+      <PersonalizeDrawer />
 
       {ctxMenu && (
         <ContextMenu
