@@ -1,0 +1,25 @@
+[package]
+name = "orvian-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "gzip", "brotli", "http2", "native-tls"] }
+redb = "2"
+keyring = { version = "3", features = ["windows-native"] }
+lru = "0.13"
+rand = "0.9"
+walkdir = "2"
+axum = "0.8"
+futures-util = "0.3"
+url = "2"
+percent-encoding = "2"
+
+[dev-dependencies]
+wiremock = "0.6"
+tempfile = "3"
