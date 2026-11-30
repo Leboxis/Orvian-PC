@@ -24,7 +24,7 @@ export function TransferPill() {
   if (list.length === 0) return null;
 
   return (
-    <div className="fixed bottom-4 right-5 z-[70] flex flex-col gap-2 w-48 pointer-events-auto">
+    <div className="fixed bottom-5 right-20 z-[70] flex flex-col gap-2 w-48 pointer-events-auto">
       {list.map((tx) => {
         const isDone = tx.status === 'completed';
         const isFailed = tx.status === 'failed' || tx.status === 'cancelled';

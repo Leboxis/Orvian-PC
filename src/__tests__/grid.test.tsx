@@ -101,7 +101,7 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
   });
 
   it('Sidebar omits Partagés tab and hosts view toggle, theme toggle, and refresh above kDrive card', () => {
-    render(<Sidebar onNewFolder={vi.fn()} onImport={vi.fn()} />);
+    render(<Sidebar onNewFolder={vi.fn()} />);
     expect(screen.queryByText(/Partagés/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Passer en mode/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Actualiser/i })).toBeInTheDocument();

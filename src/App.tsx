@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { IconUpload } from '@tabler/icons-react';
 import { ConfirmTrashModal } from './components/ConfirmTrashModal';
 import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
@@ -282,6 +283,13 @@ export default function App() {
       ? (breadcrumbs[breadcrumbs.length - 1]?.name ?? rootFolder.name)
       : rootFolder.name;
 
+  const activeScrollKey =
+    view === 'drive'
+      ? `drive:${breadcrumbs[breadcrumbs.length - 1]?.id ?? rootFolder.id}`
+      : view === 'categories' && activeCategoryId != null
+        ? `category:${activeCategoryId}`
+        : view;
+
   return (
     <div
       data-testid="orvian-shell"
@@ -292,7 +300,7 @@ export default function App() {
           dragOverlay.active ? 'blur-[10px]' : ''
         }`}
       >
-        <Sidebar onNewFolder={() => void handleNewFolder()} onImport={() => void handleImport()} />
+        <Sidebar onNewFolder={() => void handleNewFolder()} />
         <div className="flex-1 flex flex-col min-w-0 bg-canvas relative">
           <Topbar />
           <SubHeaderBar />
@@ -306,6 +314,7 @@ export default function App() {
               <FileGrid
                 items={visibleItems}
                 categories={categories}
+                scrollKey={activeScrollKey}
                 onOpenItem={handleOpenItem}
                 onContextMenu={(item, pos) => setCtxMenu({ item, pos })}
                 onDropMove={(destId, draggedId) => void handleDropMove(destId, draggedId)}
@@ -316,6 +325,7 @@ export default function App() {
             ) : (
               <FileList
                 items={visibleItems}
+                scrollKey={activeScrollKey}
                 onOpenItem={handleOpenItem}
                 onContextMenu={(item, pos) => setCtxMenu({ item, pos })}
                 onEndReached={view === 'recents' ? () => void loadMoreRecents() : undefined}
@@ -326,6 +336,19 @@ export default function App() {
           </main>
         </div>
       </div>
+
+      {authenticated && (
+        <button
+          type="button"
+          aria-label="Importer"
+          title="Importer des fichiers"
+          onClick={() => void handleImport()}
+          style={{ backgroundColor: 'var(--user-accent)' }}
+          className="fixed bottom-5 right-5 z-40 w-11 h-11 rounded-full text-white shadow-lg flex items-center justify-center hover:brightness-110 transition-all active:scale-[0.94] cursor-pointer"
+        >
+          <IconUpload size={18} stroke={2} />
+        </button>
+      )}
 
       <QuickLookModal
         items={visibleItems}

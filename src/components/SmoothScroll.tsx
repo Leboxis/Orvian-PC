@@ -30,16 +30,59 @@ export function useSmoothScroll() {
 interface SmoothScrollProps {
   children: ReactNode;
   scrollRef: RefObject<HTMLDivElement | null>;
+  scrollKey?: string;
   enabled?: boolean;
 }
+
+const savedScrollByKey = new Map<string, number>();
 
 /**
  * beUI-compatible SmoothScroll provider backed by Lenis for 120Hz wheel/trackpad inertia.
  * Automatically disables itself when the user prefers reduced motion.
+ * Persists and restores scroll positions per `scrollKey` (0 for newly visited views).
  */
-export function SmoothScroll({ children, scrollRef, enabled = true }: SmoothScrollProps) {
+export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }: SmoothScrollProps) {
   const lenisRef = useRef<Lenis | null>(null);
+  const currentKeyRef = useRef<string | undefined>(scrollKey);
+  const restoringRef = useRef(false);
   const [metrics, setMetrics] = useState({ scroll: 0, progress: 0, velocity: 0 });
+
+  useEffect(() => {
+    const wrapper = scrollRef.current;
+    if (!wrapper) return;
+    const onNativeScroll = () => {
+      if (restoringRef.current) return;
+      if (currentKeyRef.current) {
+        savedScrollByKey.set(currentKeyRef.current, wrapper.scrollTop);
+      }
+    };
+    wrapper.addEventListener('scroll', onNativeScroll, { passive: true });
+    return () => wrapper.removeEventListener('scroll', onNativeScroll);
+  }, [scrollRef]);
+
+  useEffect(() => {
+    currentKeyRef.current = scrollKey;
+    const wrapper = scrollRef.current;
+    if (!scrollKey || !wrapper) return;
+
+    const target = savedScrollByKey.get(scrollKey) ?? 0;
+    restoringRef.current = true;
+
+    const applyTarget = () => {
+      wrapper.scrollTop = target;
+      lenisRef.current?.scrollTo(target, { immediate: true, force: true });
+    };
+
+    applyTarget();
+    const rafId = requestAnimationFrame(() => {
+      applyTarget();
+      restoringRef.current = false;
+    });
+    return () => {
+      cancelAnimationFrame(rafId);
+      restoringRef.current = false;
+    };
+  }, [scrollKey, scrollRef]);
 
   useEffect(() => {
     const wrapper = scrollRef.current;
@@ -64,12 +107,21 @@ export function SmoothScroll({ children, scrollRef, enabled = true }: SmoothScro
 
     lenisRef.current = lenis;
     lenis.on('scroll', (instance: Lenis) => {
+      if (!restoringRef.current && currentKeyRef.current) {
+        savedScrollByKey.set(currentKeyRef.current, instance.scroll);
+      }
       setMetrics({
         scroll: instance.scroll,
         progress: instance.progress,
         velocity: instance.velocity,
       });
     });
+
+    if (currentKeyRef.current) {
+      const target = savedScrollByKey.get(currentKeyRef.current) ?? 0;
+      wrapper.scrollTop = target;
+      lenis.scrollTo(target, { immediate: true, force: true });
+    }
 
     let rafId = 0;
     const raf = (time: number) => {

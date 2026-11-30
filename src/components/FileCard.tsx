@@ -188,9 +188,12 @@ export const FileCard = memo(function FileCard({
         <div className="text-[13px] font-medium text-ink truncate leading-snug" title={name}>
           {name}
         </div>
-        {showSize && !isDir && (
-          <div className="mt-0.5 text-[11.5px] text-ink-muted tabular-data truncate text-center">
-            {formatBytes(size)}
+        {showSize && (
+          <div
+            aria-hidden={isDir ? true : undefined}
+            className="mt-0.5 text-[11.5px] text-ink-muted tabular-data truncate text-center"
+          >
+            {!isDir ? formatBytes(size) : '\u00A0'}
           </div>
         )}
         {resolvedCats.length > 0 && (

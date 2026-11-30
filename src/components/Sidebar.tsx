@@ -15,7 +15,6 @@ import {
   IconStarFilled,
   IconTag,
   IconTrash,
-  IconUpload,
 } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 import { formatBytes } from '../lib/format';
@@ -25,10 +24,9 @@ import { ThemeToggle } from './ThemeToggle';
 
 interface SidebarProps {
   onNewFolder: () => void;
-  onImport: () => void;
 }
 
-export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
+export function Sidebar({ onNewFolder }: SidebarProps) {
   const view = useDriveStore((s) => s.view);
   const rootFolder = useDriveStore((s) => s.rootFolder);
   const profile = useDriveStore((s) => s.profile);
@@ -155,15 +153,6 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
           >
             <IconPlus size={17} stroke={1.75} className="shrink-0" />
             {!collapsed && <span className="truncate">Nouveau dossier</span>}
-          </button>
-          <button
-            type="button"
-            onClick={onImport}
-            title={collapsed ? 'Importer' : undefined}
-            className={navItemClass(false)}
-          >
-            <IconUpload size={17} stroke={1.75} className="shrink-0" />
-            {!collapsed && <span className="truncate">Importer</span>}
           </button>
           {renderNav('favorites', 'Favoris', view === 'favorites')}
           {renderNav('categories', 'Catégories', view === 'categories')}

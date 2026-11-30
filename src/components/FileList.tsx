@@ -8,6 +8,7 @@ import { SmoothScroll } from './SmoothScroll';
 
 interface FileListProps {
   items: FileItem[];
+  scrollKey?: string;
   onOpenItem: (item: FileItem) => void;
   onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
   onEndReached?: () => void;
@@ -17,6 +18,7 @@ interface FileListProps {
 
 export function FileList({
   items,
+  scrollKey,
   onOpenItem,
   onContextMenu,
   onEndReached,
@@ -45,7 +47,7 @@ export function FileList({
   };
 
   return (
-    <SmoothScroll scrollRef={parentRef}>
+    <SmoothScroll scrollRef={parentRef} scrollKey={scrollKey}>
       <div
         ref={parentRef}
         onScroll={handleScroll}

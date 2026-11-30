@@ -10,6 +10,7 @@ import { SmoothScroll } from './SmoothScroll';
 interface FileGridProps {
   items: FileItem[];
   categories: Category[];
+  scrollKey?: string;
   onOpenItem: (item: FileItem) => void;
   onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
   onDropMove: (destDirId: number, draggedId: number | null) => void;
@@ -21,6 +22,7 @@ interface FileGridProps {
 export function FileGrid({
   items,
   categories,
+  scrollKey,
   onOpenItem,
   onContextMenu,
   onDropMove,
@@ -137,7 +139,7 @@ export function FileGrid({
   }
 
   return (
-    <SmoothScroll scrollRef={containerRef}>
+    <SmoothScroll scrollRef={containerRef} scrollKey={scrollKey}>
       <div
         ref={containerRef}
         role="grid"
