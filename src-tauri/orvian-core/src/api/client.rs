@@ -351,6 +351,16 @@ impl KDriveClient {
         Ok(cats)
     }
 
+    pub async fn create_category(&self, name: &str, color: &str) -> Result<Category, AppError> {
+        let resp = self
+            .authed(Method::POST, &format!("/2/drive/{DRIVE_ID}/categories"))?
+            .json(&json!({ "name": name, "color": color }))
+            .send()
+            .await?;
+        let (cat, _, _) = self.parse_envelope(resp).await?;
+        Ok(cat)
+    }
+
     pub async fn list_category_files(
         &self,
         cat_id: u64,

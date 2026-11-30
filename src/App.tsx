@@ -37,6 +37,7 @@ export default function App() {
   const setAuthenticated = useDriveStore((s) => s.setAuthenticated);
   const openFolder = useDriveStore((s) => s.openFolder);
   const openSpecialView = useDriveStore((s) => s.openSpecialView);
+  const createCategory = useDriveStore((s) => s.createCategory);
   const loadMoreRecents = useDriveStore((s) => s.loadMoreRecents);
   const hasMore = useDriveStore((s) => s.hasMore);
   const loadingMore = useDriveStore((s) => s.loadingMore);
@@ -309,6 +310,9 @@ export default function App() {
               <SortableCategoryStack
                 categories={categories}
                 onOpenCategory={(id) => void openSpecialView('categories', id)}
+                onCreateCategory={async (name, color) => {
+                  await createCategory(name, color);
+                }}
               />
             ) : viewMode === 'grid' ? (
               <FileGrid

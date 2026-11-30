@@ -125,6 +125,7 @@ pub fn run() {
             commands::list_special_view,
             commands::search_files,
             commands::list_categories,
+            commands::create_category,
             commands::get_quicklook_info,
             commands::read_text_preview,
             commands::create_folder,

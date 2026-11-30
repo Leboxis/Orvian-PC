@@ -142,6 +142,8 @@ export const api = {
   searchFiles: (query: string, scope?: string | null) =>
     invoke<PagedFiles>('search_files', { query, scope: scope ?? null }),
   listCategories: () => invoke<Category[]>('list_categories'),
+  createCategory: (name: string, color: string) =>
+    invoke<Category>('create_category', { name, color }),
   getQuicklookInfo: (fileId: number) => invoke<QuickLookInfo>('get_quicklook_info', { fileId }),
   readTextPreview: (fileId: number, size: number) =>
     invoke<TextPreviewResult>('read_text_preview', { fileId, size }),

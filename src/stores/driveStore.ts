@@ -66,6 +66,7 @@ interface DriveState {
     categoryId?: number | null,
     forceRefresh?: boolean,
   ) => Promise<void>;
+  createCategory: (name: string, color: string) => Promise<Category>;
   loadMoreRecents: () => Promise<void>;
   runRemoteSearch: (query: string) => Promise<void>;
   refreshCurrent: () => Promise<void>;
@@ -322,6 +323,16 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     } catch (e) {
       set({ loading: false, error: String(e) });
     }
+  },
+
+  createCategory: async (name, color) => {
+    const created = await api.createCategory(name, color);
+    set((s) => ({
+      categories: s.categories.some((c) => c.id === created.id)
+        ? s.categories
+        : [...s.categories, created],
+    }));
+    return created;
   },
 
   loadMoreRecents: async () => {

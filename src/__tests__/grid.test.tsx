@@ -107,10 +107,13 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     expect(screen.getByRole('button', { name: /Actualiser/i })).toBeInTheDocument();
   });
 
-  it('VideoPlayer allows customizing control bar position', () => {
+  it('VideoPlayer renders Untitled UI controls and cycles playback speed', () => {
     render(<VideoPlayer src="http://127.0.0.1:9999/media/1?nonce=x" title="demo.mp4" />);
-    fireEvent.click(screen.getByRole('button', { name: /Personnaliser le lecteur vidéo/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'Haut' }));
-    expect(screen.getByTestId('video-controls-bar')).toHaveAttribute('data-position', 'top');
+    expect(screen.getByTestId('video-controls-bar')).toBeInTheDocument();
+    const speedBtn = screen.getByRole('button', { name: /Vitesse de lecture/i });
+    expect(speedBtn).toHaveTextContent('1x');
+    fireEvent.click(speedBtn);
+    expect(speedBtn).toHaveTextContent('1.25x');
+    expect(screen.getByRole('button', { name: /Plein écran/i })).toBeInTheDocument();
   });
 });

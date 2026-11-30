@@ -1,52 +1,61 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  IconAdjustments,
-  IconArrowLeft,
-  IconArrowRight,
+  IconChevronLeft,
+  IconChevronRight,
+  IconDownload,
   IconMaximize,
   IconMinimize,
-  IconPictureInPicture,
-  IconPlayerPause,
-  IconPlayerPlay,
-  IconRewindBackward10,
-  IconRewindForward10,
+  IconPlayerPauseFilled,
+  IconPlayerPlayFilled,
   IconVolume,
   IconVolumeOff,
+  IconX,
 } from '@tabler/icons-react';
-import { usePrefsStore } from '../stores/prefsStore';
 
 interface VideoPlayerProps {
   src: string;
   fallbackSrc?: string;
   title: string;
+  onClose?: () => void;
+  onDownload?: () => void;
+  onPrev?: () => void;
+  onNext?: () => void;
+  hasPrev?: boolean;
+  hasNext?: boolean;
 }
 
-const ALL_CONTROLS: { id: string; label: string }[] = [
-  { id: 'play', label: 'Lecture / Pause' },
-  { id: 'skip_back', label: '-10s' },
-  { id: 'skip_forward', label: '+10s' },
-  { id: 'volume', label: 'Volume' },
-  { id: 'speed', label: 'Vitesse' },
-  { id: 'pip', label: 'Picture-in-Picture' },
-  { id: 'fullscreen', label: 'Plein écran' },
-];
-
-const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const SPEEDS = [1, 1.25, 1.5, 2, 0.5, 0.75];
 
 function fmtTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
-  const m = Math.floor(sec / 60);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
   const s = Math.floor(sec % 60);
+  if (h > 0) {
+    return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  }
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
+/**
+ * Untitled UI–styled VideoPlayer (`size="lg"`), rendered fullscreen inside the app window,
+ * with automatic invisible ffmpeg transcode fallback and direct/transcode seeking.
+ */
+export function VideoPlayer({
+  src,
+  fallbackSrc,
+  title,
+  onClose,
+  onDownload,
+  onPrev,
+  onNext,
+  hasPrev = false,
+  hasNext = false,
+}: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<number | null>(null);
-
-  const vp = usePrefsStore((s) => s.prefs.video_player);
-  const updatePrefs = usePrefsStore((s) => s.updatePrefs);
 
   const [activeSrc, setActiveSrc] = useState(src);
   const [usedFallback, setUsedFallback] = useState(false);
@@ -58,9 +67,9 @@ export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
   const [speed, setSpeed] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [configOpen, setConfigOpen] = useState(false);
 
   const isTranscodeStream = activeSrc.includes('mode=transcode');
 
@@ -70,31 +79,38 @@ export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
     setSeekOffset(0);
     setCurrentTime(0);
     setDuration(0);
+    setBufferedEnd(0);
   }, [src]);
 
-  const commitSeek = (targetSec: number) => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (isTranscodeStream) {
-      const base = activeSrc.replace(/&start=[^&]*/g, '');
-      setSeekOffset(targetSec);
-      setCurrentTime(targetSec);
-      setActiveSrc(`${base}&start=${targetSec.toFixed(2)}`);
-      return;
-    }
-    try {
-      v.currentTime = targetSec;
-      setCurrentTime(targetSec);
-    } catch {
-      // ignore if media not yet ready
-    }
-  };
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
 
-  const patchVideoPrefs = (patch: Partial<typeof vp>) => {
-    void updatePrefs({ video_player: { ...vp, ...patch } });
-  };
+  const commitSeek = useCallback(
+    (targetSec: number) => {
+      const clamped = Math.max(0, Math.min(duration || 0, targetSec));
+      const v = videoRef.current;
+      if (!v) return;
+      if (isTranscodeStream) {
+        const base = activeSrc.replace(/&start=[^&]*/g, '');
+        setSeekOffset(clamped);
+        setCurrentTime(clamped);
+        setActiveSrc(`${base}&start=${clamped.toFixed(2)}`);
+        return;
+      }
+      try {
+        v.currentTime = clamped;
+        setCurrentTime(clamped);
+      } catch {
+        // media not yet ready
+      }
+    },
+    [activeSrc, duration, isTranscodeStream],
+  );
 
-  const togglePlay = () => {
+  const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
@@ -104,137 +120,277 @@ export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
       v.pause();
       setPlaying(false);
     }
-  };
+  }, []);
 
-  const skip = (delta: number) => {
-    const v = videoRef.current;
-    if (!v) return;
-    v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + delta));
-  };
+  const skip = useCallback(
+    (delta: number) => {
+      commitSeek(currentTime + delta);
+    },
+    [commitSeek, currentTime],
+  );
 
-  const cycleSpeed = () => {
+  const cycleSpeed = useCallback(() => {
     const next = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
     setSpeed(next);
     if (videoRef.current) videoRef.current.playbackRate = next;
-  };
+  }, [speed]);
 
-  const togglePiP = async () => {
-    const v = videoRef.current;
-    if (!v || !('pictureInPictureEnabled' in document)) return;
-    try {
-      if (document.pictureInPictureElement) {
-        await document.exitPictureInPicture();
-      } else {
-        await v.requestPictureInPicture();
-      }
-    } catch {
-      // PiP not supported on current media
-    }
-  };
+  const toggleMute = useCallback(() => {
+    setMuted((m) => {
+      const next = !m;
+      if (videoRef.current) videoRef.current.muted = next;
+      return next;
+    });
+  }, []);
 
-  const toggleFullscreen = async () => {
+  const toggleFullscreen = useCallback(async () => {
     const el = containerRef.current;
     if (!el) return;
-    if (document.fullscreenElement) {
-      await document.exitFullscreen();
-      setIsFullscreen(false);
-    } else {
-      await el.requestFullscreen();
-      setIsFullscreen(true);
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await el.requestFullscreen();
+      }
+    } catch {
+      // fullscreen blocked
     }
-  };
+  }, []);
+
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => setControlsVisible(false), 2600);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement) return;
-      if (e.key.toLowerCase() === 'k') {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === ' ' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
         togglePlay();
+        revealControls();
       } else if (e.key.toLowerCase() === 'j') {
         e.preventDefault();
         skip(-10);
+        revealControls();
       } else if (e.key.toLowerCase() === 'l') {
         e.preventDefault();
         skip(10);
+        revealControls();
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        setMuted((m) => {
-          if (videoRef.current) videoRef.current.muted = !m;
-          return !m;
-        });
+        toggleMute();
+        revealControls();
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         void toggleFullscreen();
-      } else if (e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        void togglePiP();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [revealControls, skip, toggleFullscreen, toggleMute, togglePlay]);
 
-  const revealControls = () => {
-    setControlsVisible(true);
-    if (hideTimer.current) window.clearTimeout(hideTimer.current);
-    if (vp.auto_hide && !configOpen) {
-      hideTimer.current = window.setTimeout(() => setControlsVisible(false), 2400);
+  const seekFromPointer = (clientX: number, commit: boolean) => {
+    const rect = progressRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || !duration) return;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const target = ratio * duration;
+    setCurrentTime(target);
+    if (!isTranscodeStream && videoRef.current) {
+      videoRef.current.currentTime = target;
     }
+    if (commit) commitSeek(target);
   };
 
-  const toggleControlItem = (id: string) => {
-    const has = vp.controls_order.includes(id);
-    const next = has
-      ? vp.controls_order.filter((c) => c !== id)
-      : [...vp.controls_order, id];
-    patchVideoPrefs({ controls_order: next });
-  };
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+  const showChrome = controlsVisible || !playing || isSeeking;
 
-  const moveControl = (id: string, dir: -1 | 1) => {
-    const idx = vp.controls_order.indexOf(id);
-    const target = idx + dir;
-    if (idx < 0 || target < 0 || target >= vp.controls_order.length) return;
-    const next = [...vp.controls_order];
-    [next[idx], next[target]] = [next[target], next[idx]];
-    patchVideoPrefs({ controls_order: next });
-  };
+  return (
+    <div
+      ref={containerRef}
+      onMouseMove={revealControls}
+      onMouseEnter={revealControls}
+      className="relative w-full h-full bg-black flex items-center justify-center overflow-hidden select-none"
+    >
+      <video
+        ref={videoRef}
+        src={activeSrc}
+        title={title}
+        autoPlay
+        preload="auto"
+        onClick={togglePlay}
+        onDoubleClick={() => void toggleFullscreen()}
+        onError={() => {
+          if (fallbackSrc && !usedFallback) {
+            setUsedFallback(true);
+            setSeekOffset(0);
+            setActiveSrc(fallbackSrc);
+          }
+        }}
+        onTimeUpdate={(e) => {
+          const v = e.currentTarget;
+          if (!isSeeking) {
+            setCurrentTime(seekOffset + v.currentTime);
+          }
+          if (v.buffered.length > 0) {
+            setBufferedEnd(seekOffset + v.buffered.end(v.buffered.length - 1));
+          }
+        }}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) {
+            setDuration((prev) => Math.max(prev, seekOffset + d));
+          }
+        }}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        className="w-full h-full object-contain cursor-pointer"
+      />
 
-  const renderControl = (id: string) => {
-    const btn =
-      'w-8 h-8 rounded-[8px] flex items-center justify-center text-white/90 hover:text-white hover:bg-white/12 transition-colors active:scale-[0.94] cursor-pointer';
-    switch (id) {
-      case 'play':
-        return (
-          <button key={id} type="button" aria-label={playing ? 'Pause' : 'Lecture'} onClick={togglePlay} className={btn}>
-            {playing ? <IconPlayerPause size={16} stroke={1.75} /> : <IconPlayerPlay size={16} stroke={1.75} />}
+      {/* Top auto-hiding app-fullscreen header bar */}
+      <div
+        className={`absolute top-0 inset-x-0 z-20 px-5 pt-4 pb-10 bg-gradient-to-b from-black/75 via-black/35 to-transparent flex items-center justify-between gap-4 transition-opacity duration-200 ${
+          showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        <div className="text-[14px] font-medium text-white truncate drop-shadow-sm">{title}</div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onPrev && (
+            <button
+              type="button"
+              aria-label="Précédent"
+              disabled={!hasPrev}
+              onClick={onPrev}
+              className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/20 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer"
+            >
+              <IconChevronLeft size={16} stroke={1.75} />
+            </button>
+          )}
+          {onNext && (
+            <button
+              type="button"
+              aria-label="Suivant"
+              disabled={!hasNext}
+              onClick={onNext}
+              className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/20 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer"
+            >
+              <IconChevronRight size={16} stroke={1.75} />
+            </button>
+          )}
+          {onDownload && (
+            <button
+              type="button"
+              aria-label="Télécharger"
+              title="Télécharger"
+              onClick={onDownload}
+              className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/20 backdrop-blur-md text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <IconDownload size={15} stroke={1.75} />
+            </button>
+          )}
+          {onClose && (
+            <button
+              type="button"
+              aria-label="Fermer l'aperçu"
+              title="Fermer (Échap)"
+              onClick={onClose}
+              className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/20 backdrop-blur-md text-white flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <IconX size={16} stroke={1.75} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Untitled UI center frosted play button when paused */}
+      {!playing && (
+        <button
+          type="button"
+          aria-label="Reprendre la lecture"
+          onClick={togglePlay}
+          className="absolute z-20 w-16 h-16 rounded-full bg-white/20 hover:bg-white/30 backdrop-blur-md border border-white/30 text-white flex items-center justify-center shadow-2xl transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+        >
+          <IconPlayerPlayFilled size={26} className="translate-x-0.5" />
+        </button>
+      )}
+
+      {/* Untitled UI bottom control bar (`size="lg"`) */}
+      <div
+        data-testid="video-controls-bar"
+        className={`absolute bottom-0 inset-x-0 z-20 px-5 pb-4 pt-12 bg-gradient-to-t from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
+          showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        <div className="flex items-center gap-3.5 rounded-[12px] bg-white/10 backdrop-blur-md border border-white/15 px-3.5 py-2">
+          <button
+            type="button"
+            aria-label={playing ? 'Pause' : 'Lecture'}
+            onClick={togglePlay}
+            className="w-8 h-8 rounded-[8px] flex items-center justify-center text-white hover:bg-white/15 transition-colors active:scale-95 cursor-pointer shrink-0"
+          >
+            {playing ? <IconPlayerPauseFilled size={16} /> : <IconPlayerPlayFilled size={16} />}
           </button>
-        );
-      case 'skip_back':
-        return (
-          <button key={id} type="button" aria-label="Reculer de 10 secondes" onClick={() => skip(-10)} className={btn}>
-            <IconRewindBackward10 size={16} stroke={1.75} />
-          </button>
-        );
-      case 'skip_forward':
-        return (
-          <button key={id} type="button" aria-label="Avancer de 10 secondes" onClick={() => skip(10)} className={btn}>
-            <IconRewindForward10 size={16} stroke={1.75} />
-          </button>
-        );
-      case 'volume':
-        return (
-          <div key={id} className="flex items-center gap-1.5 px-1">
+
+          <span className="text-[12px] font-medium text-white/90 tabular-data shrink-0">
+            {fmtTime(currentTime)}
+            <span className="text-white/50"> / {fmtTime(duration)}</span>
+          </span>
+
+          {/* Interactive Untitled UI progress track */}
+          <div
+            ref={progressRef}
+            role="slider"
+            aria-label="Position de lecture"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(duration || 0)}
+            aria-valuenow={Math.round(currentTime)}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setIsSeeking(true);
+              seekFromPointer(e.clientX, false);
+              const move = (ev: PointerEvent) => seekFromPointer(ev.clientX, false);
+              const up = (ev: PointerEvent) => {
+                setIsSeeking(false);
+                seekFromPointer(ev.clientX, true);
+                window.removeEventListener('pointermove', move);
+                window.removeEventListener('pointerup', up);
+              };
+              window.addEventListener('pointermove', move);
+              window.addEventListener('pointerup', up);
+            }}
+            className="group relative flex-1 h-5 flex items-center cursor-pointer touch-none"
+          >
+            <div className="relative w-full h-1.5 group-hover:h-2 rounded-full bg-white/20 overflow-hidden transition-[height] duration-120">
+              <div
+                style={{ width: `${bufferedPct}%` }}
+                className="absolute inset-y-0 left-0 bg-white/25 rounded-full"
+              />
+              <div
+                style={{ width: `${progressPct}%` }}
+                className="absolute inset-y-0 left-0 bg-white rounded-full"
+              />
+            </div>
+            <div
+              style={{ left: `${progressPct}%` }}
+              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none"
+            />
+          </div>
+
+          {/* Volume + inline slider */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               aria-label={muted ? 'Activer le son' : 'Couper le son'}
-              onClick={() => {
-                const next = !muted;
-                setMuted(next);
-                if (videoRef.current) videoRef.current.muted = next;
-              }}
-              className={btn}
+              onClick={toggleMute}
+              className="w-8 h-8 rounded-[8px] flex items-center justify-center text-white/90 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
             >
-              {muted || volume === 0 ? <IconVolumeOff size={16} stroke={1.75} /> : <IconVolume size={16} stroke={1.75} />}
+              {muted || volume === 0 ? (
+                <IconVolumeOff size={17} stroke={1.75} />
+              ) : (
+                <IconVolume size={17} stroke={1.75} />
+              )}
             </button>
             <input
               type="range"
@@ -252,212 +408,34 @@ export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
                   videoRef.current.muted = val === 0;
                 }
               }}
-              className="w-16 accent-[var(--user-accent)] cursor-pointer"
+              className="w-16 h-1 accent-white cursor-pointer"
             />
           </div>
-        );
-      case 'speed':
-        return (
+
+          {/* Speed cycling button */}
           <button
-            key={id}
             type="button"
             aria-label="Vitesse de lecture"
             onClick={cycleSpeed}
-            className="h-7 px-2 rounded-[7px] text-[11.5px] font-medium tabular-data text-white/90 hover:bg-white/12 cursor-pointer"
+            className="h-7 px-2 rounded-[7px] text-[12px] font-medium tabular-data text-white/90 hover:text-white hover:bg-white/15 transition-colors cursor-pointer shrink-0"
           >
             {speed}x
           </button>
-        );
-      case 'pip':
-        return (
-          <button key={id} type="button" aria-label="Picture-in-Picture" onClick={() => void togglePiP()} className={btn}>
-            <IconPictureInPicture size={16} stroke={1.75} />
-          </button>
-        );
-      case 'fullscreen':
-        return (
-          <button key={id} type="button" aria-label="Plein écran" onClick={() => void toggleFullscreen()} className={btn}>
-            {isFullscreen ? <IconMinimize size={16} stroke={1.75} /> : <IconMaximize size={16} stroke={1.75} />}
-          </button>
-        );
-      default:
-        return null;
-    }
-  };
 
-  const barPosClass =
-    vp.controls_position === 'top'
-      ? 'top-3 inset-x-3 rounded-[14px]'
-      : vp.controls_position === 'bottom'
-        ? 'bottom-0 inset-x-0 rounded-none border-x-0 border-b-0'
-        : 'bottom-3 inset-x-4 rounded-[14px]';
-
-  return (
-    <div
-      ref={containerRef}
-      onMouseMove={revealControls}
-      onMouseEnter={revealControls}
-      className="relative w-full h-full flex items-center justify-center bg-canvas rounded-[10px] overflow-hidden"
-    >
-      <video
-        ref={videoRef}
-        src={activeSrc}
-        title={title}
-        autoPlay
-        preload="auto"
-        onClick={togglePlay}
-        onError={() => {
-          if (fallbackSrc && !usedFallback) {
-            setUsedFallback(true);
-            setSeekOffset(0);
-            setActiveSrc(fallbackSrc);
-          }
-        }}
-        onTimeUpdate={(e) => {
-          if (!isSeeking) {
-            setCurrentTime(seekOffset + e.currentTarget.currentTime);
-          }
-        }}
-        onLoadedMetadata={(e) => {
-          const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) {
-            setDuration((prev) => Math.max(prev, seekOffset + d));
-          }
-        }}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        className="w-full h-full object-contain cursor-pointer"
-      />
-
-      <div
-        data-testid="video-controls-bar"
-        data-position={vp.controls_position}
-        className={`absolute ${barPosClass} z-20 bg-[#18181A]/88 backdrop-blur-md border border-white/10 px-3.5 py-2.5 flex flex-col gap-2 transition-opacity duration-150 ${
-          controlsVisible || configOpen || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none'
-        }`}
-      >
-        <div className="flex items-center gap-2.5">
-          <span className="text-[11px] text-white/80 tabular-data w-10 text-right">
-            {fmtTime(currentTime)}
-          </span>
-          <input
-            type="range"
-            aria-label="Position de lecture"
-            min={0}
-            max={duration || 100}
-            step={0.1}
-            value={Math.min(currentTime, duration || 100)}
-            onPointerDown={() => setIsSeeking(true)}
-            onChange={(e) => {
-              const t = Number(e.target.value);
-              setCurrentTime(t);
-              if (!isTranscodeStream && videoRef.current) {
-                videoRef.current.currentTime = t;
-              }
-            }}
-            onPointerUp={(e) => {
-              const t = Number((e.target as HTMLInputElement).value);
-              setIsSeeking(false);
-              commitSeek(t);
-            }}
-            className="flex-1 h-1 accent-[var(--user-accent)] cursor-pointer"
-          />
-          <span className="text-[11px] text-white/60 tabular-data w-10">
-            {fmtTime(duration)}
-          </span>
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1 flex-wrap">
-            {vp.controls_order.map((id) => renderControl(id))}
-          </div>
-
+          {/* Fullscreen toggle */}
           <button
             type="button"
-            aria-label="Personnaliser le lecteur vidéo"
-            onClick={() => setConfigOpen((o) => !o)}
-            className={`w-8 h-8 rounded-[8px] flex items-center justify-center transition-colors cursor-pointer ${
-              configOpen ? 'bg-white/20 text-white' : 'text-white/75 hover:text-white hover:bg-white/12'
-            }`}
+            aria-label="Plein écran"
+            onClick={() => void toggleFullscreen()}
+            className="w-8 h-8 rounded-[8px] flex items-center justify-center text-white/90 hover:text-white hover:bg-white/15 transition-colors cursor-pointer shrink-0"
           >
-            <IconAdjustments size={15} stroke={1.75} />
+            {isFullscreen ? (
+              <IconMinimize size={16} stroke={1.75} />
+            ) : (
+              <IconMaximize size={16} stroke={1.75} />
+            )}
           </button>
         </div>
-
-        {configOpen && (
-          <div className="mt-1 pt-2.5 border-t border-white/10 space-y-2.5 text-[12px] text-white/85">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-white/60">Position des contrôles</span>
-              <div className="flex gap-1">
-                {(
-                  [
-                    ['floating', 'Flottant'],
-                    ['bottom', 'Bas'],
-                    ['top', 'Haut'],
-                  ] as const
-                ).map(([pos, label]) => (
-                  <button
-                    key={pos}
-                    type="button"
-                    onClick={() => patchVideoPrefs({ controls_position: pos })}
-                    className={`h-6 px-2.5 rounded-[7px] text-[11.5px] border cursor-pointer ${
-                      vp.controls_position === pos
-                        ? 'bg-white/15 border-[var(--user-accent)] text-white'
-                        : 'border-white/10 text-white/65 hover:text-white'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <div className="text-white/60">Ordre & visibilité des boutons</div>
-              <div className="flex flex-wrap gap-1.5">
-                {ALL_CONTROLS.map((ctrl) => {
-                  const active = vp.controls_order.includes(ctrl.id);
-                  return (
-                    <div
-                      key={ctrl.id}
-                      className={`flex items-center gap-1 px-2 py-1 rounded-[7px] border text-[11.5px] ${
-                        active ? 'bg-white/12 border-white/20 text-white' : 'border-white/10 text-white/45'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => toggleControlItem(ctrl.id)}
-                        className="cursor-pointer"
-                      >
-                        {ctrl.label}
-                      </button>
-                      {active && (
-                        <>
-                          <button
-                            type="button"
-                            aria-label={`Déplacer ${ctrl.label} à gauche`}
-                            onClick={() => moveControl(ctrl.id, -1)}
-                            className="hover:text-[var(--user-accent)] cursor-pointer"
-                          >
-                            <IconArrowLeft size={11} stroke={1.75} />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Déplacer ${ctrl.label} à droite`}
-                            onClick={() => moveControl(ctrl.id, 1)}
-                            className="hover:text-[var(--user-accent)] cursor-pointer"
-                          >
-                            <IconArrowRight size={11} stroke={1.75} />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        )}
       </div>
     </div>
   );

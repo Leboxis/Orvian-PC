@@ -95,23 +95,45 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
   const needsTranscode =
     isVideo && !['mp4', 'webm', 'm4v', 'mov'].includes(ext);
 
+  if (isVideo) {
+    return (
+      <div className="fixed inset-0 z-50 bg-black flex items-center justify-center">
+        {loading && !info ? (
+          <IconLoader2 size={28} stroke={1.75} className="animate-spin text-white/70" />
+        ) : info ? (
+          <VideoPlayer
+            src={needsTranscode ? info.transcode_url : info.media_url}
+            fallbackSrc={needsTranscode ? undefined : info.transcode_url}
+            title={item.name}
+            onClose={() => openQuickLook(null)}
+            onDownload={() => onDownload(item)}
+            onPrev={
+              currentIdx > 0 ? () => openQuickLook(previewable[currentIdx - 1].id) : undefined
+            }
+            onNext={
+              currentIdx < previewable.length - 1
+                ? () => openQuickLook(previewable[currentIdx + 1].id)
+                : undefined
+            }
+            hasPrev={currentIdx > 0}
+            hasNext={currentIdx < previewable.length - 1}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div
       onClick={() => openQuickLook(null)}
-      className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center ${
-        isVideo ? 'p-0' : 'p-6'
-      }`}
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-6"
     >
       <motion.div
-        initial={{ opacity: 0, scale: isVideo ? 0.99 : 0.95, y: isVideo ? 0 : 8 }}
+        initial={{ opacity: 0, scale: 0.95, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.85 }}
         onClick={(e) => e.stopPropagation()}
-        className={`bg-surface flex flex-col overflow-hidden shadow-2xl ${
-          isVideo
-            ? 'w-full h-full rounded-none border-0'
-            : 'w-full max-w-4xl h-[80vh] rounded-[18px] border border-border-default'
-        }`}
+        className="w-full max-w-4xl h-[80vh] rounded-[18px] bg-surface border border-border-default flex flex-col overflow-hidden shadow-2xl"
       >
         <div className="h-13 px-4 border-b border-border-subtle flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">

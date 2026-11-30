@@ -3,10 +3,13 @@ import {
   IconArrowsSort,
   IconChevronRight,
   IconGripVertical,
+  IconPlus,
   IconTag,
+  IconX,
 } from '@tabler/icons-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import type { Category } from '../lib/tauri';
+import { ColorPicker } from './ColorPicker';
 
 const ORDER_STORAGE_KEY = 'orvian:category-order';
 
@@ -32,6 +35,7 @@ function saveOrder(ids: number[]) {
 interface SortableCategoryStackProps {
   categories: Category[];
   onOpenCategory: (categoryId: number) => void;
+  onCreateCategory?: (name: string, color: string) => Promise<void>;
 }
 
 interface ActiveDrag {
@@ -46,8 +50,14 @@ interface ActiveDrag {
 export function SortableCategoryStack({
   categories,
   onOpenCategory,
+  onCreateCategory,
 }: SortableCategoryStackProps) {
   const [rearranging, setRearranging] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newColor, setNewColor] = useState('#FF007A');
+  const [creating, setCreating] = useState(false);
+  const [createErr, setCreateErr] = useState<string | null>(null);
   const [orderIds, setOrderIds] = useState<number[]>(() => readSavedOrder());
   const [drag, setDrag] = useState<ActiveDrag | null>(null);
   const dragIdRef = useRef<number | null>(null);
@@ -185,37 +195,54 @@ export function SortableCategoryStack({
             {orderedCategories.length > 1 ? 'catégories' : 'catégorie'}
           </span>
 
-          <button
-            type="button"
-            aria-label="Réarranger les catégories"
-            aria-pressed={rearranging}
-            title={
-              rearranging
-                ? 'Terminer le réarrangement'
-                : 'Réarranger les catégories'
-            }
-            onClick={() => {
-              setDrag(null);
-              dragIdRef.current = null;
-              setRearranging((v) => !v);
-            }}
-            style={
-              rearranging
-                ? {
-                    backgroundColor: 'color-mix(in srgb, var(--user-accent) 14%, transparent)',
-                    borderColor: 'color-mix(in srgb, var(--user-accent) 40%, transparent)',
-                    color: 'var(--user-accent)',
-                  }
-                : undefined
-            }
-            className={`w-8 h-8 rounded-[9px] border flex items-center justify-center transition-colors active:scale-[0.94] cursor-pointer ${
-              rearranging
-                ? ''
-                : 'bg-tray border-border-subtle text-ink-secondary hover:text-ink hover:border-border-default'
-            }`}
-          >
-            <IconArrowsSort size={15} stroke={1.75} />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onCreateCategory && (
+              <button
+                type="button"
+                aria-label="Nouvelle catégorie"
+                title="Créer une catégorie"
+                onClick={() => {
+                  setCreateErr(null);
+                  setNewName('');
+                  setCreateOpen(true);
+                }}
+                className="w-8 h-8 rounded-[9px] bg-tray border border-border-subtle text-ink-secondary hover:text-ink hover:border-border-default flex items-center justify-center transition-colors active:scale-[0.94] cursor-pointer"
+              >
+                <IconPlus size={15} stroke={1.75} />
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Réarranger les catégories"
+              aria-pressed={rearranging}
+              title={
+                rearranging
+                  ? 'Terminer le réarrangement'
+                  : 'Réarranger les catégories'
+              }
+              onClick={() => {
+                setDrag(null);
+                dragIdRef.current = null;
+                setRearranging((v) => !v);
+              }}
+              style={
+                rearranging
+                  ? {
+                      backgroundColor: 'color-mix(in srgb, var(--user-accent) 14%, transparent)',
+                      borderColor: 'color-mix(in srgb, var(--user-accent) 40%, transparent)',
+                      color: 'var(--user-accent)',
+                    }
+                  : undefined
+              }
+              className={`w-8 h-8 rounded-[9px] border flex items-center justify-center transition-colors active:scale-[0.94] cursor-pointer ${
+                rearranging
+                  ? ''
+                  : 'bg-tray border-border-subtle text-ink-secondary hover:text-ink hover:border-border-default'
+              }`}
+            >
+              <IconArrowsSort size={15} stroke={1.75} />
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -300,6 +327,101 @@ export function SortableCategoryStack({
           {renderCardContent(draggedCat, Math.max(0, draggedIdx))}
         </div>
       )}
+
+      <AnimatePresence>
+        {createOpen && onCreateCategory && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Nouvelle catégorie"
+            onClick={() => !creating && setCreateOpen(false)}
+            className="fixed inset-0 z-[65] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <motion.form
+              initial={{ opacity: 0, scale: 0.94, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 6 }}
+              transition={{ type: 'spring', stiffness: 440, damping: 32 }}
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const trimmed = newName.trim();
+                if (!trimmed || creating) return;
+                setCreating(true);
+                setCreateErr(null);
+                try {
+                  await onCreateCategory(trimmed, newColor);
+                  setCreateOpen(false);
+                } catch (err) {
+                  setCreateErr(String(err));
+                } finally {
+                  setCreating(false);
+                }
+              }}
+              className="w-full max-w-sm rounded-[18px] bg-surface border border-border-default p-5 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
+                  Nouvelle catégorie
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Fermer"
+                  onClick={() => !creating && setCreateOpen(false)}
+                  className="w-7 h-7 rounded-[8px] flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-hover cursor-pointer"
+                >
+                  <IconX size={15} stroke={1.75} />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2.5 p-2.5 rounded-[12px] bg-tray border border-border-subtle">
+                <span
+                  className="w-8 h-8 rounded-[9px] flex items-center justify-center shrink-0"
+                  style={{
+                    backgroundColor: `${newColor}24`,
+                    color: newColor,
+                  }}
+                >
+                  <IconTag size={16} stroke={1.75} />
+                </span>
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="Nom de la catégorie"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  className="flex-1 bg-transparent outline-none text-[13.5px] font-medium text-ink placeholder:text-ink-muted"
+                />
+              </div>
+
+              <ColorPicker value={newColor} onChange={setNewColor} />
+
+              {createErr && (
+                <div className="text-[12px] text-rose-400 break-words">{createErr}</div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={creating}
+                  onClick={() => setCreateOpen(false)}
+                  className="h-9 rounded-[10px] bg-tray border border-border-default text-[13px] font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  disabled={!newName.trim() || creating}
+                  style={{ backgroundColor: newColor }}
+                  className="h-9 rounded-[10px] text-white text-[13px] font-medium transition-opacity hover:brightness-110 disabled:opacity-45 cursor-pointer"
+                >
+                  {creating ? 'Création…' : 'Créer'}
+                </button>
+              </div>
+            </motion.form>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

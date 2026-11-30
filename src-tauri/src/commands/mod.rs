@@ -333,6 +333,25 @@ pub async fn list_categories(
 }
 
 #[tauri::command]
+pub async fn create_category(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    color: String,
+) -> Result<Category, AppError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("Le nom de la catégorie est requis.".into()));
+    }
+    let cat = handle_auth_err(&app, state.client.create_category(trimmed, color.trim()).await)?;
+    if let Ok(mut cached) = state.db.get_categories() {
+        cached.push(cat.clone());
+        let _ = state.db.upsert_categories(&cached);
+    }
+    Ok(cat)
+}
+
+#[tauri::command]
 pub async fn get_quicklook_info(
     state: State<'_, AppState>,
     file_id: u64,
