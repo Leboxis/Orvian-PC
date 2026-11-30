@@ -65,6 +65,8 @@ pub struct FileItem {
     #[serde(default)]
     pub has_thumbnail: bool,
     #[serde(default)]
+    pub supported_by: Vec<String>,
+    #[serde(default)]
     pub mime_type: Option<String>,
     #[serde(default)]
     pub extension_type: Option<String>,
@@ -92,9 +94,24 @@ pub struct ArchiveRef {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UploadSession {
-    pub token: String,
+    #[serde(default)]
+    pub token: Option<String>,
     #[serde(default)]
     pub upload_url: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UploadFinishResponse {
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub file: Option<FileItem>,
+    #[serde(default)]
+    pub result: Option<bool>,
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

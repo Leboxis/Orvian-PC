@@ -11,7 +11,7 @@ interface FileGridProps {
   categories: Category[];
   onOpenItem: (item: FileItem) => void;
   onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
-  onDropMove: (destDirId: number) => void;
+  onDropMove: (destDirId: number, draggedId: number | null) => void;
 }
 
 export function FileGrid({

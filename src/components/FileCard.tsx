@@ -34,7 +34,7 @@ export interface FileCardProps {
   onClick: (id: number, e: MouseEvent) => void;
   onDoubleClick: (id: number) => void;
   onContextMenu: (id: number, e: MouseEvent) => void;
-  onDropMove?: (destDirId: number) => void;
+  onDropMove?: (destDirId: number, draggedId: number | null) => void;
 }
 
 function FileGlyph({ name }: { name: string }) {
@@ -117,7 +117,9 @@ export const FileCard = memo(function FileCard({
           ? (e) => {
               e.preventDefault();
               setDragOver(false);
-              onDropMove?.(id);
+              const raw = e.dataTransfer.getData('application/x-orvian-file-id');
+              const draggedId = raw ? Number(raw) : null;
+              onDropMove?.(id, Number.isFinite(draggedId) ? draggedId : null);
             }
           : undefined
       }

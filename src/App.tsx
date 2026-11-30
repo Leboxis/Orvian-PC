@@ -69,8 +69,14 @@ export default function App() {
         unlistenAuth = u;
       })
       .catch(() => {});
-    void listen<number>('folder-updated', () => {
-      void refreshCurrent();
+    void listen<number>('folder-updated', (ev) => {
+      const st = useDriveStore.getState();
+      const curDir = st.breadcrumbs.at(-1)?.id ?? 1;
+      if (st.view === 'drive' && ev.payload === curDir) {
+        void api.listFolder(curDir, st.sortBy, st.sortDir, false).then((page) => {
+          if (page?.files) useDriveStore.setState({ items: page.files });
+        });
+      }
     })
       .then((u) => {
         unlistenFolder = u;
@@ -79,8 +85,9 @@ export default function App() {
     try {
       void getCurrentWebview()
         .onDragDropEvent((ev) => {
-          if (ev.payload.type === 'drop' && ev.payload.paths.length > 0) {
-            const destId = useDriveStore.getState().breadcrumbs.at(-1)?.id ?? 1;
+          const st = useDriveStore.getState();
+          if (st.view === 'drive' && ev.payload.type === 'drop' && ev.payload.paths.length > 0) {
+            const destId = st.breadcrumbs.at(-1)?.id ?? 1;
             const txId = `drop-${Date.now()}`;
             void api
               .uploadLocalPaths(txId, ev.payload.paths, destId, handleTransferEvent)
@@ -139,7 +146,18 @@ export default function App() {
         const idx = visibleItems.findIndex((i) => i.id === focusedId);
         const prev = visibleItems[Math.max(0, idx - 1)];
         if (prev) selectOnly(prev.id);
-      } else if (e.key === 'Delete' && selectedIds.size > 0) {
+      } else if (e.key === 'F2' && focusedId != null) {
+        e.preventDefault();
+        const item = visibleItems.find((i) => i.id === focusedId);
+        if (!item) return;
+        const next = window.prompt('Nouveau nom :', item.name);
+        if (next?.trim() && next.trim() !== item.name) {
+          void api.renameItem(item.id, next.trim()).then(() => refreshCurrent());
+        }
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        void handleNewFolder();
+      } else if (e.key === 'Delete' && selectedIds.size > 0 && view !== 'trash') {
         void api.trashItems(Array.from(selectedIds)).then(() => refreshCurrent());
       }
     };
@@ -164,8 +182,12 @@ export default function App() {
     await refreshCurrent();
   };
 
-  const handleDropMove = async (destDirId: number) => {
-    const ids = Array.from(selectedIds).filter((id) => id !== destDirId);
+  const handleDropMove = async (destDirId: number, draggedId: number | null) => {
+    const base =
+      draggedId != null && !selectedIds.has(draggedId)
+        ? [draggedId]
+        : Array.from(selectedIds);
+    const ids = base.filter((id) => id !== destDirId);
     if (ids.length === 0) return;
     await api.moveItems(ids, destDirId);
     await refreshCurrent();
@@ -210,7 +232,7 @@ export default function App() {
                 categories={categories}
                 onOpenItem={handleOpenItem}
                 onContextMenu={(item, pos) => setCtxMenu({ item, pos })}
-                onDropMove={(destId) => void handleDropMove(destId)}
+                onDropMove={(destId, draggedId) => void handleDropMove(destId, draggedId)}
               />
             ) : (
               <FileList

@@ -143,25 +143,34 @@ impl ThumbCache {
             break;
         }
 
-        let res = async {
-            let _permit = self
-                .semaphore
-                .acquire()
-                .await
-                .map_err(|e| AppError::Network(e.to_string()))?;
-            let (bytes, ct) = self.client.fetch_thumbnail(file_id, width, height).await?;
-            let _ = tokio::fs::create_dir_all(&self.disk_dir).await;
-            let _ = tokio::fs::write(&path, &bytes).await;
-            self.evict_disk_if_needed();
-            self.ram.lock().unwrap().put(key, (bytes.clone(), ct.clone()));
-            Ok((bytes, ct))
+        // RAII guard ensures cancelled fetches always remove their inflight key and wake waiters.
+        struct InflightGuard<'a> {
+            inflight: &'a Mutex<HashMap<ThumbKey, Arc<Notify>>>,
+            key: ThumbKey,
         }
-        .await;
+        impl Drop for InflightGuard<'_> {
+            fn drop(&mut self) {
+                if let Some(notify) = self.inflight.lock().unwrap().remove(&self.key) {
+                    notify.notify_waiters();
+                }
+            }
+        }
+        let _guard = InflightGuard {
+            inflight: &self.inflight,
+            key,
+        };
 
-        if let Some(notify) = self.inflight.lock().unwrap().remove(&key) {
-            notify.notify_waiters();
-        }
-        res
+        let _permit = self
+            .semaphore
+            .acquire()
+            .await
+            .map_err(|e| AppError::Network(e.to_string()))?;
+        let (bytes, ct) = self.client.fetch_thumbnail(file_id, width, height).await?;
+        let _ = tokio::fs::create_dir_all(&self.disk_dir).await;
+        let _ = tokio::fs::write(&path, &bytes).await;
+        self.evict_disk_if_needed();
+        self.ram.lock().unwrap().put(key, (bytes.clone(), ct.clone()));
+        Ok((bytes, ct))
     }
 
     fn evict_disk_if_needed(&self) {

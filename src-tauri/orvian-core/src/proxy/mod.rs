@@ -82,6 +82,7 @@ async fn handle_media(
     let Ok(mut req) = state.client.authed(reqwest::Method::GET, &endpoint) else {
         return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
     };
+    req = req.header("Accept-Encoding", "identity");
     if let Some(range) = headers.get("range").and_then(|v| v.to_str().ok()) {
         req = req.header("Range", range);
     }

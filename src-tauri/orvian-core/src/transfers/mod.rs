@@ -6,7 +6,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 use walkdir::WalkDir;
 
@@ -260,27 +260,46 @@ impl TransferManager {
                             total,
                         });
                     } else {
-                        let total_chunks = ((size as usize + CHUNK_SIZE - 1) / CHUNK_SIZE) as u32;
+                        let total_chunks = ((size as usize + CHUNK_SIZE - 1) / CHUNK_SIZE).max(1) as u32;
                         let session = tokio::select! {
                             _ = cancel.cancelled() => return Err(AppError::Cancelled),
                             r = self.client.start_upload_session(parent_id, &name, size, total_chunks, conflict) => r?,
                         };
-                        let data = tokio::fs::read(&abs_path).await?;
-                        for (idx, chunk) in data.chunks(CHUNK_SIZE).enumerate() {
+                        let session_token = session.token.ok_or_else(|| AppError::Api {
+                            code: "upload_session_rejected".into(),
+                            description: session.message.unwrap_or_else(|| "Upload session rejected".into()),
+                            status: 409,
+                        })?;
+                        let mut file = tokio::fs::File::open(&abs_path).await?;
+                        let mut buf = vec![0u8; CHUNK_SIZE];
+                        let mut chunk_num = 1u32;
+                        loop {
                             if cancel.is_cancelled() {
-                                let _ = self.client.cancel_upload_session(&session.token).await;
+                                let _ = self.client.cancel_upload_session(&session_token).await;
                                 return Err(AppError::Cancelled);
                             }
-                            let chunk_num = (idx + 1) as u32;
+                            let mut filled = 0usize;
+                            while filled < CHUNK_SIZE {
+                                let n = file.read(&mut buf[filled..]).await?;
+                                if n == 0 {
+                                    break;
+                                }
+                                filled += n;
+                            }
+                            if filled == 0 {
+                                break;
+                            }
+                            let chunk_vec = buf[..filled].to_vec();
                             let res = tokio::select! {
                                 _ = cancel.cancelled() => {
-                                    let _ = self.client.cancel_upload_session(&session.token).await;
+                                    let _ = self.client.cancel_upload_session(&session_token).await;
                                     return Err(AppError::Cancelled);
                                 }
-                                r = self.client.upload_session_chunk(&session.token, chunk_num, chunk.to_vec()) => r,
+                                r = self.client.upload_session_chunk(&session_token, chunk_num, chunk_vec) => r,
                             };
                             res?;
-                            loaded += chunk.len() as u64;
+                            loaded += filled as u64;
+                            chunk_num += 1;
                             emit(TransferEvent::Progress {
                                 id: transfer_id.into(),
                                 name: name.clone(),
@@ -291,10 +310,10 @@ impl TransferManager {
                         }
                         tokio::select! {
                             _ = cancel.cancelled() => {
-                                let _ = self.client.cancel_upload_session(&session.token).await;
+                                let _ = self.client.cancel_upload_session(&session_token).await;
                                 return Err(AppError::Cancelled);
                             }
-                            r = self.client.finish_upload_session(&session.token) => { r?; }
+                            r = self.client.finish_upload_session(&session_token) => { r?; }
                         }
                     }
                 }
@@ -365,7 +384,7 @@ impl TransferManager {
                 format!("orvian-archive-{}.zip", &archive.uuid[..archive.uuid.len().min(8)])
             };
             (
-                format!("/2/drive/{DRIVE_ID}/files/archives/{}/download", archive.uuid),
+                format!("/2/drive/{DRIVE_ID}/files/archives/{}", archive.uuid),
                 zip_name,
             )
         };
@@ -393,31 +412,57 @@ impl TransferManager {
             total,
         });
 
-        let target_path = dest_dir.join(&out_name);
+        let mut target_path = dest_dir.join(&out_name);
+        if target_path.exists() {
+            let stem = Path::new(&out_name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file");
+            let ext = Path::new(&out_name).extension().and_then(|s| s.to_str());
+            for n in 1..1000 {
+                let candidate = match ext {
+                    Some(e) => dest_dir.join(format!("{stem} ({n}).{e}")),
+                    None => dest_dir.join(format!("{stem} ({n})")),
+                };
+                if !candidate.exists() {
+                    target_path = candidate;
+                    break;
+                }
+            }
+        }
         let mut file = tokio::fs::File::create(&target_path).await?;
         let mut stream = resp.bytes_stream();
         let mut loaded = 0u64;
         let mut last_emit = std::time::Instant::now();
 
-        while let Some(chunk) = tokio::select! {
-            _ = cancel.cancelled() => return Err(AppError::Cancelled),
-            next = stream.next() => next,
-        } {
-            let bytes = chunk?;
-            file.write_all(&bytes).await?;
-            loaded += bytes.len() as u64;
-            if last_emit.elapsed().as_millis() >= 16 {
-                last_emit = std::time::Instant::now();
-                emit(TransferEvent::Progress {
-                    id: transfer_id.into(),
-                    name: out_name.clone(),
-                    kind: "download".into(),
-                    loaded,
-                    total,
-                });
+        let write_res: Result<(), AppError> = async {
+            while let Some(chunk) = tokio::select! {
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                next = stream.next() => next,
+            } {
+                let bytes = chunk?;
+                file.write_all(&bytes).await?;
+                loaded += bytes.len() as u64;
+                if last_emit.elapsed().as_millis() >= 16 {
+                    last_emit = std::time::Instant::now();
+                    emit(TransferEvent::Progress {
+                        id: transfer_id.into(),
+                        name: out_name.clone(),
+                        kind: "download".into(),
+                        loaded,
+                        total,
+                    });
+                }
             }
+            file.flush().await?;
+            Ok(())
         }
-        file.flush().await?;
+        .await;
+        if let Err(e) = write_res {
+            drop(file);
+            let _ = tokio::fs::remove_file(&target_path).await;
+            return Err(e);
+        }
         emit(TransferEvent::Progress {
             id: transfer_id.into(),
             name: out_name,

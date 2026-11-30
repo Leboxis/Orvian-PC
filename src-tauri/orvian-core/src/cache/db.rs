@@ -329,6 +329,7 @@ mod tests {
             created_at: Some(1000),
             last_modified_at: Some(2000 + id as i64),
             has_thumbnail: false,
+            supported_by: vec![],
             mime_type: None,
             extension_type: None,
             is_favorite: false,

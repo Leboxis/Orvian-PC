@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob: kdrive-thumb: http://kdrive-thumb.localhost https://kdrive-thumb.localhost https://*.infomaniak.com; media-src 'self' http://127.0.0.1:*; frame-src 'self' http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:* ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com",
+      "csp": "default-src 'self'; img-src 'self' data: blob: kdrive-thumb: http://kdrive-thumb.localhost https://kdrive-thumb.localhost http://127.0.0.1:* https://*.infomaniak.com; media-src 'self' http://127.0.0.1:*; frame-src 'self' http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:* ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com",
       "capabilities": ["default"]
     }
   },

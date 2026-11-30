@@ -1,13 +1,22 @@
 use crate::api::models::*;
 use crate::error::AppError;
 use crate::DRIVE_ID;
+use futures_util::StreamExt;
 use reqwest::{Client, Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::sync::RwLock;
 use std::time::Duration;
 
-const FILE_WITH_FIELDS: &str = "categories,is_favorite,capabilities";
+const FILE_WITH_FIELDS: &str = "categories,is_favorite,capabilities,supported_by";
+
+fn normalize_items(items: &mut [FileItem]) {
+    for item in items {
+        if !item.has_thumbnail && item.supported_by.iter().any(|s| s == "thumbnail") {
+            item.has_thumbnail = true;
+        }
+    }
+}
 
 pub struct KDriveClient {
     base_url: String,
@@ -160,13 +169,15 @@ impl KDriveClient {
             .query(&[
                 ("with", FILE_WITH_FIELDS),
                 ("limit", &limit.to_string()),
-                ("order_by", order_by),
+                ("order_by[]", order_by),
                 (&format!("order_for[{order_by}]"), order_dir),
             ]);
         if let Some(c) = cursor {
             req = req.query(&[("cursor", c)]);
         }
-        let (files, next_cursor, has_more) = self.parse_envelope(req.send().await?).await?;
+        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
+            self.parse_envelope(req.send().await?).await?;
+        normalize_items(&mut files);
         Ok(PagedFiles {
             files,
             cursor: next_cursor,
@@ -196,7 +207,9 @@ impl KDriveClient {
         if let Some(c) = cursor {
             req = req.query(&[("cursor", c)]);
         }
-        let (files, next_cursor, has_more) = self.parse_envelope(req.send().await?).await?;
+        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
+            self.parse_envelope(req.send().await?).await?;
+        normalize_items(&mut files);
         Ok(PagedFiles {
             files,
             cursor: next_cursor,
@@ -244,7 +257,9 @@ impl KDriveClient {
         if let Some(c) = cursor {
             req = req.query(&[("cursor", c)]);
         }
-        let (files, next_cursor, has_more) = self.parse_envelope(req.send().await?).await?;
+        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
+            self.parse_envelope(req.send().await?).await?;
+        normalize_items(&mut files);
         Ok(PagedFiles {
             files,
             cursor: next_cursor,
@@ -377,11 +392,52 @@ impl KDriveClient {
     pub async fn build_archive(&self, file_ids: &[u64]) -> Result<ArchiveRef, AppError> {
         let resp = self
             .authed(Method::POST, &format!("/3/drive/{DRIVE_ID}/files/archives"))?
-            .json(&json!({ "files": file_ids }))
+            .json(&json!({ "file_ids": file_ids }))
             .send()
             .await?;
         let (archive, _, _) = self.parse_envelope(resp).await?;
         Ok(archive)
+    }
+
+    pub async fn read_text_preview(
+        &self,
+        file_id: u64,
+        max_bytes: u64,
+    ) -> Result<(bool, u64, Option<String>), AppError> {
+        let resp = self
+            .authed(
+                Method::GET,
+                &format!("/2/drive/{DRIVE_ID}/files/{file_id}/download"),
+            )?
+            .send()
+            .await?;
+        let status = resp.status().as_u16();
+        if status == 401 {
+            return Err(AppError::AuthRequired);
+        }
+        if !resp.status().is_success() {
+            return Err(AppError::Api {
+                code: format!("http_{status}"),
+                description: format!("Failed to read file preview (HTTP {status})"),
+                status,
+            });
+        }
+        if let Some(len) = resp.content_length() {
+            if len > max_bytes {
+                return Ok((true, len, None));
+            }
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            if (buf.len() as u64) + (bytes.len() as u64) > max_bytes {
+                return Ok((true, (buf.len() + bytes.len()) as u64, None));
+            }
+            buf.extend_from_slice(&bytes);
+        }
+        let len = buf.len() as u64;
+        Ok((false, len, Some(String::from_utf8_lossy(&buf).to_string())))
     }
 
     pub async fn fetch_thumbnail(
@@ -499,8 +555,14 @@ impl KDriveClient {
             )?
             .send()
             .await?;
-        let (item, _, _) = self.parse_envelope(resp).await?;
-        Ok(item)
+        let (res, _, _): (UploadFinishResponse, _, _) = self.parse_envelope(resp).await?;
+        res.file.ok_or_else(|| AppError::Api {
+            code: "upload_finish_failed".into(),
+            description: res
+                .message
+                .unwrap_or_else(|| "Upload session finished without file payload".into()),
+            status: 422,
+        })
     }
 
     pub async fn cancel_upload_session(&self, session_token: &str) -> Result<(), AppError> {
@@ -632,5 +694,66 @@ mod tests {
             }
             other => panic!("expected Api error, got {:?}", other),
         }
+    }
+
+    #[tokio::test]
+    async fn test_build_archive_sends_file_ids_key_and_v3_supported_by_sets_thumbnail() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/files/archives"))
+            .and(wiremock::matchers::body_json(serde_json::json!({ "file_ids": [10, 11] })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": { "uuid": "zip-1" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .and(wiremock::matchers::query_param("order_by[]", "name"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [{
+                    "id": 22,
+                    "name": "shot.png",
+                    "type": "file",
+                    "supported_by": ["thumbnail", "preview"]
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        assert_eq!(client.build_archive(&[10, 11]).await.unwrap().uuid, "zip-1");
+        let page = client.list_directory(1, None, 200, "name", "asc").await.unwrap();
+        assert!(page.files[0].has_thumbnail);
+    }
+
+    #[tokio::test]
+    async fn test_finish_upload_session_parses_nested_file_and_text_preview_caps_size() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload/session/sess-1/finish"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": {
+                    "token": "sess-1",
+                    "result": true,
+                    "file": { "id": 99, "name": "big.bin", "type": "file" }
+                }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/2/drive/871043/files/50/download"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'a'; 128]))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        let file = client.finish_upload_session("sess-1").await.unwrap();
+        assert_eq!(file.id, 99);
+        let preview = client.read_text_preview(50, 64).await.unwrap();
+        assert!(preview.0);
     }
 }

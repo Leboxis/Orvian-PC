@@ -21,6 +21,8 @@ export function TokenOnboardingModal() {
     try {
       const [profile, drive] = await api.authSaveToken(token.trim());
       setSessionData(profile, drive);
+      const cats = await api.listCategories().catch(() => []);
+      useDriveStore.setState({ categories: cats ?? [] });
       await openFolder(1, 'Mon Drive', true);
     } catch (err) {
       setError(String(err));

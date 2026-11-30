@@ -111,6 +111,33 @@ pub async fn get_drive_info(
     handle_auth_err(&app, state.client.get_drive_info().await)
 }
 
+async fn fetch_all_directory_pages(
+    client: &orvian_core::api::client::KDriveClient,
+    dir_id: u64,
+    order_by: &str,
+    order_dir: &str,
+) -> Result<PagedFiles, AppError> {
+    let mut all = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut has_more = false;
+    for _ in 0..5 {
+        let page = client
+            .list_directory(dir_id, cursor.as_deref(), 200, order_by, order_dir)
+            .await?;
+        all.extend(page.files);
+        cursor = page.cursor;
+        has_more = page.has_more;
+        if !has_more || cursor.is_none() {
+            break;
+        }
+    }
+    Ok(PagedFiles {
+        files: all,
+        cursor,
+        has_more,
+    })
+}
+
 #[tauri::command]
 pub async fn list_folder(
     app: AppHandle,
@@ -129,10 +156,19 @@ pub async fn list_folder(
             let app_bg = app.clone();
             let ob = order_by.clone();
             let od = order_dir.clone();
+            let cached_snapshot = cached.clone();
             tokio::spawn(async move {
-                if let Ok(fresh) = client.list_directory(dir_id, None, 200, &ob, &od).await {
-                    let _ = db.upsert_directory_files(dir_id, &fresh.files, true);
-                    let _ = app_bg.emit("folder-updated", dir_id);
+                match fetch_all_directory_pages(&client, dir_id, &ob, &od).await {
+                    Ok(fresh) => {
+                        let _ = db.upsert_directory_files(dir_id, &fresh.files, !fresh.has_more);
+                        if fresh.files != cached_snapshot {
+                            let _ = app_bg.emit("folder-updated", dir_id);
+                        }
+                    }
+                    Err(AppError::AuthRequired) => {
+                        let _ = app_bg.emit("auth-required", ());
+                    }
+                    Err(_) => {}
                 }
             });
             return Ok(PagedFiles {
@@ -145,12 +181,11 @@ pub async fn list_folder(
 
     let fresh = handle_auth_err(
         &app,
-        state
-            .client
-            .list_directory(dir_id, None, 200, &order_by, &order_dir)
-            .await,
+        fetch_all_directory_pages(&state.client, dir_id, &order_by, &order_dir).await,
     )?;
-    state.db.upsert_directory_files(dir_id, &fresh.files, true)?;
+    state
+        .db
+        .upsert_directory_files(dir_id, &fresh.files, !fresh.has_more)?;
     Ok(fresh)
 }
 
@@ -227,32 +262,17 @@ pub async fn read_text_preview(
             content: None,
         });
     }
-    let endpoint = format!("/2/drive/{DRIVE_ID}/files/{file_id}/download");
-    let resp = handle_auth_err(
+    let (too_large, actual_size, content) = handle_auth_err(
         &app,
         state
             .client
-            .authed(reqwest::Method::GET, &endpoint)?
-            .send()
-            .await
-            .map_err(AppError::from),
+            .read_text_preview(file_id, TEXT_PREVIEW_MAX_BYTES)
+            .await,
     )?;
-    if resp.status().as_u16() == 401 {
-        let _ = app.emit("auth-required", ());
-        return Err(AppError::AuthRequired);
-    }
-    let bytes = resp.bytes().await?;
-    if bytes.len() as u64 > TEXT_PREVIEW_MAX_BYTES {
-        return Ok(TextPreviewResult {
-            too_large: true,
-            size: bytes.len() as u64,
-            content: None,
-        });
-    }
     Ok(TextPreviewResult {
-        too_large: false,
-        size: bytes.len() as u64,
-        content: Some(String::from_utf8_lossy(&bytes).to_string()),
+        too_large,
+        size: actual_size,
+        content,
     })
 }
 
@@ -286,7 +306,12 @@ pub async fn move_items(
     file_ids: Vec<u64>,
     dest_dir_id: u64,
 ) -> Result<BulkResult, AppError> {
-    let conflict = state.db.get_preferences()?.conflict_policy;
+    let raw_conflict = state.db.get_preferences()?.conflict_policy;
+    let conflict = if raw_conflict == "error" {
+        "error".to_string()
+    } else {
+        "rename".to_string()
+    };
     let sem = Arc::new(Semaphore::new(4));
     let mut handles = Vec::new();
     for id in file_ids {
@@ -427,6 +452,7 @@ pub async fn set_item_category(
 
 #[tauri::command]
 pub async fn upload_local_paths(
+    app: AppHandle,
     state: State<'_, AppState>,
     transfer_id: String,
     paths: Vec<String>,
@@ -435,12 +461,15 @@ pub async fn upload_local_paths(
 ) -> Result<(), AppError> {
     let conflict = state.db.get_preferences()?.conflict_policy;
     let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    state
-        .transfers
-        .upload_paths(transfer_id, pb, dest_dir_id, conflict, move |ev| {
-            let _ = on_event.send(ev);
-        })
-        .await
+    handle_auth_err(
+        &app,
+        state
+            .transfers
+            .upload_paths(transfer_id, pb, dest_dir_id, conflict, move |ev| {
+                let _ = on_event.send(ev);
+            })
+            .await,
+    )
 }
 
 fn resolve_download_dir(app: &AppHandle, state: &AppState) -> PathBuf {
@@ -463,12 +492,15 @@ pub async fn download_items(
     on_event: Channel<TransferEvent>,
 ) -> Result<String, AppError> {
     let dest = resolve_download_dir(&app, &state);
-    let saved = state
-        .transfers
-        .download_items(transfer_id, items, dest, move |ev| {
-            let _ = on_event.send(ev);
-        })
-        .await?;
+    let saved = handle_auth_err(
+        &app,
+        state
+            .transfers
+            .download_items(transfer_id, items, dest, move |ev| {
+                let _ = on_event.send(ev);
+            })
+            .await,
+    )?;
     Ok(saved.to_string_lossy().to_string())
 }
 
@@ -482,12 +514,15 @@ pub async fn download_and_open(
     on_event: Channel<TransferEvent>,
 ) -> Result<String, AppError> {
     let dest = resolve_download_dir(&app, &state);
-    let saved = state
-        .transfers
-        .download_items(transfer_id, vec![(file_id, name, false)], dest, move |ev| {
-            let _ = on_event.send(ev);
-        })
-        .await?;
+    let saved = handle_auth_err(
+        &app,
+        state
+            .transfers
+            .download_items(transfer_id, vec![(file_id, name, false)], dest, move |ev| {
+                let _ = on_event.send(ev);
+            })
+            .await,
+    )?;
     let path_str = saved.to_string_lossy().to_string();
     let _ = tauri_plugin_opener::OpenerExt::opener(&app).open_path(&path_str, None::<&str>);
     Ok(path_str)
