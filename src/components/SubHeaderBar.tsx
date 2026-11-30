@@ -10,11 +10,17 @@ const SORT_OPTIONS: { field: SortField; label: string }[] = [
 ];
 
 export function SubHeaderBar() {
+  const view = useDriveStore((s) => s.view);
+  const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
   const sortBy = useDriveStore((s) => s.sortBy);
   const sortDir = useDriveStore((s) => s.sortDir);
   const setSort = useDriveStore((s) => s.setSort);
   const itemsCount = useDriveStore((s) => s.items.length);
   const selectedCount = useDriveStore((s) => s.selectedIds.size);
+
+  if (view === 'categories' && activeCategoryId == null) {
+    return null;
+  }
 
   const currentLabel = SORT_OPTIONS.find((o) => o.field === sortBy)?.label ?? 'Modifié';
 

@@ -67,6 +67,8 @@ interface DriveState {
     forceRefresh?: boolean,
   ) => Promise<void>;
   createCategory: (name: string, color: string) => Promise<Category>;
+  updateCategory: (categoryId: number, name: string, color?: string | null) => Promise<Category>;
+  deleteCategory: (categoryId: number) => Promise<void>;
   loadMoreRecents: () => Promise<void>;
   runRemoteSearch: (query: string) => Promise<void>;
   refreshCurrent: () => Promise<void>;
@@ -333,6 +335,21 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         : [...s.categories, created],
     }));
     return created;
+  },
+
+  updateCategory: async (categoryId, name, color) => {
+    const updated = await api.updateCategory(categoryId, name, color);
+    set((s) => ({
+      categories: s.categories.map((c) => (c.id === updated.id ? updated : c)),
+    }));
+    return updated;
+  },
+
+  deleteCategory: async (categoryId) => {
+    await api.deleteCategory(categoryId);
+    set((s) => ({
+      categories: s.categories.filter((c) => c.id !== categoryId),
+    }));
   },
 
   loadMoreRecents: async () => {

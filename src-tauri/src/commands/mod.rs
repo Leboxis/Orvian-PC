@@ -352,6 +352,48 @@ pub async fn create_category(
 }
 
 #[tauri::command]
+pub async fn update_category(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    category_id: u64,
+    name: String,
+    color: Option<String>,
+) -> Result<Category, AppError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("Le nom de la catégorie est requis.".into()));
+    }
+    let cat = handle_auth_err(
+        &app,
+        state
+            .client
+            .update_category(category_id, trimmed, color.as_deref())
+            .await,
+    )?;
+    if let Ok(mut cached) = state.db.get_categories() {
+        if let Some(slot) = cached.iter_mut().find(|c| c.id == cat.id) {
+            *slot = cat.clone();
+        }
+        let _ = state.db.upsert_categories(&cached);
+    }
+    Ok(cat)
+}
+
+#[tauri::command]
+pub async fn delete_category(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    category_id: u64,
+) -> Result<(), AppError> {
+    handle_auth_err(&app, state.client.delete_category(category_id).await)?;
+    if let Ok(mut cached) = state.db.get_categories() {
+        cached.retain(|c| c.id != category_id);
+        let _ = state.db.upsert_categories(&cached);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn get_quicklook_info(
     state: State<'_, AppState>,
     file_id: u64,

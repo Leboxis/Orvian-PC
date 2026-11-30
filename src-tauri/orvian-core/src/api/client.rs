@@ -361,6 +361,43 @@ impl KDriveClient {
         Ok(cat)
     }
 
+    pub async fn update_category(
+        &self,
+        cat_id: u64,
+        name: &str,
+        color: Option<&str>,
+    ) -> Result<Category, AppError> {
+        let mut body = serde_json::Map::new();
+        body.insert("name".into(), json!(name));
+        if let Some(c) = color {
+            if !c.trim().is_empty() {
+                body.insert("color".into(), json!(c.trim()));
+            }
+        }
+        let resp = self
+            .authed(
+                Method::PUT,
+                &format!("/2/drive/{DRIVE_ID}/categories/{cat_id}"),
+            )?
+            .json(&Value::Object(body))
+            .send()
+            .await?;
+        let (cat, _, _) = self.parse_envelope(resp).await?;
+        Ok(cat)
+    }
+
+    pub async fn delete_category(&self, cat_id: u64) -> Result<Value, AppError> {
+        let resp = self
+            .authed(
+                Method::DELETE,
+                &format!("/2/drive/{DRIVE_ID}/categories/{cat_id}"),
+            )?
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
     pub async fn list_category_files(
         &self,
         cat_id: u64,

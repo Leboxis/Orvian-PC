@@ -38,6 +38,8 @@ export default function App() {
   const openFolder = useDriveStore((s) => s.openFolder);
   const openSpecialView = useDriveStore((s) => s.openSpecialView);
   const createCategory = useDriveStore((s) => s.createCategory);
+  const updateCategory = useDriveStore((s) => s.updateCategory);
+  const deleteCategory = useDriveStore((s) => s.deleteCategory);
   const loadMoreRecents = useDriveStore((s) => s.loadMoreRecents);
   const hasMore = useDriveStore((s) => s.hasMore);
   const loadingMore = useDriveStore((s) => s.loadingMore);
@@ -312,6 +314,12 @@ export default function App() {
                 onOpenCategory={(id) => void openSpecialView('categories', id)}
                 onCreateCategory={async (name, color) => {
                   await createCategory(name, color);
+                }}
+                onUpdateCategory={async (id, name, color) => {
+                  await updateCategory(id, name, color);
+                }}
+                onDeleteCategory={async (id) => {
+                  await deleteCategory(id);
                 }}
               />
             ) : viewMode === 'grid' ? (

@@ -144,6 +144,9 @@ export const api = {
   listCategories: () => invoke<Category[]>('list_categories'),
   createCategory: (name: string, color: string) =>
     invoke<Category>('create_category', { name, color }),
+  updateCategory: (categoryId: number, name: string, color?: string | null) =>
+    invoke<Category>('update_category', { categoryId, name, color: color ?? null }),
+  deleteCategory: (categoryId: number) => invoke<void>('delete_category', { categoryId }),
   getQuicklookInfo: (fileId: number) => invoke<QuickLookInfo>('get_quicklook_info', { fileId }),
   readTextPreview: (fileId: number, size: number) =>
     invoke<TextPreviewResult>('read_text_preview', { fileId, size }),
