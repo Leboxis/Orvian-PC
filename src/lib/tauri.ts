@@ -58,6 +58,13 @@ export interface PinnedSpace {
   sort_order: number;
 }
 
+export interface VideoPlayerPrefs {
+  controls_position: 'floating' | 'bottom' | 'top' | string;
+  layout: 'minimal' | 'standard' | 'pro' | string;
+  controls_order: string[];
+  auto_hide: boolean;
+}
+
 export interface UserPreferences {
   theme: 'dark' | 'light' | 'system' | string;
   accent: string;
@@ -73,6 +80,7 @@ export interface UserPreferences {
   download_dir: string;
   thumb_cache_mb: number;
   shortcuts: Record<string, string>;
+  video_player: VideoPlayerPrefs;
 }
 
 export interface AuthStatus {
@@ -176,6 +184,8 @@ export const api = {
   clearThumbCache: () => invoke<number>('clear_thumb_cache'),
 };
 
-export function thumbUrl(fileId: number, width = 360, height = 240): string {
-  return `kdrive-thumb://localhost/${fileId}?w=${width}&h=${height}`;
+export function thumbUrl(fileId: number, isImage = false): string {
+  return isImage
+    ? `kdrive-thumb://localhost/${fileId}?w=1200&h=1200&hd=1`
+    : `kdrive-thumb://localhost/${fileId}?w=400&h=400`;
 }

@@ -25,7 +25,7 @@ pub fn run() {
                 let file_id = parsed
                     .as_ref()
                     .and_then(|u| u.path().trim_start_matches('/').parse::<u64>().ok());
-                let (mut w, mut h) = (360u32, 240u32);
+                let (mut w, mut h, mut hd) = (400u32, 400u32, false);
                 if let Some(u) = &parsed {
                     for (k, v) in u.query_pairs() {
                         if k == "w" {
@@ -36,6 +36,8 @@ pub fn run() {
                             if let Ok(n) = v.parse() {
                                 h = n;
                             }
+                        } else if k == "hd" {
+                            hd = v == "1" || v == "true";
                         }
                     }
                 }
@@ -48,7 +50,7 @@ pub fn run() {
                     return;
                 };
                 let state = app.state::<AppState>();
-                match state.thumbs.get_or_fetch(fid, w, h).await {
+                match state.thumbs.get_or_fetch_with_mode(fid, w, h, hd).await {
                     Ok((bytes, ct)) => {
                         let resp = tauri::http::Response::builder()
                             .status(200)

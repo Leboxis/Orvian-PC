@@ -13,7 +13,6 @@ import {
   IconTag,
   IconTrash,
   IconUpload,
-  IconUsers,
 } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 import { formatBytes } from '../lib/format';
@@ -27,6 +26,7 @@ interface SidebarProps {
 
 export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
   const view = useDriveStore((s) => s.view);
+  const rootFolder = useDriveStore((s) => s.rootFolder);
   const profile = useDriveStore((s) => s.profile);
   const driveInfo = useDriveStore((s) => s.driveInfo);
   const openFolder = useDriveStore((s) => s.openFolder);
@@ -59,8 +59,6 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
           return <IconClock size={17} stroke={1.75} />;
         case 'favorites':
           return active ? <IconStarFilled size={17} /> : <IconStar size={17} stroke={1.75} />;
-        case 'shared':
-          return <IconUsers size={17} stroke={1.75} />;
         case 'categories':
           return <IconTag size={17} stroke={1.75} />;
         case 'trash':
@@ -76,7 +74,7 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
         type="button"
         title={collapsed ? label : undefined}
         onClick={() => {
-          if (id === 'drive') void openFolder(1, 'Mon Drive');
+          if (id === 'drive') void openFolder(rootFolder.id, rootFolder.name);
           else if (id !== 'search') void openSpecialView(id);
         }}
         className={navItemClass(active)}
@@ -96,8 +94,8 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
       className="h-full shrink-0 bg-sidebar border-r border-border-subtle flex flex-col justify-between px-2.5 py-3 overflow-hidden"
     >
       <div className="flex flex-col gap-4 min-h-0 overflow-y-auto">
-        <div className="flex items-center justify-between px-1 h-8">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div data-tauri-drag-region className="flex items-center justify-between px-1 h-8">
+          <div data-tauri-drag-region className="flex items-center gap-2.5 min-w-0">
             <div
               className="w-6 h-6 rounded-[7px] shrink-0 flex items-center justify-center text-white text-[12px] font-bold"
               style={{ backgroundColor: 'var(--user-accent)' }}
@@ -151,7 +149,6 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
             {!collapsed && <span className="truncate">Importer</span>}
           </button>
           {renderNav('favorites', 'Favoris', view === 'favorites')}
-          {renderNav('shared', 'Partagés', view === 'shared')}
           {renderNav('categories', 'Catégories', view === 'categories')}
           {renderNav('trash', 'Corbeille', view === 'trash')}
         </div>

@@ -3,6 +3,8 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { FileCard } from '../components/FileCard';
 import { ContextMenu } from '../components/ContextMenu';
 import { Topbar } from '../components/Topbar';
+import { VideoPlayer } from '../components/VideoPlayer';
+import { Sidebar } from '../components/Sidebar';
 import type { Category, FileItem } from '../lib/tauri';
 
 const sampleFile: FileItem = {
@@ -50,7 +52,7 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     );
 
     const img = screen.getByRole('img', { name: 'Banner.png' });
-    expect(img.getAttribute('src')).toBe('kdrive-thumb://localhost/42?w=360&h=240');
+    expect(img.getAttribute('src')).toBe('kdrive-thumb://localhost/42?w=1200&h=1200&hd=1');
     expect(img.getAttribute('src')).not.toContain('data:');
     expect(screen.getByText('Design')).toBeInTheDocument();
   });
@@ -83,10 +85,29 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     expect(screen.queryByText(/lien/i)).not.toBeInTheDocument();
   });
 
-  it('Density slider updates --grid-card-min CSS variable on root', () => {
+  it('Density slider updates --grid-card-min CSS variable and Topbar exposes Réduire, Agrandir, Fermer in order', () => {
     render(<Topbar />);
     const slider = screen.getByLabelText(/Taille des cartes de la grille/i);
     fireEvent.change(slider, { target: { value: '248' } });
     expect(document.documentElement.style.getPropertyValue('--grid-card-min')).toBe('248px');
+
+    const winControls = screen.getByLabelText(/Contrôles de fenêtre/i);
+    const labels = Array.from(winControls.querySelectorAll('button')).map((b) =>
+      b.getAttribute('aria-label'),
+    );
+    expect(labels).toEqual(['Réduire', 'Agrandir', 'Fermer']);
+    expect(screen.getByRole('button', { name: /Passer en mode/i })).toBeInTheDocument();
+  });
+
+  it('Sidebar omits Partagés tab completely', () => {
+    render(<Sidebar onNewFolder={vi.fn()} onImport={vi.fn()} />);
+    expect(screen.queryByText(/Partagés/i)).not.toBeInTheDocument();
+  });
+
+  it('VideoPlayer allows customizing control bar position', () => {
+    render(<VideoPlayer src="http://127.0.0.1:9999/media/1?nonce=x" title="demo.mp4" />);
+    fireEvent.click(screen.getByRole('button', { name: /Personnaliser le lecteur vidéo/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Haut' }));
+    expect(screen.getByTestId('video-controls-bar')).toHaveAttribute('data-position', 'top');
   });
 });

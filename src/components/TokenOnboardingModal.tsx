@@ -8,7 +8,7 @@ export function TokenOnboardingModal() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const setSessionData = useDriveStore((s) => s.setSessionData);
-  const openFolder = useDriveStore((s) => s.openFolder);
+  const resolveDefaultRoot = useDriveStore((s) => s.resolveDefaultRoot);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -23,7 +23,7 @@ export function TokenOnboardingModal() {
       setSessionData(profile, drive);
       const cats = await api.listCategories().catch(() => []);
       useDriveStore.setState({ categories: cats ?? [] });
-      await openFolder(1, 'Mon Drive', true);
+      await resolveDefaultRoot();
     } catch (err) {
       setError(String(err));
     } finally {

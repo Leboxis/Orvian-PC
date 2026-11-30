@@ -199,7 +199,6 @@ pub async fn list_special_view(
     let res = match view.as_str() {
         "recents" => state.client.list_special("files/recents", None, 200).await,
         "favorites" => state.client.list_special("files/favorites", None, 200).await,
-        "shared" => state.client.list_special("files/shared_with_me", None, 200).await,
         "trash" => state.client.list_special("trash", None, 200).await,
         "category" => {
             let cid = category_id

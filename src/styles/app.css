@@ -40,3 +40,14 @@ html, body, #root {
   will-change: transform, opacity;
   transform: translateZ(0);
 }
+
+/* EaseUI circular View Transition theme reveal */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}

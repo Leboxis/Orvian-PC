@@ -5,6 +5,7 @@ import type { Category, FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
 import { FileCard } from './FileCard';
+import { SmoothScroll } from './SmoothScroll';
 
 interface FileGridProps {
   items: FileItem[];
@@ -74,22 +75,20 @@ export function FileGrid({
   const handleCardClick = useCallback(
     (id: number, e: MouseEvent) => {
       e.stopPropagation();
-      if (e.ctrlKey || e.metaKey) {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
         toggleSelect(id);
-      } else {
-        selectOnly(id);
+        return;
       }
-    },
-    [selectOnly, toggleSelect],
-  );
-
-  const handleCardDoubleClick = useCallback(
-    (id: number) => {
+      selectOnly(id);
       const item = items.find((i) => i.id === id);
       if (item) onOpenItem(item);
     },
-    [items, onOpenItem],
+    [items, onOpenItem, selectOnly, toggleSelect],
   );
+
+  const handleCardDoubleClick = useCallback(() => {
+    // Single left-click already opens items; avoid double-triggering on double-click.
+  }, []);
 
   const handleCardContextMenu = useCallback(
     (id: number, e: MouseEvent) => {
@@ -111,12 +110,13 @@ export function FileGrid({
   }
 
   return (
-    <div
-      ref={containerRef}
-      role="grid"
-      onClick={() => clearSelection()}
-      className="h-full w-full overflow-y-auto pr-1 pb-24"
-    >
+    <SmoothScroll scrollRef={containerRef}>
+      <div
+        ref={containerRef}
+        role="grid"
+        onClick={() => clearSelection()}
+        className="h-full w-full overflow-y-auto pr-1 pb-24"
+      >
       <div
         style={{
           height: `${virtualizer.getTotalSize()}px`,
@@ -178,5 +178,6 @@ export function FileGrid({
         })}
       </div>
     </div>
+    </SmoothScroll>
   );
 }

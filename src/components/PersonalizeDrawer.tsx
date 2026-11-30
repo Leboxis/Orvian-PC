@@ -231,7 +231,7 @@ export function PersonalizeDrawer() {
             </h3>
 
             <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
-              <span>Action au double-clic sur un fichier</span>
+              <span>Action au clic sur un fichier</span>
               <select
                 value={prefs.double_click_action}
                 onChange={(e) => void updatePrefs({ double_click_action: e.target.value })}

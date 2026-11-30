@@ -446,12 +446,14 @@ impl KDriveClient {
         width: u32,
         height: u32,
     ) -> Result<(Vec<u8>, String), AppError> {
+        let w = width.clamp(10, 400);
+        let h = height.clamp(10, 400);
         let resp = self
             .authed(
                 Method::GET,
                 &format!("/2/drive/{DRIVE_ID}/files/{file_id}/thumbnail"),
             )?
-            .query(&[("width", width.to_string()), ("height", height.to_string())])
+            .query(&[("width", w.to_string()), ("height", h.to_string())])
             .send()
             .await?;
         if resp.status().as_u16() == 401 {
@@ -460,6 +462,48 @@ impl KDriveClient {
         if !resp.status().is_success() {
             return Err(AppError::Api {
                 code: "thumbnail_error".into(),
+                description: format!("HTTP {}", resp.status()),
+                status: resp.status().as_u16(),
+            });
+        }
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let bytes = resp.bytes().await?.to_vec();
+        Ok((bytes, ct))
+    }
+
+    pub async fn fetch_hd_preview_image(
+        &self,
+        file_id: u64,
+        width: u32,
+        height: u32,
+        quality: u32,
+    ) -> Result<(Vec<u8>, String), AppError> {
+        let w = width.clamp(10, 10000);
+        let h = height.clamp(10, 10000);
+        let q = quality.clamp(1, 100);
+        let resp = self
+            .authed(
+                Method::GET,
+                &format!("/2/drive/{DRIVE_ID}/files/{file_id}/preview"),
+            )?
+            .query(&[
+                ("width", w.to_string()),
+                ("height", h.to_string()),
+                ("quality", q.to_string()),
+            ])
+            .send()
+            .await?;
+        if resp.status().as_u16() == 401 {
+            return Err(AppError::AuthRequired);
+        }
+        if !resp.status().is_success() {
+            return Err(AppError::Api {
+                code: "preview_error".into(),
                 description: format!("HTTP {}", resp.status()),
                 status: resp.status().as_u16(),
             });

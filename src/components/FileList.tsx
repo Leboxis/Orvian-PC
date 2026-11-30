@@ -4,6 +4,7 @@ import { IconFile, IconFolderFilled, IconStarFilled } from '@tabler/icons-react'
 import { formatBytes, formatDate } from '../lib/format';
 import type { FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
+import { SmoothScroll } from './SmoothScroll';
 
 interface FileListProps {
   items: FileItem[];
@@ -25,27 +26,31 @@ export function FileList({ items, onOpenItem, onContextMenu }: FileListProps) {
   });
 
   return (
-    <div ref={parentRef} className="h-full w-full overflow-y-auto pb-24">
-      <div
-        style={{
-          height: `${virtualizer.getTotalSize()}px`,
-          width: '100%',
-          position: 'relative',
-        }}
-      >
-        {virtualizer.getVirtualItems().map((vRow) => {
-          const item = items[vRow.index];
-          const selected = selectedIds.has(item.id);
-          const isDir = item.type === 'dir';
-          return (
-            <div
-              key={item.id}
-              onClick={(e) => {
-                if (e.ctrlKey || e.metaKey) toggleSelect(item.id);
-                else selectOnly(item.id);
-              }}
-              onDoubleClick={() => onOpenItem(item)}
-              onContextMenu={(e) => {
+    <SmoothScroll scrollRef={parentRef}>
+      <div ref={parentRef} className="h-full w-full overflow-y-auto pb-24">
+        <div
+          style={{
+            height: `${virtualizer.getTotalSize()}px`,
+            width: '100%',
+            position: 'relative',
+          }}
+        >
+          {virtualizer.getVirtualItems().map((vRow) => {
+            const item = items[vRow.index];
+            const selected = selectedIds.has(item.id);
+            const isDir = item.type === 'dir';
+            return (
+              <div
+                key={item.id}
+                onClick={(e) => {
+                  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                    toggleSelect(item.id);
+                    return;
+                  }
+                  selectOnly(item.id);
+                  onOpenItem(item);
+                }}
+                onContextMenu={(e) => {
                 e.preventDefault();
                 if (!selected) selectOnly(item.id);
                 onContextMenu(item, { x: e.clientX, y: e.clientY });
@@ -82,7 +87,8 @@ export function FileList({ items, onOpenItem, onContextMenu }: FileListProps) {
             </div>
           );
         })}
+        </div>
       </div>
-    </div>
+    </SmoothScroll>
   );
 }

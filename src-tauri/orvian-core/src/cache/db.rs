@@ -19,6 +19,34 @@ pub struct PinnedSpace {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct VideoPlayerPrefs {
+    pub controls_position: String,
+    pub layout: String,
+    pub controls_order: Vec<String>,
+    pub auto_hide: bool,
+}
+
+impl Default for VideoPlayerPrefs {
+    fn default() -> Self {
+        Self {
+            controls_position: "floating".into(),
+            layout: "standard".into(),
+            controls_order: vec![
+                "play".into(),
+                "skip_back".into(),
+                "skip_forward".into(),
+                "volume".into(),
+                "speed".into(),
+                "pip".into(),
+                "fullscreen".into(),
+            ],
+            auto_hide: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct UserPreferences {
     pub theme: String,
     pub accent: String,
@@ -34,6 +62,7 @@ pub struct UserPreferences {
     pub download_dir: String,
     pub thumb_cache_mb: u64,
     pub shortcuts: std::collections::HashMap<String, String>,
+    pub video_player: VideoPlayerPrefs,
 }
 
 impl Default for UserPreferences {
@@ -59,6 +88,7 @@ impl Default for UserPreferences {
             download_dir: String::new(),
             thumb_cache_mb: 512,
             shortcuts,
+            video_player: VideoPlayerPrefs::default(),
         }
     }
 }

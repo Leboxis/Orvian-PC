@@ -11,6 +11,7 @@ import { motion } from 'motion/react';
 import { classifyPreview, formatBytes, formatDate } from '../lib/format';
 import { api, type FileItem, type QuickLookInfo } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
+import { VideoPlayer } from './VideoPlayer';
 
 interface QuickLookModalProps {
   items: FileItem[];
@@ -32,8 +33,9 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
 
   useEffect(() => {
     if (!item) return;
+    const isVideo = classifyPreview(item.name, item.mime_type) === 'video';
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === ' ') {
+      if (e.key === 'Escape' || (e.key === ' ' && !isVideo)) {
         e.preventDefault();
         openQuickLook(null);
       } else if (e.key === 'ArrowRight' && currentIdx < previewable.length - 1) {
@@ -152,12 +154,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
               className="max-w-full max-h-full object-contain rounded-[10px]"
             />
           ) : kind === 'video' && info ? (
-            <video
-              src={info.media_url}
-              controls
-              autoPlay
-              className="max-w-full max-h-full rounded-[10px] bg-black"
-            />
+            <VideoPlayer src={info.media_url} title={item.name} />
           ) : kind === 'audio' && info ? (
             <audio src={info.media_url} controls autoPlay className="w-full max-w-md" />
           ) : kind === 'pdf' && info ? (

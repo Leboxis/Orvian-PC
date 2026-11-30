@@ -22,6 +22,12 @@ export const DEFAULT_PREFS: UserPreferences = {
     trash: 'Delete',
     new_folder: 'Ctrl+Shift+N',
   },
+  video_player: {
+    controls_position: 'floating',
+    layout: 'standard',
+    controls_order: ['play', 'skip_back', 'skip_forward', 'volume', 'speed', 'pip', 'fullscreen'],
+    auto_hide: true,
+  },
 };
 
 export function applyThemeAndAccent(prefs: UserPreferences) {
@@ -75,7 +81,13 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
         api.getPinnedSpaces().catch(() => []),
         api.getCacheStats().catch(() => ({ disk_bytes: 0, limit_mb: 512 })),
       ]);
-      const merged = loadedPrefs ? { ...DEFAULT_PREFS, ...loadedPrefs } : DEFAULT_PREFS;
+      const merged: UserPreferences = loadedPrefs
+        ? {
+            ...DEFAULT_PREFS,
+            ...loadedPrefs,
+            video_player: { ...DEFAULT_PREFS.video_player, ...loadedPrefs.video_player },
+          }
+        : DEFAULT_PREFS;
       applyThemeAndAccent(merged);
       set({
         prefs: merged,

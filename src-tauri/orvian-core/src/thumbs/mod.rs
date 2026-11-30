@@ -16,6 +16,7 @@ struct ThumbKey {
     file_id: u64,
     width: u32,
     height: u32,
+    hd_image: bool,
 }
 
 struct RamCache {
@@ -79,8 +80,11 @@ impl ThumbCache {
     }
 
     fn disk_path(&self, key: ThumbKey) -> PathBuf {
-        self.disk_dir
-            .join(format!("{}_{}x{}.bin", key.file_id, key.width, key.height))
+        let suffix = if key.hd_image { "_hd" } else { "" };
+        self.disk_dir.join(format!(
+            "{}_{}x{}{}.bin",
+            key.file_id, key.width, key.height, suffix
+        ))
     }
 
     fn detect_content_type(bytes: &[u8]) -> String {
@@ -99,10 +103,22 @@ impl ThumbCache {
         width: u32,
         height: u32,
     ) -> Result<(Vec<u8>, String), AppError> {
+        self.get_or_fetch_with_mode(file_id, width, height, false)
+            .await
+    }
+
+    pub async fn get_or_fetch_with_mode(
+        &self,
+        file_id: u64,
+        width: u32,
+        height: u32,
+        hd_image: bool,
+    ) -> Result<(Vec<u8>, String), AppError> {
         let key = ThumbKey {
             file_id,
             width,
             height,
+            hd_image,
         };
 
         if let Some(hit) = self.ram.lock().unwrap().get(&key) {
@@ -165,7 +181,21 @@ impl ThumbCache {
             .acquire()
             .await
             .map_err(|e| AppError::Network(e.to_string()))?;
-        let (bytes, ct) = self.client.fetch_thumbnail(file_id, width, height).await?;
+        let (bytes, ct) = if hd_image {
+            match self
+                .client
+                .fetch_hd_preview_image(file_id, width.max(800), height.max(800), 100)
+                .await
+            {
+                Ok(v) => v,
+                Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
+                Err(_) => self.client.fetch_thumbnail(file_id, 400, 400).await?,
+            }
+        } else {
+            self.client
+                .fetch_thumbnail(file_id, width.min(400), height.min(400))
+                .await?
+        };
         let _ = tokio::fs::create_dir_all(&self.disk_dir).await;
         let _ = tokio::fs::write(&path, &bytes).await;
         self.evict_disk_if_needed();

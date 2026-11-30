@@ -8,7 +8,7 @@ import {
   type UserProfile,
 } from '../lib/tauri';
 
-export type NavView = 'drive' | 'recents' | 'favorites' | 'shared' | 'categories' | 'trash' | 'search';
+export type NavView = 'drive' | 'recents' | 'favorites' | 'categories' | 'trash' | 'search';
 export type SortField = 'last_modified_at' | 'name' | 'size' | 'type';
 
 export interface BreadcrumbNode {
@@ -34,6 +34,7 @@ interface DriveState {
   categories: Category[];
   view: NavView;
   activeCategoryId: number | null;
+  rootFolder: BreadcrumbNode;
   breadcrumbs: BreadcrumbNode[];
   items: FileItem[];
   loading: boolean;
@@ -51,6 +52,7 @@ interface DriveState {
   setAuthenticated: (auth: boolean) => void;
   setSessionData: (profile: UserProfile, drive: DriveInfo) => void;
   bootstrap: () => Promise<void>;
+  resolveDefaultRoot: () => Promise<void>;
   openFolder: (dirId: number, name?: string, forceRefresh?: boolean) => Promise<void>;
   navigateBreadcrumb: (index: number) => Promise<void>;
   goUp: () => Promise<void>;
@@ -78,6 +80,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   categories: [],
   view: 'drive',
   activeCategoryId: null,
+  rootFolder: { id: 1, name: 'Mon Drive' },
   breadcrumbs: [{ id: 1, name: 'Mon Drive' }],
   items: [],
   loading: false,
@@ -116,17 +119,36 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         driveInfo,
         categories: categories ?? [],
       });
-      await get().openFolder(1, 'Mon Drive', false);
+      await get().resolveDefaultRoot();
     } catch {
       set({ authenticated: false, authChecked: true });
     }
   },
 
+  resolveDefaultRoot: async () => {
+    const { sortBy, sortDir } = get();
+    try {
+      const rootPage = await api.listFolder(1, sortBy, sortDir, false);
+      const firstDir = (rootPage?.files ?? []).find((f) => f.type === 'dir');
+      if (firstDir) {
+        const nextRoot = { id: firstDir.id, name: firstDir.name };
+        set({ rootFolder: nextRoot, breadcrumbs: [nextRoot] });
+        await get().openFolder(nextRoot.id, nextRoot.name, false);
+        return;
+      }
+    } catch {
+      // fallback to virtual root 1
+    }
+    const fallback = { id: 1, name: 'Mon Drive' };
+    set({ rootFolder: fallback, breadcrumbs: [fallback] });
+    await get().openFolder(1, 'Mon Drive', false);
+  },
+
   openFolder: async (dirId, name, forceRefresh = false) => {
-    const { sortBy, sortDir, breadcrumbs } = get();
+    const { sortBy, sortDir, breadcrumbs, rootFolder } = get();
     let nextCrumbs = breadcrumbs;
-    if (dirId === 1) {
-      nextCrumbs = [{ id: 1, name: 'Mon Drive' }];
+    if (dirId === rootFolder.id) {
+      nextCrumbs = [rootFolder];
     } else if (name) {
       const idx = breadcrumbs.findIndex((b) => b.id === dirId);
       nextCrumbs = idx >= 0 ? breadcrumbs.slice(0, idx + 1) : [...breadcrumbs, { id: dirId, name }];

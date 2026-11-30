@@ -90,6 +90,10 @@ export const FileCard = memo(function FileCard({
 
   const isDir = kind === 'dir';
   const ext = !isDir ? getExtension(name) : '';
+  const previewKind = !isDir ? classifyPreview(name) : 'other';
+  const isImage = previewKind === 'image';
+  const shouldAttemptThumb =
+    !isDir && (hasThumbnail || isImage || previewKind === 'video' || previewKind === 'pdf');
   const resolvedCats =
     showCategories && categoryIds.length > 0
       ? categories.filter((c) => categoryIds.includes(c.id)).slice(0, 2)
@@ -150,9 +154,9 @@ export const FileCard = memo(function FileCard({
             style={{ color: color || 'var(--user-accent)' }}
             className="transition-transform duration-120 group-hover:scale-105"
           />
-        ) : hasThumbnail && !imgErr ? (
+        ) : shouldAttemptThumb && !imgErr ? (
           <img
-            src={thumbUrl(id, 360, 240)}
+            src={thumbUrl(id, isImage)}
             alt={name}
             loading="lazy"
             decoding="async"
