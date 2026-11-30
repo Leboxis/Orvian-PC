@@ -1,0 +1,210 @@
+import { useEffect, useState } from 'react';
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconDownload,
+  IconFile,
+  IconLoader2,
+  IconX,
+} from '@tabler/icons-react';
+import { motion } from 'motion/react';
+import { classifyPreview, formatBytes, formatDate } from '../lib/format';
+import { api, type FileItem, type QuickLookInfo } from '../lib/tauri';
+import { useDriveStore } from '../stores/driveStore';
+
+interface QuickLookModalProps {
+  items: FileItem[];
+  onDownload: (item: FileItem) => void;
+}
+
+export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
+  const quickLookId = useDriveStore((s) => s.quickLookId);
+  const openQuickLook = useDriveStore((s) => s.openQuickLook);
+
+  const previewable = items.filter((i) => i.type !== 'dir');
+  const currentIdx = previewable.findIndex((i) => i.id === quickLookId);
+  const item = currentIdx >= 0 ? previewable[currentIdx] : null;
+
+  const [info, setInfo] = useState<QuickLookInfo | null>(null);
+  const [textContent, setTextContent] = useState<string | null>(null);
+  const [tooLarge, setTooLarge] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!item) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === ' ') {
+        e.preventDefault();
+        openQuickLook(null);
+      } else if (e.key === 'ArrowRight' && currentIdx < previewable.length - 1) {
+        e.preventDefault();
+        openQuickLook(previewable[currentIdx + 1].id);
+      } else if (e.key === 'ArrowLeft' && currentIdx > 0) {
+        e.preventDefault();
+        openQuickLook(previewable[currentIdx - 1].id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [currentIdx, item, openQuickLook, previewable]);
+
+  useEffect(() => {
+    if (!item) return;
+    let cancelled = false;
+    const kind = classifyPreview(item.name, item.mime_type);
+    setLoading(true);
+    setTextContent(null);
+    setTooLarge(false);
+    setInfo(null);
+
+    void (async () => {
+      try {
+        const ql = await api.getQuicklookInfo(item.id);
+        if (cancelled) return;
+        setInfo(ql);
+        if (kind === 'text') {
+          const res = await api.readTextPreview(item.id, item.size ?? 0);
+          if (cancelled) return;
+          if (res.too_large) {
+            setTooLarge(true);
+          } else {
+            setTextContent(res.content ?? '');
+          }
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [item]);
+
+  if (!item) return null;
+  const kind = classifyPreview(item.name, item.mime_type);
+
+  return (
+    <div
+      onClick={() => openQuickLook(null)}
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-6"
+    >
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.85 }}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-4xl h-[80vh] rounded-[18px] bg-surface border border-border-default flex flex-col overflow-hidden shadow-2xl"
+      >
+        <div className="h-13 px-4 border-b border-border-subtle flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <div className="text-[14px] font-semibold text-ink truncate">{item.name}</div>
+            <div className="text-[11.5px] text-ink-muted tabular-data">
+              {formatBytes(item.size)} · {formatDate(item.last_modified_at)}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              aria-label="Précédent"
+              disabled={currentIdx <= 0}
+              onClick={() => openQuickLook(previewable[currentIdx - 1].id)}
+              className="w-8 h-8 rounded-[9px] bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink disabled:opacity-35 cursor-pointer"
+            >
+              <IconChevronLeft size={16} stroke={1.75} />
+            </button>
+            <button
+              type="button"
+              aria-label="Suivant"
+              disabled={currentIdx >= previewable.length - 1}
+              onClick={() => openQuickLook(previewable[currentIdx + 1].id)}
+              className="w-8 h-8 rounded-[9px] bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink disabled:opacity-35 cursor-pointer"
+            >
+              <IconChevronRight size={16} stroke={1.75} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onDownload(item)}
+              className="h-8 px-3 rounded-[9px] bg-cta text-cta-ink text-[12.5px] font-medium flex items-center gap-1.5 cursor-pointer"
+            >
+              <IconDownload size={14} stroke={1.75} />
+              Télécharger
+            </button>
+            <button
+              type="button"
+              aria-label="Fermer l'aperçu"
+              onClick={() => openQuickLook(null)}
+              className="w-8 h-8 rounded-[9px] bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink cursor-pointer"
+            >
+              <IconX size={16} stroke={1.75} />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 bg-canvas flex items-center justify-center overflow-auto p-4">
+          {loading && !info ? (
+            <IconLoader2 size={26} stroke={1.75} className="animate-spin text-ink-muted" />
+          ) : kind === 'image' && info ? (
+            <img
+              src={info.preview_url}
+              alt={item.name}
+              className="max-w-full max-h-full object-contain rounded-[10px]"
+            />
+          ) : kind === 'video' && info ? (
+            <video
+              src={info.media_url}
+              controls
+              autoPlay
+              className="max-w-full max-h-full rounded-[10px] bg-black"
+            />
+          ) : kind === 'audio' && info ? (
+            <audio src={info.media_url} controls autoPlay className="w-full max-w-md" />
+          ) : kind === 'pdf' && info ? (
+            <iframe
+              src={info.media_url}
+              title={item.name}
+              className="w-full h-full rounded-[10px] border border-border-subtle bg-white"
+            />
+          ) : kind === 'text' ? (
+            tooLarge ? (
+              <div className="flex flex-col items-center gap-3 text-center max-w-sm">
+                <IconFile size={36} stroke={1.5} className="text-ink-muted" />
+                <p className="text-[13.5px] text-ink">
+                  Fichier trop volumineux pour l&apos;aperçu texte ({formatBytes(item.size)} &gt; 2 Mo).
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onDownload(item)}
+                  className="h-9 px-4 rounded-[10px] bg-cta text-cta-ink text-[13px] font-medium flex items-center gap-2 cursor-pointer"
+                >
+                  <IconDownload size={15} stroke={1.75} />
+                  Télécharger
+                </button>
+              </div>
+            ) : (
+              <pre className="w-full h-full overflow-auto p-4 rounded-[10px] bg-tray border border-border-subtle text-[12.5px] leading-relaxed text-ink whitespace-pre-wrap break-words select-text">
+                {textContent ?? ''}
+              </pre>
+            )
+          ) : (
+            <div className="flex flex-col items-center gap-3 text-center">
+              <IconFile size={40} stroke={1.5} className="text-ink-muted" />
+              <p className="text-[13.5px] text-ink-secondary">
+                Aperçu non disponible pour ce format.
+              </p>
+              <button
+                type="button"
+                onClick={() => onDownload(item)}
+                className="h-9 px-4 rounded-[10px] bg-cta text-cta-ink text-[13px] font-medium flex items-center gap-2 cursor-pointer"
+              >
+                <IconDownload size={15} stroke={1.75} />
+                Télécharger
+              </button>
+            </div>
+          )}
+        </div>
+      </motion.div>
+    </div>
+  );
+}

@@ -3,13 +3,16 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { IconTag } from '@tabler/icons-react';
+import { CommandDock } from './components/CommandDock';
 import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
 import { FileList } from './components/FileList';
+import { QuickLookModal } from './components/QuickLookModal';
 import { Sidebar } from './components/Sidebar';
 import { SubHeaderBar } from './components/SubHeaderBar';
 import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
+import { TransferPill } from './components/TransferPill';
 import { api, type FileItem } from './lib/tauri';
 import { useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
@@ -216,8 +219,24 @@ export default function App() {
               />
             )}
           </main>
+          <CommandDock
+            onImport={() => void handleImport()}
+            onNewFolder={() => void handleNewFolder()}
+          />
         </div>
       </div>
+
+      <QuickLookModal
+        items={visibleItems}
+        onDownload={(item) => {
+          void api.downloadItems(
+            `dl-${Date.now()}`,
+            [[item.id, item.name, item.type === 'dir']],
+            handleTransferEvent,
+          );
+        }}
+      />
+      <TransferPill />
 
       {ctxMenu && (
         <ContextMenu
