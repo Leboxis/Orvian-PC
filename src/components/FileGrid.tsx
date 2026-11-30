@@ -13,6 +13,9 @@ interface FileGridProps {
   onOpenItem: (item: FileItem) => void;
   onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
   onDropMove: (destDirId: number, draggedId: number | null) => void;
+  onEndReached?: () => void;
+  hasMore?: boolean;
+  loadingMore?: boolean;
 }
 
 export function FileGrid({
@@ -21,6 +24,9 @@ export function FileGrid({
   onOpenItem,
   onContextMenu,
   onDropMove,
+  onEndReached,
+  hasMore = false,
+  loadingMore = false,
 }: FileGridProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(960);
@@ -100,6 +106,15 @@ export function FileGrid({
     [items, onContextMenu, selectOnly, selectedIds],
   );
 
+  const handleScroll = useCallback(() => {
+    if (!onEndReached || !hasMore || loadingMore) return;
+    const el = containerRef.current;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 320) {
+      onEndReached();
+    }
+  }, [hasMore, loadingMore, onEndReached]);
+
   if (items.length === 0) {
     return (
       <div className="h-full flex flex-col items-center justify-center text-ink-muted gap-2">
@@ -114,6 +129,7 @@ export function FileGrid({
       <div
         ref={containerRef}
         role="grid"
+        onScroll={handleScroll}
         onClick={() => clearSelection()}
         className="h-full w-full overflow-y-auto pr-1 pb-24"
       >
@@ -177,6 +193,11 @@ export function FileGrid({
           );
         })}
       </div>
+      {loadingMore && (
+        <div className="flex justify-center py-5">
+          <span className="h-5 w-5 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
+        </div>
+      )}
     </div>
     </SmoothScroll>
   );

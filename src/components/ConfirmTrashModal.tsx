@@ -56,7 +56,7 @@ export function ConfirmTrashModal({
           {permanent ? <IconTrashX size={20} stroke={1.75} /> : <IconTrash size={20} stroke={1.75} />}
         </div>
 
-        <div className="space-y-1">
+        <div className="space-y-1 w-full min-w-0">
           <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
             {permanent
               ? isSingle
@@ -66,20 +66,24 @@ export function ConfirmTrashModal({
                 ? 'Supprimer cet élément ?'
                 : `Supprimer ${items.length} éléments ?`}
           </h2>
-          <p className="text-[12.5px] text-ink-secondary leading-relaxed">
+          <p className="text-[12.5px] text-ink-secondary leading-relaxed break-words [overflow-wrap:anywhere]">
             {permanent ? (
               isSingle ? (
                 <>
-                  <span className="font-medium text-ink">{items[0].name}</span> sera définitivement
-                  effacé de kDrive. Cette action est irréversible.
+                  <span className="font-medium text-ink break-all line-clamp-2">
+                    {items[0].name}
+                  </span>{' '}
+                  sera définitivement effacé de kDrive. Cette action est irréversible.
                 </>
               ) : (
                 'Les éléments sélectionnés seront définitivement effacés de kDrive. Cette action est irréversible.'
               )
             ) : isSingle ? (
               <>
-                <span className="font-medium text-ink">{items[0].name}</span> sera déplacé dans la
-                corbeille.
+                <span className="font-medium text-ink break-all line-clamp-2">
+                  {items[0].name}
+                </span>{' '}
+                sera déplacé dans la corbeille.
               </>
             ) : (
               'Les éléments sélectionnés seront déplacés dans la corbeille.'

@@ -38,6 +38,9 @@ interface DriveState {
   breadcrumbs: BreadcrumbNode[];
   items: FileItem[];
   loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
+  nextCursor: string | null;
   error: string | null;
   sortBy: SortField;
   sortDir: 'asc' | 'desc';
@@ -57,6 +60,7 @@ interface DriveState {
   navigateBreadcrumb: (index: number) => Promise<void>;
   goUp: () => Promise<void>;
   openSpecialView: (view: Exclude<NavView, 'drive' | 'search'>, categoryId?: number | null) => Promise<void>;
+  loadMoreRecents: () => Promise<void>;
   runRemoteSearch: (query: string) => Promise<void>;
   refreshCurrent: () => Promise<void>;
   setSort: (field: SortField, dir?: 'asc' | 'desc') => Promise<void>;
@@ -85,6 +89,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   breadcrumbs: [{ id: 1, name: 'Mon Drive' }],
   items: [],
   loading: false,
+  loadingMore: false,
+  hasMore: false,
+  nextCursor: null,
   error: null,
   sortBy: 'last_modified_at',
   sortDir: 'desc',
@@ -190,6 +197,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       activeCategoryId: categoryId,
       items: [],
       loading: true,
+      loadingMore: false,
+      hasMore: false,
+      nextCursor: null,
       error: null,
       selectedIds: new Set(),
       localFilter: '',
@@ -201,10 +211,36 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
     try {
       const apiView = view === 'categories' ? 'category' : view;
-      const page = await api.listSpecialView(apiView, categoryId);
-      set({ items: page?.files ?? [], loading: false });
+      const limit = view === 'recents' ? 24 : null;
+      const page = await api.listSpecialView(apiView, categoryId, null, limit);
+      const files = page?.files ?? [];
+      set({
+        items: view === 'recents' ? files.slice(0, 24) : files,
+        hasMore: Boolean(page?.has_more && page?.cursor),
+        nextCursor: page?.cursor ?? null,
+        loading: false,
+      });
     } catch (e) {
       set({ loading: false, error: String(e) });
+    }
+  },
+
+  loadMoreRecents: async () => {
+    const { view, loading, loadingMore, hasMore, nextCursor, items } = get();
+    if (view !== 'recents' || loading || loadingMore || !hasMore || !nextCursor) return;
+    set({ loadingMore: true });
+    try {
+      const page = await api.listSpecialView('recents', null, nextCursor, 24);
+      const existingIds = new Set(items.map((i) => i.id));
+      const fresh = (page?.files ?? []).filter((f) => !existingIds.has(f.id)).slice(0, 24);
+      set({
+        items: [...items, ...fresh],
+        hasMore: Boolean(page?.has_more && page?.cursor && fresh.length > 0),
+        nextCursor: page?.cursor ?? null,
+        loadingMore: false,
+      });
+    } catch {
+      set({ loadingMore: false });
     }
   },
 

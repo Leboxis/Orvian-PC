@@ -196,15 +196,29 @@ pub async fn list_special_view(
     state: State<'_, AppState>,
     view: String,
     category_id: Option<u64>,
+    cursor: Option<String>,
+    limit: Option<u32>,
 ) -> Result<PagedFiles, AppError> {
     let res = match view.as_str() {
-        "recents" => state.client.list_recent_files(100).await,
-        "favorites" => state.client.list_special("files/favorites", None, 200).await,
-        "trash" => state.client.list_special("trash", None, 200).await,
+        "recents" => state
+            .client
+            .list_recent_files(cursor.as_deref(), limit.unwrap_or(24))
+            .await,
+        "favorites" => state
+            .client
+            .list_special("files/favorites", cursor.as_deref(), limit.unwrap_or(200))
+            .await,
+        "trash" => state
+            .client
+            .list_special("trash", cursor.as_deref(), limit.unwrap_or(200))
+            .await,
         "category" => {
             let cid = category_id
                 .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
-            state.client.list_category_files(cid, None, 200).await
+            state
+                .client
+                .list_category_files(cid, cursor.as_deref(), limit.unwrap_or(200))
+                .await
         }
         _ => return Err(AppError::InvalidInput(format!("Vue inconnue: {view}"))),
     };

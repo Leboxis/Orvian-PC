@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { IconTag } from '@tabler/icons-react';
 import { ConfirmTrashModal } from './components/ConfirmTrashModal';
 import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
@@ -11,6 +10,7 @@ import { FileUploadOverlay } from './components/FileUploadOverlay';
 import { PersonalizeDrawer } from './components/PersonalizeDrawer';
 import { QuickLookModal } from './components/QuickLookModal';
 import { Sidebar } from './components/Sidebar';
+import { SortableCategoryStack } from './components/SortableCategoryStack';
 import { SubHeaderBar } from './components/SubHeaderBar';
 import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
@@ -36,6 +36,9 @@ export default function App() {
   const setAuthenticated = useDriveStore((s) => s.setAuthenticated);
   const openFolder = useDriveStore((s) => s.openFolder);
   const openSpecialView = useDriveStore((s) => s.openSpecialView);
+  const loadMoreRecents = useDriveStore((s) => s.loadMoreRecents);
+  const hasMore = useDriveStore((s) => s.hasMore);
+  const loadingMore = useDriveStore((s) => s.loadingMore);
   const goUp = useDriveStore((s) => s.goUp);
   const refreshCurrent = useDriveStore((s) => s.refreshCurrent);
   const selectOnly = useDriveStore((s) => s.selectOnly);
@@ -70,6 +73,21 @@ export default function App() {
     void loadPrefs();
     void bootstrap();
   }, [bootstrap, loadPrefs]);
+
+  useEffect(() => {
+    const onGlobalContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener('contextmenu', onGlobalContextMenu);
+    return () => window.removeEventListener('contextmenu', onGlobalContextMenu);
+  }, []);
 
   useEffect(() => {
     let unlistenAuth: (() => void) | undefined;
@@ -252,27 +270,10 @@ export default function App() {
           <SubHeaderBar />
           <main className="flex-1 min-h-0 overflow-hidden px-6 pb-4">
             {view === 'categories' && activeCategoryId == null ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 pt-2">
-                {categories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => void openSpecialView('categories', cat.id)}
-                    className="rounded-[14px] bg-surface border border-border-subtle hover:border-border-default p-4 flex items-center gap-3 text-left transition-colors cursor-pointer"
-                  >
-                    <span
-                      className="w-8 h-8 rounded-[9px] flex items-center justify-center shrink-0"
-                      style={{
-                        backgroundColor: cat.color ? `${cat.color}24` : 'var(--badge-neutral-bg)',
-                        color: cat.color || 'var(--badge-neutral-ink)',
-                      }}
-                    >
-                      <IconTag size={16} stroke={1.75} />
-                    </span>
-                    <span className="text-[13.5px] font-medium text-ink truncate">{cat.name}</span>
-                  </button>
-                ))}
-              </div>
+              <SortableCategoryStack
+                categories={categories}
+                onOpenCategory={(id) => void openSpecialView('categories', id)}
+              />
             ) : viewMode === 'grid' ? (
               <FileGrid
                 items={visibleItems}
@@ -280,12 +281,18 @@ export default function App() {
                 onOpenItem={handleOpenItem}
                 onContextMenu={(item, pos) => setCtxMenu({ item, pos })}
                 onDropMove={(destId, draggedId) => void handleDropMove(destId, draggedId)}
+                onEndReached={view === 'recents' ? () => void loadMoreRecents() : undefined}
+                hasMore={view === 'recents' ? hasMore : false}
+                loadingMore={view === 'recents' ? loadingMore : false}
               />
             ) : (
               <FileList
                 items={visibleItems}
                 onOpenItem={handleOpenItem}
                 onContextMenu={(item, pos) => setCtxMenu({ item, pos })}
+                onEndReached={view === 'recents' ? () => void loadMoreRecents() : undefined}
+                hasMore={view === 'recents' ? hasMore : false}
+                loadingMore={view === 'recents' ? loadingMore : false}
               />
             )}
           </main>

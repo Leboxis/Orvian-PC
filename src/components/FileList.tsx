@@ -10,9 +10,19 @@ interface FileListProps {
   items: FileItem[];
   onOpenItem: (item: FileItem) => void;
   onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
+  onEndReached?: () => void;
+  hasMore?: boolean;
+  loadingMore?: boolean;
 }
 
-export function FileList({ items, onOpenItem, onContextMenu }: FileListProps) {
+export function FileList({
+  items,
+  onOpenItem,
+  onContextMenu,
+  onEndReached,
+  hasMore = false,
+  loadingMore = false,
+}: FileListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const selectedIds = useDriveStore((s) => s.selectedIds);
   const selectOnly = useDriveStore((s) => s.selectOnly);
@@ -25,9 +35,22 @@ export function FileList({ items, onOpenItem, onContextMenu }: FileListProps) {
     overscan: 6,
   });
 
+  const handleScroll = () => {
+    if (!onEndReached || !hasMore || loadingMore) return;
+    const el = parentRef.current;
+    if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 320) {
+      onEndReached();
+    }
+  };
+
   return (
     <SmoothScroll scrollRef={parentRef}>
-      <div ref={parentRef} className="h-full w-full overflow-y-auto pb-24">
+      <div
+        ref={parentRef}
+        onScroll={handleScroll}
+        className="h-full w-full overflow-y-auto pb-24"
+      >
         <div
           style={{
             height: `${virtualizer.getTotalSize()}px`,

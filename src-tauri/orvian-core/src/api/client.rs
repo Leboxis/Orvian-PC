@@ -217,109 +217,83 @@ impl KDriveClient {
         })
     }
 
-    pub async fn list_recent_files(&self, limit: u32) -> Result<PagedFiles, AppError> {
+    pub async fn list_recent_files(
+        &self,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<PagedFiles, AppError> {
         let capped = limit.clamp(5, 200) as usize;
-        let probe = (capped + 20).clamp(24, 200);
         let mut attempts = 0u32;
         let mut failures = 0u32;
         let mut last_err: Option<AppError> = None;
 
-        // 1) Primary source (same as Orvian web app): v3 file activities filtered on file_create
-        attempts += 1;
-        let activities_res = async {
-            let resp = self
-                .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/activities"))?
-                .query(&[
-                    ("limit", probe.to_string()),
-                    ("depth", "unlimited".to_string()),
-                    ("order_by", "created_at".to_string()),
-                    ("order", "desc".to_string()),
-                    ("with", "file,file.categories".to_string()),
-                    ("actions[]", "file_create".to_string()),
-                ])
-                .send()
-                .await?;
-            let (entries, _, _): (Vec<ActivityFileEntry>, _, _) = self.parse_envelope(resp).await?;
-            let mut seen = std::collections::HashSet::new();
-            let mut out = Vec::new();
-            for entry in entries {
-                let Some(mut file) = entry.file else { continue };
-                if file.kind == "dir" || file.name.is_empty() {
-                    continue;
-                }
-                if !seen.insert(file.id) {
-                    continue;
-                }
-                if file.created_at.is_none() {
-                    file.created_at = entry.created_at;
-                }
-                out.push(file);
-                if out.len() >= capped {
-                    break;
-                }
-            }
-            normalize_items(&mut out);
-            Ok::<Vec<FileItem>, AppError>(out)
-        }
-        .await;
+        let is_fallback_cursor = cursor.map(|c| c.starts_with("lm:")).unwrap_or(false);
 
-        match activities_res {
-            Ok(files) if !files.is_empty() => {
-                return Ok(PagedFiles {
-                    files,
-                    cursor: None,
-                    has_more: false,
-                });
-            }
-            Ok(_) => {}
-            Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
-            Err(e) => {
-                failures += 1;
-                last_err = Some(e);
-            }
-        }
-
-        // 2) Fallback: merge files/last_modified and files/recents with lightweight `with=categories`
-        let mut by_id: std::collections::HashMap<u64, FileItem> = std::collections::HashMap::new();
-        for endpoint in ["files/last_modified", "files/recents"] {
+        if !is_fallback_cursor {
+            // 1) Primary source (same as Orvian web app): v3 file activities filtered on file_create
             attempts += 1;
-            let res = async {
-                let resp = self
-                    .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/{endpoint}"))?
-                    .query(&[("limit", probe.to_string()), ("with", "categories".to_string())])
-                    .send()
-                    .await?;
-                let (mut files, _, _): (Vec<FileItem>, _, _) = self.parse_envelope(resp).await?;
-                normalize_items(&mut files);
-                Ok::<Vec<FileItem>, AppError>(files)
+            let activities_res = async {
+                let mut seen = std::collections::HashSet::new();
+                let mut out = Vec::new();
+                let mut cur: Option<String> = cursor.map(|s| s.to_string());
+                let mut has_more = false;
+
+                for _ in 0..3 {
+                    let probe = capped.max(24);
+                    let mut req = self
+                        .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/activities"))?
+                        .query(&[
+                            ("limit", probe.to_string()),
+                            ("depth", "unlimited".to_string()),
+                            ("order_by", "created_at".to_string()),
+                            ("order", "desc".to_string()),
+                            ("with", "file,file.categories".to_string()),
+                            ("actions[]", "file_create".to_string()),
+                        ]);
+                    if let Some(ref c) = cur {
+                        req = req.query(&[("cursor", c.as_str())]);
+                    }
+                    let (entries, next_cur, more): (Vec<ActivityFileEntry>, _, _) =
+                        self.parse_envelope(req.send().await?).await?;
+                    cur = next_cur;
+                    has_more = more;
+
+                    for entry in entries {
+                        let Some(mut file) = entry.file else { continue };
+                        if file.kind == "dir" || file.name.is_empty() {
+                            continue;
+                        }
+                        if !seen.insert(file.id) {
+                            continue;
+                        }
+                        if file.created_at.is_none() {
+                            file.created_at = entry.created_at;
+                        }
+                        out.push(file);
+                        if out.len() >= capped {
+                            break;
+                        }
+                    }
+
+                    if out.len() >= capped || !has_more || cur.is_none() {
+                        break;
+                    }
+                }
+
+                normalize_items(&mut out);
+                Ok::<PagedFiles, AppError>(PagedFiles {
+                    files: out,
+                    cursor: cur,
+                    has_more,
+                })
             }
             .await;
 
-            match res {
-                Ok(list) => {
-                    for item in list {
-                        if item.kind == "dir" || item.name.is_empty() {
-                            continue;
-                        }
-                        let ts = item
-                            .last_modified_at
-                            .unwrap_or(0)
-                            .max(item.created_at.unwrap_or(0));
-                        let replace = match by_id.get(&item.id) {
-                            None => true,
-                            Some(existing) => {
-                                let ets = existing
-                                    .last_modified_at
-                                    .unwrap_or(0)
-                                    .max(existing.created_at.unwrap_or(0));
-                                ts > ets
-                            }
-                        };
-                        if replace {
-                            by_id.insert(item.id, item);
-                        }
-                    }
+            match activities_res {
+                Ok(page) if !page.files.is_empty() || cursor.is_some() => {
+                    return Ok(page);
                 }
+                Ok(_) => {}
                 Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
                 Err(e) => {
                     failures += 1;
@@ -328,24 +302,44 @@ impl KDriveClient {
             }
         }
 
-        if by_id.is_empty() && attempts > 0 && failures == attempts {
-            return Err(last_err.unwrap_or_else(|| {
-                AppError::Network("Failed to fetch recent files".into())
-            }));
+        // 2) Fallback: paginated files/last_modified with lightweight `with=categories`
+        attempts += 1;
+        let lm_cursor = cursor.and_then(|c| c.strip_prefix("lm:"));
+        let lm_res = async {
+            let mut req = self
+                .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/last_modified"))?
+                .query(&[("limit", capped.to_string()), ("with", "categories".to_string())]);
+            if let Some(c) = lm_cursor {
+                req = req.query(&[("cursor", c)]);
+            }
+            let (mut files, next_cur, has_more): (Vec<FileItem>, _, _) =
+                self.parse_envelope(req.send().await?).await?;
+            files.retain(|f| f.kind != "dir" && !f.name.is_empty());
+            normalize_items(&mut files);
+            Ok::<PagedFiles, AppError>(PagedFiles {
+                files,
+                cursor: next_cur.map(|c| format!("lm:{c}")),
+                has_more,
+            })
         }
+        .await;
 
-        let mut merged: Vec<FileItem> = by_id.into_values().collect();
-        merged.sort_by(|a, b| {
-            let ta = a.last_modified_at.unwrap_or(0).max(a.created_at.unwrap_or(0));
-            let tb = b.last_modified_at.unwrap_or(0).max(b.created_at.unwrap_or(0));
-            tb.cmp(&ta)
-        });
-        merged.truncate(capped);
-        Ok(PagedFiles {
-            files: merged,
-            cursor: None,
-            has_more: false,
-        })
+        match lm_res {
+            Ok(page) => Ok(page),
+            Err(AppError::AuthRequired) => Err(AppError::AuthRequired),
+            Err(e) => {
+                failures += 1;
+                if failures == attempts {
+                    Err(last_err.unwrap_or(e))
+                } else {
+                    Ok(PagedFiles {
+                        files: Vec::new(),
+                        cursor: None,
+                        has_more: false,
+                    })
+                }
+            }
+        }
     }
 
     pub async fn list_categories(&self) -> Result<Vec<Category>, AppError> {
@@ -1018,7 +1012,7 @@ mod tests {
             .await;
 
         let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
-        let page = client.list_recent_files(50).await.unwrap();
+        let page = client.list_recent_files(None, 24).await.unwrap();
         assert_eq!(page.files.len(), 1);
         assert_eq!(page.files[0].id, 77);
         assert!(page.files[0].has_thumbnail);

@@ -125,8 +125,18 @@ export const api = {
   getDriveInfo: () => invoke<DriveInfo>('get_drive_info'),
   listFolder: (dirId: number, orderBy: string, orderDir: string, forceRefresh = false) =>
     invoke<PagedFiles>('list_folder', { dirId, orderBy, orderDir, forceRefresh }),
-  listSpecialView: (view: string, categoryId?: number | null) =>
-    invoke<PagedFiles>('list_special_view', { view, categoryId: categoryId ?? null }),
+  listSpecialView: (
+    view: string,
+    categoryId?: number | null,
+    cursor?: string | null,
+    limit?: number | null,
+  ) =>
+    invoke<PagedFiles>('list_special_view', {
+      view,
+      categoryId: categoryId ?? null,
+      cursor: cursor ?? null,
+      limit: limit ?? null,
+    }),
   searchFiles: (query: string, scope?: string | null) =>
     invoke<PagedFiles>('search_files', { query, scope: scope ?? null }),
   listCategories: () => invoke<Category[]>('list_categories'),
