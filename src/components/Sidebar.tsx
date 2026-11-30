@@ -52,7 +52,9 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
       : 0;
 
   const navItemClass = (active: boolean) =>
-    `w-full flex items-center gap-2.5 h-9 px-2.5 rounded-[10px] text-[13.5px] transition-colors duration-120 active:scale-[0.98] cursor-pointer ${
+    `w-full flex items-center h-9 rounded-[10px] text-[13.5px] transition-colors duration-120 active:scale-[0.98] cursor-pointer ${
+      collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
+    } ${
       active
         ? 'bg-surface-active text-ink font-medium'
         : 'text-ink-secondary hover:bg-surface-hover hover:text-ink font-normal'
@@ -102,7 +104,14 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
       className="h-full shrink-0 bg-sidebar border-r border-border-subtle flex flex-col justify-between px-2.5 py-3 overflow-hidden"
     >
       <div className="flex flex-col gap-4 min-h-0 overflow-y-auto">
-        <div data-tauri-drag-region className="flex items-center justify-between px-1 h-8">
+        <div
+          data-tauri-drag-region
+          className={
+            collapsed
+              ? 'flex flex-col items-center gap-2 py-0.5'
+              : 'flex items-center justify-between px-1 h-8'
+          }
+        >
           <div data-tauri-drag-region className="flex items-center gap-2.5 min-w-0">
             <div
               className="w-6 h-6 rounded-[7px] shrink-0 flex items-center justify-center text-white text-[12px] font-bold"

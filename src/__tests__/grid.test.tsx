@@ -85,11 +85,9 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     expect(screen.queryByText(/lien/i)).not.toBeInTheDocument();
   });
 
-  it('Density slider updates --grid-card-min CSS variable and Topbar exposes Réduire, Agrandir, Fermer in order', () => {
+  it('Topbar omits card density slider and exposes Réduire, Agrandir, Fermer, Retour, and collapsible Breadcrumb', () => {
     render(<Topbar />);
-    const slider = screen.getByLabelText(/Taille des cartes de la grille/i);
-    fireEvent.change(slider, { target: { value: '248' } });
-    expect(document.documentElement.style.getPropertyValue('--grid-card-min')).toBe('248px');
+    expect(screen.queryByLabelText(/Taille des cartes de la grille/i)).not.toBeInTheDocument();
 
     const winControls = screen.getByLabelText(/Contrôles de fenêtre/i);
     const labels = Array.from(winControls.querySelectorAll('button')).map((b) =>

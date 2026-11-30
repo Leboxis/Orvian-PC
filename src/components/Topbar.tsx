@@ -1,23 +1,17 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { IconArrowLeft, IconMinus, IconSquare, IconX } from '@tabler/icons-react';
 import { useDriveStore } from '../stores/driveStore';
-import { usePrefsStore } from '../stores/prefsStore';
 import { Breadcrumb } from './Breadcrumb';
 import { SearchBar } from './SearchBar';
 
 export function Topbar() {
   const view = useDriveStore((s) => s.view);
   const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
-  const viewMode = useDriveStore((s) => s.viewMode);
   const searchQuery = useDriveStore((s) => s.searchQuery);
   const navigateBreadcrumb = useDriveStore((s) => s.navigateBreadcrumb);
   const goUp = useDriveStore((s) => s.goUp);
   const openFolder = useDriveStore((s) => s.openFolder);
   const rootFolder = useDriveStore((s) => s.rootFolder);
-
-  const cardWidth = usePrefsStore((s) => s.prefs.card_width);
-  const setCardWidthLive = usePrefsStore((s) => s.setCardWidthLive);
-  const updatePrefs = usePrefsStore((s) => s.updatePrefs);
 
   const viewLabels: Record<string, string> = {
     recents: 'Récents',
@@ -79,28 +73,7 @@ export function Topbar() {
         <SearchBar />
       </div>
 
-      <div className="flex items-center gap-2.5 shrink-0 justify-self-end" data-tauri-drag-region="false">
-        {viewMode === 'grid' && (
-          <div className="hidden sm:flex items-center gap-2">
-            <span className="text-[11px] text-ink-muted tabular-data">{cardWidth}px</span>
-            <input
-              type="range"
-              aria-label="Taille des cartes de la grille"
-              min={140}
-              max={300}
-              step={4}
-              value={cardWidth}
-              onChange={(e) => setCardWidthLive(Number(e.target.value))}
-              onMouseUp={(e) =>
-                void updatePrefs({ card_width: Number((e.target as HTMLInputElement).value) })
-              }
-              className="w-24 accent-[var(--user-accent)] cursor-pointer"
-            />
-          </div>
-        )}
-
-        <div className="h-5 w-px bg-border-subtle mx-0.5" />
-
+      <div className="flex items-center gap-1 shrink-0 justify-self-end" data-tauri-drag-region="false">
         <div className="flex items-center gap-1" aria-label="Contrôles de fenêtre">
           <button
             type="button"

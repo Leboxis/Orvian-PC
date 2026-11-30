@@ -123,12 +123,16 @@ export function PersonalizeDrawer() {
               </div>
               <input
                 type="range"
+                aria-label="Taille des cartes de la grille"
                 min={140}
                 max={300}
                 step={4}
                 value={prefs.card_width}
                 onChange={(e) => setCardWidthLive(Number(e.target.value))}
-                onMouseUp={(e) =>
+                onPointerUp={(e) =>
+                  void updatePrefs({ card_width: Number((e.target as HTMLInputElement).value) })
+                }
+                onKeyUp={(e) =>
                   void updatePrefs({ card_width: Number((e.target as HTMLInputElement).value) })
                 }
                 className="w-full accent-[var(--user-accent)] cursor-pointer"
