@@ -96,12 +96,16 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
       b.getAttribute('aria-label'),
     );
     expect(labels).toEqual(['Réduire', 'Agrandir', 'Fermer']);
-    expect(screen.getByRole('button', { name: /Passer en mode/i })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Arborescence des dossiers/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Afficher le chemin des dossiers/i }));
+    expect(screen.getByLabelText(/Arborescence des dossiers/i)).toBeInTheDocument();
   });
 
-  it('Sidebar omits Partagés tab completely', () => {
+  it('Sidebar omits Partagés tab and hosts view toggle, theme toggle, and refresh above kDrive card', () => {
     render(<Sidebar onNewFolder={vi.fn()} onImport={vi.fn()} />);
     expect(screen.queryByText(/Partagés/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Passer en mode/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Actualiser/i })).toBeInTheDocument();
   });
 
   it('VideoPlayer allows customizing control bar position', () => {

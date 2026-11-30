@@ -4,9 +4,12 @@ import {
   IconFolderFilled,
   IconHome,
   IconHomeFilled,
+  IconLayout,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
+  IconList,
   IconPlus,
+  IconRefresh,
   IconSettings,
   IconStar,
   IconStarFilled,
@@ -18,6 +21,7 @@ import { motion } from 'motion/react';
 import { formatBytes } from '../lib/format';
 import { useDriveStore, type NavView } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
+import { ThemeToggle } from './ThemeToggle';
 
 interface SidebarProps {
   onNewFolder: () => void;
@@ -29,8 +33,12 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
   const rootFolder = useDriveStore((s) => s.rootFolder);
   const profile = useDriveStore((s) => s.profile);
   const driveInfo = useDriveStore((s) => s.driveInfo);
+  const loading = useDriveStore((s) => s.loading);
+  const viewMode = useDriveStore((s) => s.viewMode);
   const openFolder = useDriveStore((s) => s.openFolder);
   const openSpecialView = useDriveStore((s) => s.openSpecialView);
+  const setViewMode = useDriveStore((s) => s.setViewMode);
+  const refreshCurrent = useDriveStore((s) => s.refreshCurrent);
 
   const collapsed = usePrefsStore((s) => s.sidebarCollapsed);
   const setCollapsed = usePrefsStore((s) => s.setSidebarCollapsed);
@@ -179,6 +187,52 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
       </div>
 
       <div className="flex flex-col gap-2.5 pt-3">
+        {!collapsed && (
+          <div className="flex items-center justify-between gap-1.5 px-0.5">
+            <div className="relative flex items-center p-0.5 rounded-[10px] bg-tray border border-border-subtle">
+              {(['grid', 'list'] as const).map((mode) => {
+                const active = viewMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-label={mode === 'grid' ? 'Vue grille' : 'Vue liste'}
+                    onClick={() => setViewMode(mode)}
+                    className={`relative z-10 w-7 h-7 flex items-center justify-center rounded-[8px] transition-colors cursor-pointer ${
+                      active ? 'text-ink' : 'text-ink-muted hover:text-ink-secondary'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="view-mode-pill"
+                        transition={{ type: 'spring', stiffness: 500, damping: 35 }}
+                        className="absolute inset-0 rounded-[8px] bg-surface-active -z-10"
+                      />
+                    )}
+                    {mode === 'grid' ? (
+                      <IconLayout size={15} stroke={1.75} />
+                    ) : (
+                      <IconList size={15} stroke={1.75} />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <ThemeToggle />
+              <button
+                type="button"
+                aria-label="Actualiser"
+                onClick={() => void refreshCurrent()}
+                className="w-8 h-8 rounded-[10px] bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink hover:border-border-default transition-colors cursor-pointer"
+              >
+                <IconRefresh size={15} stroke={1.75} className={loading ? 'animate-spin' : ''} />
+              </button>
+            </div>
+          </div>
+        )}
+
         {!collapsed && (
           <button
             type="button"

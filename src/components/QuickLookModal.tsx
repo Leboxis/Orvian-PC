@@ -50,10 +50,15 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [currentIdx, item, openQuickLook, previewable]);
 
+  const itemId = item?.id ?? null;
+  const itemName = item?.name ?? '';
+  const itemMime = item?.mime_type ?? null;
+  const itemSize = item?.size ?? 0;
+
   useEffect(() => {
-    if (!item) return;
+    if (itemId == null) return;
     let cancelled = false;
-    const kind = classifyPreview(item.name, item.mime_type);
+    const kind = classifyPreview(itemName, itemMime);
     setLoading(true);
     setTextContent(null);
     setTooLarge(false);
@@ -61,11 +66,11 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
 
     void (async () => {
       try {
-        const ql = await api.getQuicklookInfo(item.id);
+        const ql = await api.getQuicklookInfo(itemId);
         if (cancelled) return;
         setInfo(ql);
         if (kind === 'text') {
-          const res = await api.readTextPreview(item.id, item.size ?? 0);
+          const res = await api.readTextPreview(itemId, itemSize);
           if (cancelled) return;
           if (res.too_large) {
             setTooLarge(true);
@@ -81,7 +86,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
     return () => {
       cancelled = true;
     };
-  }, [item]);
+  }, [itemId, itemName, itemMime, itemSize]);
 
   if (!item) return null;
   const kind = classifyPreview(item.name, item.mime_type);

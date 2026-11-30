@@ -10,7 +10,7 @@ import {
   IconPhoto,
   IconStarFilled,
 } from '@tabler/icons-react';
-import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
+import { classifyPreview, formatBytes, getExtension } from '../lib/format';
 import { thumbUrl, type Category } from '../lib/tauri';
 
 export interface FileCardProps {
@@ -66,7 +66,6 @@ export const FileCard = memo(function FileCard({
   name,
   kind,
   size,
-  modifiedAt,
   hasThumbnail,
   isFavorite,
   color,
@@ -74,7 +73,6 @@ export const FileCard = memo(function FileCard({
   categories,
   aspect,
   showSize,
-  showDate,
   showCategories,
   showExtension,
   selected,
@@ -183,19 +181,17 @@ export const FileCard = memo(function FileCard({
         )}
       </div>
 
-      <div className="px-0.5 min-w-0">
+      <div className="px-0.5 min-w-0 text-center">
         <div className="text-[13px] font-medium text-ink truncate leading-snug" title={name}>
           {name}
         </div>
-        {(showSize || showDate) && (
-          <div className="mt-0.5 text-[11.5px] text-ink-muted tabular-data truncate">
-            {showSize && !isDir ? formatBytes(size) : isDir ? 'Dossier' : ''}
-            {showSize && showDate ? ' · ' : ''}
-            {showDate ? formatDate(modifiedAt) : ''}
+        {showSize && (
+          <div className="mt-0.5 text-[11.5px] text-ink-muted tabular-data truncate text-center">
+            {!isDir ? formatBytes(size) : 'Dossier'}
           </div>
         )}
         {resolvedCats.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap gap-1">
+          <div className="mt-1.5 flex flex-wrap justify-center gap-1">
             {resolvedCats.map((cat) => (
               <span
                 key={cat.id}

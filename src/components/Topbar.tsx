@@ -1,28 +1,26 @@
+import { useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  IconChevronRight,
+  IconFolder,
   IconHome,
-  IconLayout,
-  IconList,
   IconMinus,
-  IconRefresh,
   IconSquare,
   IconX,
 } from '@tabler/icons-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
 import { SearchBar } from './SearchBar';
-import { ThemeToggle } from './ThemeToggle';
 
 export function Topbar() {
+  const [pathOpen, setPathOpen] = useState(false);
+
   const view = useDriveStore((s) => s.view);
   const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
-  const loading = useDriveStore((s) => s.loading);
   const viewMode = useDriveStore((s) => s.viewMode);
   const searchQuery = useDriveStore((s) => s.searchQuery);
   const navigateBreadcrumb = useDriveStore((s) => s.navigateBreadcrumb);
-  const refreshCurrent = useDriveStore((s) => s.refreshCurrent);
-  const setViewMode = useDriveStore((s) => s.setViewMode);
 
   const cardWidth = usePrefsStore((s) => s.prefs.card_width);
   const setCardWidthLive = usePrefsStore((s) => s.setCardWidthLive);
@@ -44,34 +42,74 @@ export function Topbar() {
     }
   };
 
+  const currentCrumb = breadcrumbs[breadcrumbs.length - 1];
+
   return (
     <header
       data-tauri-drag-region
-      className="h-14 shrink-0 pl-6 pr-3 border-b border-border-subtle flex items-center justify-between gap-4 bg-canvas select-none"
+      className="h-14 shrink-0 pl-5 pr-3 border-b border-border-subtle flex items-center justify-between gap-4 bg-canvas select-none"
     >
-      <div className="flex items-center gap-1.5 min-w-0 text-[13.5px]">
+      <div className="flex items-center gap-1.5 min-w-0 text-[13px]" data-tauri-drag-region="false">
         {view === 'drive' ? (
-          breadcrumbs.map((crumb, idx) => {
-            const isLast = idx === breadcrumbs.length - 1;
-            return (
-              <div key={crumb.id} className="flex items-center gap-1.5 min-w-0">
-                {idx > 0 && <span className="text-ink-muted">/</span>}
-                <button
-                  type="button"
-                  data-tauri-drag-region="false"
-                  onClick={() => void navigateBreadcrumb(idx)}
-                  className={`flex items-center gap-1.5 px-1.5 py-1 rounded-[8px] truncate transition-colors cursor-pointer ${
-                    isLast
-                      ? 'text-ink font-medium'
-                      : 'text-ink-secondary hover:text-ink hover:bg-surface-hover'
-                  }`}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <button
+              type="button"
+              aria-label="Afficher le chemin des dossiers"
+              aria-expanded={pathOpen}
+              onClick={() => setPathOpen((o) => !o)}
+              className={`h-7 px-2 rounded-[8px] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                pathOpen
+                  ? 'bg-surface-active text-ink border border-border-default'
+                  : 'text-ink-muted hover:text-ink-secondary hover:bg-surface-hover border border-transparent'
+              }`}
+            >
+              <IconFolder size={14} stroke={1.75} />
+              {!pathOpen && (
+                <span className="text-[12.5px] font-medium truncate max-w-36">
+                  {currentCrumb?.name ?? 'Mon Drive'}
+                </span>
+              )}
+              <IconChevronRight
+                size={12}
+                stroke={1.75}
+                className={`transition-transform duration-150 ${pathOpen ? 'rotate-90' : ''}`}
+              />
+            </button>
+
+            <AnimatePresence initial={false}>
+              {pathOpen && (
+                <motion.nav
+                  aria-label="Arborescence des dossiers"
+                  initial={{ opacity: 0, x: -6 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -6 }}
+                  transition={{ type: 'spring', stiffness: 450, damping: 34 }}
+                  className="flex items-center gap-1 min-w-0 overflow-x-auto"
                 >
-                  {idx === 0 && <IconHome size={15} stroke={1.75} className="shrink-0" />}
-                  <span className="truncate">{crumb.name}</span>
-                </button>
-              </div>
-            );
-          })
+                  {breadcrumbs.map((crumb, idx) => {
+                    const isLast = idx === breadcrumbs.length - 1;
+                    return (
+                      <div key={crumb.id} className="flex items-center gap-1 min-w-0 shrink-0">
+                        {idx > 0 && <span className="text-ink-muted">/</span>}
+                        <button
+                          type="button"
+                          onClick={() => void navigateBreadcrumb(idx)}
+                          className={`flex items-center gap-1 px-1.5 py-0.5 rounded-[7px] truncate transition-colors cursor-pointer ${
+                            isLast
+                              ? 'text-ink font-medium bg-surface'
+                              : 'text-ink-secondary hover:text-ink hover:bg-surface-hover'
+                          }`}
+                        >
+                          {idx === 0 && <IconHome size={13} stroke={1.75} className="shrink-0" />}
+                          <span className="truncate max-w-36">{crumb.name}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </motion.nav>
+              )}
+            </AnimatePresence>
+          </div>
         ) : (
           <span className="font-medium text-ink">{viewLabels[view] ?? 'Orvian'}</span>
         )}
@@ -98,47 +136,6 @@ export function Topbar() {
             />
           </div>
         )}
-
-        <div className="relative flex items-center p-0.5 rounded-[10px] bg-tray border border-border-subtle">
-          {(['grid', 'list'] as const).map((mode) => {
-            const active = viewMode === mode;
-            return (
-              <button
-                key={mode}
-                type="button"
-                aria-label={mode === 'grid' ? 'Vue grille' : 'Vue liste'}
-                onClick={() => setViewMode(mode)}
-                className={`relative z-10 w-7 h-7 flex items-center justify-center rounded-[8px] transition-colors cursor-pointer ${
-                  active ? 'text-ink' : 'text-ink-muted hover:text-ink-secondary'
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="view-mode-pill"
-                    transition={{ type: 'spring', stiffness: 500, damping: 35 }}
-                    className="absolute inset-0 rounded-[8px] bg-surface-active -z-10"
-                  />
-                )}
-                {mode === 'grid' ? (
-                  <IconLayout size={15} stroke={1.75} />
-                ) : (
-                  <IconList size={15} stroke={1.75} />
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        <ThemeToggle />
-
-        <button
-          type="button"
-          aria-label="Actualiser"
-          onClick={() => void refreshCurrent()}
-          className="w-8 h-8 rounded-[10px] bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink hover:border-border-default transition-colors cursor-pointer"
-        >
-          <IconRefresh size={15} stroke={1.75} className={loading ? 'animate-spin' : ''} />
-        </button>
 
         <div className="h-5 w-px bg-border-subtle mx-0.5" />
 

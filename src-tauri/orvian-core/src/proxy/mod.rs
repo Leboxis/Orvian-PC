@@ -26,6 +26,7 @@ struct ProxyState {
 struct MediaQuery {
     nonce: Option<String>,
     mode: Option<String>,
+    start: Option<f64>,
 }
 
 pub struct MediaProxy {
@@ -44,7 +45,7 @@ impl MediaProxy {
             nonce: nonce.clone(),
         };
         let app = Router::new()
-            .route("/media/{file_id}", get(handle_media))
+            .route("/media/{file_id}", get(handle_media).head(handle_media))
             .with_state(state);
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -95,7 +96,7 @@ fn resolve_ffmpeg_binary() -> PathBuf {
     PathBuf::from("ffmpeg")
 }
 
-async fn handle_transcode(state: &ProxyState, file_id: u64) -> Response {
+async fn handle_transcode(state: &ProxyState, file_id: u64, start_sec: Option<f64>) -> Response {
     let Some(token) = state.client.token() else {
         return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
     };
@@ -111,37 +112,52 @@ async fn handle_transcode(state: &ProxyState, file_id: u64) -> Response {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    let mut args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "error".into(),
+        "-reconnect".into(),
+        "1".into(),
+        "-reconnect_streamed".into(),
+        "1".into(),
+        "-reconnect_delay_max".into(),
+        "2".into(),
+        "-headers".into(),
+        format!("Authorization: Bearer {token}\r\n"),
+    ];
+    if let Some(sec) = start_sec {
+        if sec > 0.1 {
+            args.push("-ss".into());
+            args.push(format!("{sec:.2}"));
+        }
+    }
+    args.extend([
+        "-i".into(),
+        source_url,
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "ultrafast".into(),
+        "-tune".into(),
+        "zerolatency".into(),
+        "-crf".into(),
+        "22".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "192k".into(),
+        "-movflags".into(),
+        "frag_keyframe+empty_moov+default_base_moof".into(),
+        "-f".into(),
+        "mp4".into(),
+        "pipe:1".into(),
+    ]);
     cmd.kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-headers",
-            &format!("Authorization: Bearer {token}\r\n"),
-            "-i",
-            &source_url,
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "zerolatency",
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-movflags",
-            "frag_keyframe+empty_moov+default_base_moof",
-            "-f",
-            "mp4",
-            "pipe:1",
-        ]);
+        .args(&args);
 
     let Ok(mut child) = cmd.spawn() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg unavailable").into_response();
@@ -178,7 +194,7 @@ async fn handle_media(
     }
 
     if query.mode.as_deref() == Some("transcode") {
-        return handle_transcode(&state, file_id).await;
+        return handle_transcode(&state, file_id, query.start).await;
     }
 
     let endpoint = match query.mode.as_deref() {

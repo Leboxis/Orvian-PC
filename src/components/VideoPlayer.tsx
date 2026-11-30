@@ -50,12 +50,9 @@ export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
 
   const [activeSrc, setActiveSrc] = useState(src);
   const [usedFallback, setUsedFallback] = useState(false);
+  const [seekOffset, setSeekOffset] = useState(0);
+  const [isSeeking, setIsSeeking] = useState(false);
   const [playing, setPlaying] = useState(true);
-
-  useEffect(() => {
-    setActiveSrc(src);
-    setUsedFallback(false);
-  }, [src]);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [speed, setSpeed] = useState(1);
@@ -64,6 +61,34 @@ export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [configOpen, setConfigOpen] = useState(false);
+
+  const isTranscodeStream = activeSrc.includes('mode=transcode');
+
+  useEffect(() => {
+    setActiveSrc(src);
+    setUsedFallback(false);
+    setSeekOffset(0);
+    setCurrentTime(0);
+    setDuration(0);
+  }, [src]);
+
+  const commitSeek = (targetSec: number) => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (isTranscodeStream) {
+      const base = activeSrc.replace(/&start=[^&]*/g, '');
+      setSeekOffset(targetSec);
+      setCurrentTime(targetSec);
+      setActiveSrc(`${base}&start=${targetSec.toFixed(2)}`);
+      return;
+    }
+    try {
+      v.currentTime = targetSec;
+      setCurrentTime(targetSec);
+    } catch {
+      // ignore if media not yet ready
+    }
+  };
 
   const patchVideoPrefs = (patch: Partial<typeof vp>) => {
     void updatePrefs({ video_player: { ...vp, ...patch } });
@@ -279,15 +304,26 @@ export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
         src={activeSrc}
         title={title}
         autoPlay
+        preload="auto"
         onClick={togglePlay}
         onError={() => {
           if (fallbackSrc && !usedFallback) {
             setUsedFallback(true);
+            setSeekOffset(0);
             setActiveSrc(fallbackSrc);
           }
         }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+        onTimeUpdate={(e) => {
+          if (!isSeeking) {
+            setCurrentTime(seekOffset + e.currentTarget.currentTime);
+          }
+        }}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) {
+            setDuration((prev) => Math.max(prev, seekOffset + d));
+          }
+        }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         className="w-full h-full object-contain cursor-pointer"
@@ -308,13 +344,21 @@ export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
             type="range"
             aria-label="Position de lecture"
             min={0}
-            max={duration || 0}
+            max={duration || 100}
             step={0.1}
-            value={currentTime}
+            value={Math.min(currentTime, duration || 100)}
+            onPointerDown={() => setIsSeeking(true)}
             onChange={(e) => {
               const t = Number(e.target.value);
               setCurrentTime(t);
-              if (videoRef.current) videoRef.current.currentTime = t;
+              if (!isTranscodeStream && videoRef.current) {
+                videoRef.current.currentTime = t;
+              }
+            }}
+            onPointerUp={(e) => {
+              const t = Number((e.target as HTMLInputElement).value);
+              setIsSeeking(false);
+              commitSeek(t);
             }}
             className="flex-1 h-1 accent-[var(--user-accent)] cursor-pointer"
           />

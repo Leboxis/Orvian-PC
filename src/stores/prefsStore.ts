@@ -7,7 +7,7 @@ export const DEFAULT_PREFS: UserPreferences = {
   card_width: 200,
   card_aspect: '16:10',
   show_size: true,
-  show_date: true,
+  show_date: false,
   show_categories: true,
   show_extension: false,
   default_view: 'grid',
