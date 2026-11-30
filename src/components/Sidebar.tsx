@@ -1,6 +1,6 @@
 import {
-  IconChevronRight,
   IconClock,
+  IconCloud,
   IconFolderFilled,
   IconHome,
   IconHomeFilled,
@@ -186,7 +186,7 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
         )}
       </div>
 
-      <div className="flex flex-col gap-2.5 pt-3">
+      <div className="flex flex-col gap-2 pt-3 border-t border-border-subtle">
         {!collapsed && (
           <div className="flex items-center justify-between gap-1.5 px-0.5">
             <div className="relative flex items-center p-0.5 rounded-[10px] bg-tray border border-border-subtle">
@@ -237,28 +237,47 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
           <button
             type="button"
             onClick={() => setPersonalizeOpen(true)}
-            className="w-full text-left rounded-[12px] bg-tray border border-border-subtle p-3 hover:border-border-default transition-colors cursor-pointer"
+            className="w-full text-left rounded-[12px] bg-tray border border-border-subtle px-3 py-2.5 hover:border-border-default hover:bg-surface-hover/50 transition-colors active:scale-[0.99] cursor-pointer"
           >
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[12px] font-medium text-ink">kDrive 871043</span>
-              <IconChevronRight size={14} stroke={1.75} className="text-ink-muted" />
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink tracking-[-0.01em]">
+                <IconCloud size={14} stroke={1.75} className="text-ink-secondary shrink-0" />
+                Stockage
+              </span>
+              <span className="text-[11px] font-semibold text-ink-secondary tabular-data">
+                {driveInfo ? `${usedPct}%` : '—'}
+              </span>
             </div>
-            <div className="h-1.5 w-full rounded-full bg-surface-active overflow-hidden mb-1.5">
+            <div className="h-[5px] w-full rounded-full bg-surface-active overflow-hidden mb-2">
               <div
-                className="h-full rounded-full stripe-vivid-blue"
-                style={{ width: `${usedPct}%` }}
+                className="h-full rounded-full transition-[width] duration-300 ease-out"
+                style={{ width: `${usedPct}%`, backgroundColor: 'var(--user-accent)' }}
               />
             </div>
-            <div className="flex items-center justify-between text-[11px] text-ink-secondary tabular-data">
-              <span>{driveInfo ? formatBytes(driveInfo.used_size) : '—'}</span>
-              <span>Cache {formatBytes(cacheStats.disk_bytes)}</span>
+            <div className="flex items-center justify-between gap-2 text-[11px] tabular-data">
+              <span className="text-ink-secondary font-medium truncate">
+                {driveInfo
+                  ? `${formatBytes(driveInfo.used_size)} / ${formatBytes(driveInfo.size)}`
+                  : '—'}
+              </span>
+              <span className="text-ink-muted shrink-0">
+                Cache {formatBytes(cacheStats.disk_bytes)}
+              </span>
             </div>
           </button>
         )}
 
-        <div className="flex items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-full bg-surface-active border border-border-default flex items-center justify-center text-[11px] font-semibold text-ink shrink-0 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setPersonalizeOpen(true)}
+          aria-label="Personnaliser"
+          title="Personnaliser"
+          className={`w-full flex items-center gap-2.5 rounded-[10px] hover:bg-surface-hover transition-colors active:scale-[0.98] cursor-pointer group ${
+            collapsed ? 'justify-center p-1' : 'justify-between p-1.5'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="w-8 h-8 rounded-full bg-surface-active border border-border-subtle flex items-center justify-center text-[11px] font-semibold text-ink shrink-0 overflow-hidden">
               {profile?.avatar ? (
                 <img src={profile.avatar} alt="" className="w-full h-full object-cover" />
               ) : (
@@ -266,22 +285,22 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
               )}
             </div>
             {!collapsed && (
-              <span className="text-[13px] font-medium text-ink truncate">
-                {profile?.display_name || 'Personnel'}
-              </span>
+              <div className="flex flex-col min-w-0 text-left">
+                <span className="text-[13px] font-medium text-ink truncate leading-tight">
+                  {profile?.display_name || 'Personnel'}
+                </span>
+                <span className="text-[11px] text-ink-muted truncate leading-tight tabular-data mt-0.5">
+                  kDrive · 871043
+                </span>
+              </div>
             )}
           </div>
           {!collapsed && (
-            <button
-              type="button"
-              onClick={() => setPersonalizeOpen(true)}
-              className="h-7 px-2.5 rounded-[8px] bg-surface border border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink hover:border-border-strong transition-colors flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              <IconSettings size={13} stroke={1.75} />
-              Personnaliser
-            </button>
+            <span className="w-7 h-7 rounded-[8px] flex items-center justify-center text-ink-muted group-hover:text-ink group-hover:bg-surface-active/70 transition-colors shrink-0">
+              <IconSettings size={15} stroke={1.75} />
+            </span>
           )}
-        </div>
+        </button>
       </div>
     </motion.aside>
   );
