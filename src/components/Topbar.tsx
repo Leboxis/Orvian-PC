@@ -1,26 +1,19 @@
-import { useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import {
-  IconChevronRight,
-  IconFolder,
-  IconHome,
-  IconMinus,
-  IconSquare,
-  IconX,
-} from '@tabler/icons-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { IconArrowLeft, IconMinus, IconSquare, IconX } from '@tabler/icons-react';
 import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
+import { Breadcrumb } from './Breadcrumb';
 import { SearchBar } from './SearchBar';
 
 export function Topbar() {
-  const [pathOpen, setPathOpen] = useState(false);
-
   const view = useDriveStore((s) => s.view);
   const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
   const viewMode = useDriveStore((s) => s.viewMode);
   const searchQuery = useDriveStore((s) => s.searchQuery);
   const navigateBreadcrumb = useDriveStore((s) => s.navigateBreadcrumb);
+  const goUp = useDriveStore((s) => s.goUp);
+  const openFolder = useDriveStore((s) => s.openFolder);
+  const rootFolder = useDriveStore((s) => s.rootFolder);
 
   const cardWidth = usePrefsStore((s) => s.prefs.card_width);
   const setCardWidthLive = usePrefsStore((s) => s.setCardWidthLive);
@@ -42,76 +35,43 @@ export function Topbar() {
     }
   };
 
-  const currentCrumb = breadcrumbs[breadcrumbs.length - 1];
+  const canGoBack = view !== 'drive' || breadcrumbs.length > 1;
+
+  const handleBack = () => {
+    if (view !== 'drive') {
+      void openFolder(rootFolder.id, rootFolder.name);
+    } else if (breadcrumbs.length > 1) {
+      void goUp();
+    }
+  };
 
   return (
     <header
       data-tauri-drag-region
-      className="h-14 shrink-0 pl-5 pr-3 border-b border-border-subtle grid grid-cols-[1fr_auto_1fr] items-center gap-3 bg-canvas select-none"
+      className="h-14 shrink-0 pl-4 pr-3 border-b border-border-subtle grid grid-cols-[1fr_auto_1fr] items-center gap-3 bg-canvas select-none"
     >
-      <div className="flex items-center gap-1.5 min-w-0 text-[13px] justify-self-start" data-tauri-drag-region="false">
-        {view === 'drive' ? (
-          <div className="flex items-center gap-1.5 min-w-0">
-            <button
-              type="button"
-              aria-label="Afficher le chemin des dossiers"
-              aria-expanded={pathOpen}
-              onClick={() => setPathOpen((o) => !o)}
-              className={`h-7 px-2 rounded-[8px] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
-                pathOpen
-                  ? 'bg-surface-active text-ink border border-border-default'
-                  : 'text-ink-muted hover:text-ink-secondary hover:bg-surface-hover border border-transparent'
-              }`}
-            >
-              <IconFolder size={14} stroke={1.75} />
-              {!pathOpen && (
-                <span className="text-[12.5px] font-medium truncate max-w-36">
-                  {currentCrumb?.name ?? 'Mon Drive'}
-                </span>
-              )}
-              <IconChevronRight
-                size={12}
-                stroke={1.75}
-                className={`transition-transform duration-150 ${pathOpen ? 'rotate-90' : ''}`}
-              />
-            </button>
+      <div
+        className="flex items-center gap-2 min-w-0 text-[13px] justify-self-start"
+        data-tauri-drag-region="false"
+      >
+        <button
+          type="button"
+          aria-label="Retour"
+          title="Retour au dossier précédent"
+          disabled={!canGoBack}
+          onClick={handleBack}
+          className="w-8 h-8 rounded-full bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink hover:border-border-default transition-colors active:scale-[0.94] disabled:opacity-35 disabled:pointer-events-none cursor-pointer shrink-0"
+        >
+          <IconArrowLeft size={15} stroke={1.75} />
+        </button>
 
-            <AnimatePresence initial={false}>
-              {pathOpen && (
-                <motion.nav
-                  aria-label="Arborescence des dossiers"
-                  initial={{ opacity: 0, x: -6 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -6 }}
-                  transition={{ type: 'spring', stiffness: 450, damping: 34 }}
-                  className="flex items-center gap-1 min-w-0 overflow-x-auto"
-                >
-                  {breadcrumbs.map((crumb, idx) => {
-                    const isLast = idx === breadcrumbs.length - 1;
-                    return (
-                      <div key={crumb.id} className="flex items-center gap-1 min-w-0 shrink-0">
-                        {idx > 0 && <span className="text-ink-muted">/</span>}
-                        <button
-                          type="button"
-                          onClick={() => void navigateBreadcrumb(idx)}
-                          className={`flex items-center gap-1 px-1.5 py-0.5 rounded-[7px] truncate transition-colors cursor-pointer ${
-                            isLast
-                              ? 'text-ink font-medium bg-surface'
-                              : 'text-ink-secondary hover:text-ink hover:bg-surface-hover'
-                          }`}
-                        >
-                          {idx === 0 && <IconHome size={13} stroke={1.75} className="shrink-0" />}
-                          <span className="truncate max-w-36">{crumb.name}</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </motion.nav>
-              )}
-            </AnimatePresence>
-          </div>
+        {view === 'drive' ? (
+          <Breadcrumb
+            items={breadcrumbs}
+            onNavigate={(idx) => void navigateBreadcrumb(idx)}
+          />
         ) : (
-          <span className="font-medium text-ink">{viewLabels[view] ?? 'Orvian'}</span>
+          <span className="font-medium text-ink truncate">{viewLabels[view] ?? 'Orvian'}</span>
         )}
       </div>
 

@@ -96,6 +96,7 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
       b.getAttribute('aria-label'),
     );
     expect(labels).toEqual(['Réduire', 'Agrandir', 'Fermer']);
+    expect(screen.getByRole('button', { name: /^Retour$/i })).toBeInTheDocument();
     expect(screen.queryByLabelText(/Arborescence des dossiers/i)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Afficher le chemin des dossiers/i }));
     expect(screen.getByLabelText(/Arborescence des dossiers/i)).toBeInTheDocument();
