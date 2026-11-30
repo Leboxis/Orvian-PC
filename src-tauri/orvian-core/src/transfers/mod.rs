@@ -1,0 +1,525 @@
+use crate::api::client::KDriveClient;
+use crate::error::AppError;
+use crate::DRIVE_ID;
+use futures_util::StreamExt;
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::io::AsyncWriteExt;
+use tokio_util::sync::CancellationToken;
+use walkdir::WalkDir;
+
+pub const DIRECT_UPLOAD_THRESHOLD: u64 = 10 * 1024 * 1024;
+pub const CHUNK_SIZE: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", content = "data")]
+pub enum TransferEvent {
+    Started {
+        id: String,
+        name: String,
+        kind: String,
+        total: u64,
+    },
+    Progress {
+        id: String,
+        name: String,
+        kind: String,
+        loaded: u64,
+        total: u64,
+    },
+    Completed {
+        id: String,
+        saved_path: Option<String>,
+    },
+    Failed {
+        id: String,
+        error: String,
+    },
+    Cancelled {
+        id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlannedEntry {
+    Dir {
+        rel_path: PathBuf,
+    },
+    File {
+        abs_path: PathBuf,
+        rel_parent: PathBuf,
+        name: String,
+        size: u64,
+    },
+}
+
+pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError> {
+    let mut dirs: Vec<(usize, PathBuf)> = Vec::new();
+    let mut files: Vec<PlannedEntry> = Vec::new();
+
+    for root in roots {
+        let meta = std::fs::metadata(root)?;
+        if meta.is_file() {
+            let name = root
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file")
+                .to_string();
+            files.push(PlannedEntry::File {
+                abs_path: root.clone(),
+                rel_parent: PathBuf::new(),
+                name,
+                size: meta.len(),
+            });
+            continue;
+        }
+
+        let base_parent = root.parent().unwrap_or_else(|| Path::new(""));
+        for entry in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
+            let rel = entry
+                .path()
+                .strip_prefix(base_parent)
+                .unwrap_or(entry.path())
+                .to_path_buf();
+            if entry.file_type().is_dir() {
+                dirs.push((entry.depth(), rel));
+            } else if entry.file_type().is_file() {
+                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let name = entry.file_name().to_string_lossy().to_string();
+                let rel_parent = rel.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+                files.push(PlannedEntry::File {
+                    abs_path: entry.path().to_path_buf(),
+                    rel_parent,
+                    name,
+                    size: sz,
+                });
+            }
+        }
+    }
+
+    dirs.sort_by_key(|(d, p)| (*d, p.clone()));
+    let mut plan: Vec<PlannedEntry> = dirs
+        .into_iter()
+        .map(|(_, rel_path)| PlannedEntry::Dir { rel_path })
+        .collect();
+    plan.extend(files);
+    Ok(plan)
+}
+
+pub fn should_use_session_upload(size: u64) -> bool {
+    size > DIRECT_UPLOAD_THRESHOLD
+}
+
+pub fn sanitize_filename(name: &str) -> String {
+    Path::new(name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("download")
+        .to_string()
+}
+
+pub struct TransferManager {
+    client: Arc<KDriveClient>,
+    active: Mutex<HashMap<String, CancellationToken>>,
+}
+
+impl TransferManager {
+    pub fn new(client: Arc<KDriveClient>) -> Self {
+        Self {
+            client,
+            active: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn register(&self, id: &str) -> CancellationToken {
+        let tok = CancellationToken::new();
+        self.active.lock().unwrap().insert(id.to_string(), tok.clone());
+        tok
+    }
+
+    fn unregister(&self, id: &str) {
+        self.active.lock().unwrap().remove(id);
+    }
+
+    pub fn cancel(&self, transfer_id: &str) -> bool {
+        if let Some(tok) = self.active.lock().unwrap().get(transfer_id) {
+            tok.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub async fn upload_paths<F>(
+        &self,
+        transfer_id: String,
+        paths: Vec<PathBuf>,
+        dest_dir_id: u64,
+        conflict: String,
+        emit: F,
+    ) -> Result<(), AppError>
+    where
+        F: Fn(TransferEvent) + Send + Sync + 'static,
+    {
+        let cancel = self.register(&transfer_id);
+        let res = self
+            .upload_paths_inner(&transfer_id, paths, dest_dir_id, &conflict, &cancel, &emit)
+            .await;
+        self.unregister(&transfer_id);
+        match &res {
+            Ok(()) => emit(TransferEvent::Completed {
+                id: transfer_id,
+                saved_path: None,
+            }),
+            Err(AppError::Cancelled) => emit(TransferEvent::Cancelled { id: transfer_id }),
+            Err(e) => emit(TransferEvent::Failed {
+                id: transfer_id,
+                error: e.to_string(),
+            }),
+        }
+        res
+    }
+
+    async fn upload_paths_inner<F>(
+        &self,
+        transfer_id: &str,
+        paths: Vec<PathBuf>,
+        dest_dir_id: u64,
+        conflict: &str,
+        cancel: &CancellationToken,
+        emit: &F,
+    ) -> Result<(), AppError>
+    where
+        F: Fn(TransferEvent),
+    {
+        let plan = plan_local_tree(&paths)?;
+        let total: u64 = plan
+            .iter()
+            .filter_map(|e| match e {
+                PlannedEntry::File { size, .. } => Some(*size),
+                _ => None,
+            })
+            .sum();
+        let label = paths
+            .first()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .unwrap_or("Import")
+            .to_string();
+
+        emit(TransferEvent::Started {
+            id: transfer_id.into(),
+            name: label.clone(),
+            kind: "upload".into(),
+            total,
+        });
+
+        let mut dir_map: HashMap<PathBuf, u64> = HashMap::new();
+        dir_map.insert(PathBuf::new(), dest_dir_id);
+        let mut loaded = 0u64;
+
+        for entry in plan {
+            if cancel.is_cancelled() {
+                return Err(AppError::Cancelled);
+            }
+            match entry {
+                PlannedEntry::Dir { rel_path } => {
+                    let parent_rel = rel_path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
+                    let parent_id = *dir_map.get(&parent_rel).unwrap_or(&dest_dir_id);
+                    let name = rel_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Dossier");
+                    let created = tokio::select! {
+                        _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                        r = self.client.create_directory(parent_id, name) => r?,
+                    };
+                    dir_map.insert(rel_path, created.id);
+                }
+                PlannedEntry::File {
+                    abs_path,
+                    rel_parent,
+                    name,
+                    size,
+                } => {
+                    let parent_id = *dir_map.get(&rel_parent).unwrap_or(&dest_dir_id);
+                    if !should_use_session_upload(size) {
+                        let bytes = tokio::fs::read(&abs_path).await?;
+                        tokio::select! {
+                            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                            r = self.client.upload_direct(parent_id, &name, conflict, bytes) => { r?; }
+                        }
+                        loaded += size;
+                        emit(TransferEvent::Progress {
+                            id: transfer_id.into(),
+                            name: name.clone(),
+                            kind: "upload".into(),
+                            loaded,
+                            total,
+                        });
+                    } else {
+                        let total_chunks = ((size as usize + CHUNK_SIZE - 1) / CHUNK_SIZE) as u32;
+                        let session = tokio::select! {
+                            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                            r = self.client.start_upload_session(parent_id, &name, size, total_chunks, conflict) => r?,
+                        };
+                        let data = tokio::fs::read(&abs_path).await?;
+                        for (idx, chunk) in data.chunks(CHUNK_SIZE).enumerate() {
+                            if cancel.is_cancelled() {
+                                let _ = self.client.cancel_upload_session(&session.token).await;
+                                return Err(AppError::Cancelled);
+                            }
+                            let chunk_num = (idx + 1) as u32;
+                            let res = tokio::select! {
+                                _ = cancel.cancelled() => {
+                                    let _ = self.client.cancel_upload_session(&session.token).await;
+                                    return Err(AppError::Cancelled);
+                                }
+                                r = self.client.upload_session_chunk(&session.token, chunk_num, chunk.to_vec()) => r,
+                            };
+                            res?;
+                            loaded += chunk.len() as u64;
+                            emit(TransferEvent::Progress {
+                                id: transfer_id.into(),
+                                name: name.clone(),
+                                kind: "upload".into(),
+                                loaded,
+                                total,
+                            });
+                        }
+                        tokio::select! {
+                            _ = cancel.cancelled() => {
+                                let _ = self.client.cancel_upload_session(&session.token).await;
+                                return Err(AppError::Cancelled);
+                            }
+                            r = self.client.finish_upload_session(&session.token) => { r?; }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn download_items<F>(
+        &self,
+        transfer_id: String,
+        items: Vec<(u64, String, bool)>,
+        dest_dir: PathBuf,
+        emit: F,
+    ) -> Result<PathBuf, AppError>
+    where
+        F: Fn(TransferEvent) + Send + Sync + 'static,
+    {
+        if items.is_empty() {
+            return Err(AppError::InvalidInput("No items selected".into()));
+        }
+        let cancel = self.register(&transfer_id);
+        let res = self
+            .download_items_inner(&transfer_id, items, dest_dir, &cancel, &emit)
+            .await;
+        self.unregister(&transfer_id);
+        match &res {
+            Ok(p) => emit(TransferEvent::Completed {
+                id: transfer_id,
+                saved_path: Some(p.to_string_lossy().to_string()),
+            }),
+            Err(AppError::Cancelled) => emit(TransferEvent::Cancelled { id: transfer_id }),
+            Err(e) => emit(TransferEvent::Failed {
+                id: transfer_id,
+                error: e.to_string(),
+            }),
+        }
+        res
+    }
+
+    async fn download_items_inner<F>(
+        &self,
+        transfer_id: &str,
+        items: Vec<(u64, String, bool)>,
+        dest_dir: PathBuf,
+        cancel: &CancellationToken,
+        emit: &F,
+    ) -> Result<PathBuf, AppError>
+    where
+        F: Fn(TransferEvent),
+    {
+        tokio::fs::create_dir_all(&dest_dir).await?;
+        let (endpoint, out_name) = if items.len() == 1 && !items[0].2 {
+            let (id, ref name, _) = items[0];
+            (
+                format!("/2/drive/{DRIVE_ID}/files/{id}/download"),
+                sanitize_filename(name),
+            )
+        } else {
+            let ids: Vec<u64> = items.iter().map(|i| i.0).collect();
+            let archive = tokio::select! {
+                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                r = self.client.build_archive(&ids) => r?,
+            };
+            let zip_name = if items.len() == 1 {
+                format!("{}.zip", sanitize_filename(&items[0].1))
+            } else {
+                format!("orvian-archive-{}.zip", &archive.uuid[..archive.uuid.len().min(8)])
+            };
+            (
+                format!("/2/drive/{DRIVE_ID}/files/archives/{}/download", archive.uuid),
+                zip_name,
+            )
+        };
+
+        let resp = tokio::select! {
+            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            r = self.client.authed(reqwest::Method::GET, &endpoint)?.send() => r?,
+        };
+        if resp.status().as_u16() == 401 {
+            return Err(AppError::AuthRequired);
+        }
+        if !resp.status().is_success() {
+            return Err(AppError::Api {
+                code: "download_error".into(),
+                description: format!("HTTP {}", resp.status()),
+                status: resp.status().as_u16(),
+            });
+        }
+
+        let total = resp.content_length().unwrap_or(0);
+        emit(TransferEvent::Started {
+            id: transfer_id.into(),
+            name: out_name.clone(),
+            kind: "download".into(),
+            total,
+        });
+
+        let target_path = dest_dir.join(&out_name);
+        let mut file = tokio::fs::File::create(&target_path).await?;
+        let mut stream = resp.bytes_stream();
+        let mut loaded = 0u64;
+        let mut last_emit = std::time::Instant::now();
+
+        while let Some(chunk) = tokio::select! {
+            _ = cancel.cancelled() => return Err(AppError::Cancelled),
+            next = stream.next() => next,
+        } {
+            let bytes = chunk?;
+            file.write_all(&bytes).await?;
+            loaded += bytes.len() as u64;
+            if last_emit.elapsed().as_millis() >= 16 {
+                last_emit = std::time::Instant::now();
+                emit(TransferEvent::Progress {
+                    id: transfer_id.into(),
+                    name: out_name.clone(),
+                    kind: "download".into(),
+                    loaded,
+                    total,
+                });
+            }
+        }
+        file.flush().await?;
+        emit(TransferEvent::Progress {
+            id: transfer_id.into(),
+            name: out_name,
+            kind: "download".into(),
+            loaded,
+            total: total.max(loaded),
+        });
+        Ok(target_path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn test_walk_folder_tree_includes_empty_dirs_bfs_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(root.join("empty_sub")).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("a.txt"), b"hello").unwrap();
+
+        let entries = plan_local_tree(&[root]).unwrap();
+        let dir_paths: Vec<String> = entries
+            .iter()
+            .filter_map(|e| match e {
+                PlannedEntry::Dir { rel_path } => {
+                    Some(rel_path.to_string_lossy().replace('\\', "/"))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(dir_paths[0], "project");
+        assert!(dir_paths.contains(&"project/empty_sub".to_string()));
+        assert!(dir_paths.contains(&"project/sub".to_string()));
+        assert!(entries
+            .iter()
+            .any(|e| matches!(e, PlannedEntry::File { name, size: 5, .. } if name == "a.txt")));
+    }
+
+    #[tokio::test]
+    async fn test_upload_selects_direct_under_10mib_and_session_over_10mib() {
+        assert!(!should_use_session_upload(1024));
+        assert!(!should_use_session_upload(DIRECT_UPLOAD_THRESHOLD));
+        assert!(should_use_session_upload(DIRECT_UPLOAD_THRESHOLD + 1));
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload"))
+            .and(query_param("conflict", "rename"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": { "id": 77, "name": "note.txt", "type": "file" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.txt");
+        std::fs::write(&file, b"hi").unwrap();
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let mgr = TransferManager::new(client);
+        mgr.upload_paths("tx-1".into(), vec![file], 1, "rename".into(), |_| {})
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_cancel_token_aborts_active_transfer() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_secs(5))
+                    .set_body_json(serde_json::json!({
+                        "result": "success",
+                        "data": { "id": 78, "name": "slow.txt", "type": "file" }
+                    })),
+            )
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("slow.txt");
+        std::fs::write(&file, b"slow").unwrap();
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let mgr = Arc::new(TransferManager::new(client));
+        let mgr2 = mgr.clone();
+        let handle = tokio::spawn(async move {
+            mgr2.upload_paths("tx-cancel".into(), vec![file], 1, "rename".into(), |_| {})
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(mgr.cancel("tx-cancel"));
+        let res = handle.await.unwrap();
+        assert!(matches!(res, Err(AppError::Cancelled)));
+    }
+}

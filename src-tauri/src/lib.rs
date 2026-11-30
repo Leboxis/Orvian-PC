@@ -1,8 +1,141 @@
+mod commands;
+mod state;
+
+use orvian_core::api::client::KDriveClient;
+use orvian_core::auth;
+use orvian_core::cache::db::CacheDb;
+use orvian_core::proxy::MediaProxy;
+use orvian_core::thumbs::ThumbCache;
+use orvian_core::transfers::TransferManager;
+use orvian_core::INFOMANIAK_API_BASE;
+use state::AppState;
+use std::sync::Arc;
+use tauri::Manager;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol("kdrive-thumb", |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let uri = req.uri().to_string();
+                let parsed = url::Url::parse(&uri).ok();
+                let file_id = parsed
+                    .as_ref()
+                    .and_then(|u| u.path().trim_start_matches('/').parse::<u64>().ok());
+                let (mut w, mut h) = (360u32, 240u32);
+                if let Some(u) = &parsed {
+                    for (k, v) in u.query_pairs() {
+                        if k == "w" {
+                            if let Ok(n) = v.parse() {
+                                w = n;
+                            }
+                        } else if k == "h" {
+                            if let Ok(n) = v.parse() {
+                                h = n;
+                            }
+                        }
+                    }
+                }
+                let Some(fid) = file_id else {
+                    let resp = tauri::http::Response::builder()
+                        .status(400)
+                        .body(Vec::new())
+                        .unwrap();
+                    responder.respond(resp);
+                    return;
+                };
+                let state = app.state::<AppState>();
+                match state.thumbs.get_or_fetch(fid, w, h).await {
+                    Ok((bytes, ct)) => {
+                        let resp = tauri::http::Response::builder()
+                            .status(200)
+                            .header("Content-Type", ct)
+                            .header("Cache-Control", "public, max-age=86400")
+                            .body(bytes)
+                            .unwrap();
+                        responder.respond(resp);
+                    }
+                    Err(_) => {
+                        let resp = tauri::http::Response::builder()
+                            .status(404)
+                            .body(Vec::new())
+                            .unwrap();
+                        responder.respond(resp);
+                    }
+                }
+            });
+        })
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("Orvian"));
+            std::fs::create_dir_all(&data_dir)?;
+
+            let db = Arc::new(
+                CacheDb::open(&data_dir.join("orvian.redb"))
+                    .expect("failed to open Orvian local cache"),
+            );
+            let prefs = db.get_preferences().unwrap_or_default();
+            let token = auth::get_token().ok().flatten();
+            let client = Arc::new(
+                KDriveClient::new(INFOMANIAK_API_BASE.to_string(), token)
+                    .expect("failed to build kDrive HTTP client"),
+            );
+            let thumbs = Arc::new(ThumbCache::new(
+                data_dir.join("thumbs"),
+                prefs.thumb_cache_mb * 1024 * 1024,
+                client.clone(),
+            ));
+            let proxy = Arc::new(
+                tauri::async_runtime::block_on(MediaProxy::start(client.clone()))
+                    .expect("failed to start QuickLook media proxy"),
+            );
+            let transfers = Arc::new(TransferManager::new(client.clone()));
+
+            app.manage(AppState {
+                client,
+                db,
+                thumbs,
+                proxy,
+                transfers,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::auth_status,
+            commands::auth_save_token,
+            commands::auth_clear_token,
+            commands::get_profile,
+            commands::get_drive_info,
+            commands::list_folder,
+            commands::list_special_view,
+            commands::search_files,
+            commands::list_categories,
+            commands::get_quicklook_info,
+            commands::read_text_preview,
+            commands::create_folder,
+            commands::rename_item,
+            commands::move_items,
+            commands::copy_items,
+            commands::duplicate_item,
+            commands::trash_items,
+            commands::toggle_favorite,
+            commands::set_item_category,
+            commands::upload_local_paths,
+            commands::download_items,
+            commands::download_and_open,
+            commands::cancel_transfer,
+            commands::get_preferences,
+            commands::save_preferences,
+            commands::get_pinned_spaces,
+            commands::save_pinned_spaces,
+            commands::get_cache_stats,
+            commands::clear_thumb_cache,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Orvian");
 }
