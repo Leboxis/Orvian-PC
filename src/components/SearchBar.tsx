@@ -29,9 +29,9 @@ export function SearchBar() {
   return (
     <motion.div
       data-tauri-drag-region="false"
-      animate={{ width: focused || localFilter ? 300 : 220 }}
+      animate={{ width: focused || localFilter ? 390 : 310 }}
       transition={{ type: 'spring', stiffness: 440, damping: 34 }}
-      className={`h-8 rounded-full px-3 flex items-center gap-2 border transition-colors duration-120 ${
+      className={`h-8 max-w-full rounded-full px-3.5 flex items-center gap-2 border transition-colors duration-120 ${
         focused
           ? 'bg-surface border-[var(--user-accent)] shadow-[0_0_0_2px_color-mix(in_srgb,var(--user-accent)_18%,transparent)]'
           : 'bg-tray border-border-subtle hover:border-border-default'

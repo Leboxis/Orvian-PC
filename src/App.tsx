@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { IconTag } from '@tabler/icons-react';
+import { ConfirmTrashModal } from './components/ConfirmTrashModal';
 import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
 import { FileList } from './components/FileList';
@@ -38,6 +39,8 @@ export default function App() {
   const refreshCurrent = useDriveStore((s) => s.refreshCurrent);
   const selectOnly = useDriveStore((s) => s.selectOnly);
   const openQuickLook = useDriveStore((s) => s.openQuickLook);
+  const rootFolder = useDriveStore((s) => s.rootFolder);
+  const startOptimisticTransfer = useDriveStore((s) => s.startOptimisticTransfer);
   const handleTransferEvent = useDriveStore((s) => s.handleTransferEvent);
 
   const prefs = usePrefsStore((s) => s.prefs);
@@ -47,6 +50,7 @@ export default function App() {
   const unpinFolder = usePrefsStore((s) => s.unpinFolder);
 
   const [ctxMenu, setCtxMenu] = useState<{ item: FileItem; pos: { x: number; y: number } } | null>(null);
+  const [pendingTrash, setPendingTrash] = useState<{ id: number; name: string }[]>([]);
 
   const visibleItems = useMemo(() => {
     const q = localFilter.trim().toLowerCase();
@@ -157,7 +161,10 @@ export default function App() {
         e.preventDefault();
         void handleNewFolder();
       } else if (e.key === 'Delete' && selectedIds.size > 0 && view !== 'trash') {
-        void api.trashItems(Array.from(selectedIds)).then(() => refreshCurrent());
+        const targets = visibleItems
+          .filter((i) => selectedIds.has(i.id))
+          .map((i) => ({ id: i.id, name: i.name }));
+        if (targets.length > 0) setPendingTrash(targets);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -247,8 +254,10 @@ export default function App() {
       <QuickLookModal
         items={visibleItems}
         onDownload={(item) => {
+          const txId = `dl-${Date.now()}`;
+          startOptimisticTransfer(txId, item.name, 'download');
           void api.downloadItems(
-            `dl-${Date.now()}`,
+            txId,
             [[item.id, item.name, item.type === 'dir']],
             handleTransferEvent,
           );
@@ -256,6 +265,15 @@ export default function App() {
       />
       <TransferPill />
       <PersonalizeDrawer />
+      <ConfirmTrashModal
+        items={pendingTrash}
+        onCancel={() => setPendingTrash([])}
+        onConfirm={() => {
+          const ids = pendingTrash.map((i) => i.id);
+          setPendingTrash([]);
+          void api.trashItems(ids).then(() => refreshCurrent());
+        }}
+      />
 
       {ctxMenu && (
         <ContextMenu
@@ -263,6 +281,7 @@ export default function App() {
           position={ctxMenu.pos}
           categories={categories}
           isPinned={pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)}
+          inTrash={view === 'trash'}
           onClose={() => setCtxMenu(null)}
           onQuickLook={() => openQuickLook(ctxMenu.item.id)}
           onDownload={() => {
@@ -276,7 +295,9 @@ export default function App() {
                     string,
                     boolean,
                   ][]);
-            void api.downloadItems(`dl-${Date.now()}`, targets, handleTransferEvent);
+            const txId = `dl-${Date.now()}`;
+            startOptimisticTransfer(txId, ctxMenu.item.name, 'download');
+            void api.downloadItems(txId, targets, handleTransferEvent);
           }}
           onRename={() => {
             const next = window.prompt('Nouveau nom :', ctxMenu.item.name);
@@ -303,9 +324,26 @@ export default function App() {
               void pinFolder(ctxMenu.item.id, ctxMenu.item.name, ctxMenu.item.color ?? '#FF007A');
             }
           }}
+          onRestore={() => {
+            const targets =
+              selectedIds.size > 1
+                ? visibleItems
+                    .filter((i) => selectedIds.has(i.id))
+                    .map((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id])
+                : ([[ctxMenu.item.id, ctxMenu.item.parent_id ?? rootFolder.id]] as [
+                    number,
+                    number,
+                  ][]);
+            void api.restoreTrashItems(targets).then(() => refreshCurrent());
+          }}
           onTrash={() => {
-            const ids = selectedIds.size > 1 ? Array.from(selectedIds) : [ctxMenu.item.id];
-            void api.trashItems(ids).then(() => refreshCurrent());
+            const targets =
+              selectedIds.size > 1
+                ? visibleItems
+                    .filter((i) => selectedIds.has(i.id))
+                    .map((i) => ({ id: i.id, name: i.name }))
+                : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
+            setPendingTrash(targets);
           }}
         />
       )}

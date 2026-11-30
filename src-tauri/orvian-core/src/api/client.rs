@@ -358,6 +358,23 @@ impl KDriveClient {
         Ok(val)
     }
 
+    pub async fn restore_trashed_file(
+        &self,
+        file_id: u64,
+        destination_directory_id: u64,
+    ) -> Result<Value, AppError> {
+        let resp = self
+            .authed(
+                Method::POST,
+                &format!("/2/drive/{DRIVE_ID}/trash/{file_id}/restore"),
+            )?
+            .json(&json!({ "destination_directory_id": destination_directory_id }))
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
     pub async fn set_favorite(&self, file_id: u64, favorite: bool) -> Result<Value, AppError> {
         let method = if favorite { Method::POST } else { Method::DELETE };
         let resp = self

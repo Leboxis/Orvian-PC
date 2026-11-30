@@ -6,6 +6,7 @@ import {
   IconEye,
   IconPencil,
   IconPin,
+  IconRestore,
   IconStar,
   IconStarFilled,
   IconTag,
@@ -19,6 +20,7 @@ interface ContextMenuProps {
   position: { x: number; y: number };
   categories: Category[];
   isPinned: boolean;
+  inTrash?: boolean;
   onClose: () => void;
   onQuickLook: () => void;
   onDownload: () => void;
@@ -27,6 +29,7 @@ interface ContextMenuProps {
   onToggleFavorite: () => void;
   onToggleCategory: (categoryId: number, assign: boolean) => void;
   onTogglePin: () => void;
+  onRestore?: () => void;
   onTrash: () => void;
 }
 
@@ -35,6 +38,7 @@ export function ContextMenu({
   position,
   categories,
   isPinned,
+  inTrash = false,
   onClose,
   onQuickLook,
   onDownload,
@@ -43,6 +47,7 @@ export function ContextMenu({
   onToggleFavorite,
   onToggleCategory,
   onTogglePin,
+  onRestore,
   onTrash,
 }: ContextMenuProps) {
   useEffect(() => {
@@ -191,17 +196,31 @@ export function ContextMenu({
       )}
 
       <div className="my-1 h-px bg-border-subtle" />
-      <button
-        type="button"
-        className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] text-[13px] text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer text-left"
-        onClick={() => {
-          onTrash();
-          onClose();
-        }}
-      >
-        <IconTrash size={15} stroke={1.75} />
-        Mettre à la corbeille
-      </button>
+      {inTrash ? (
+        <button
+          type="button"
+          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] text-[13px] text-emerald-500 hover:bg-emerald-500/10 transition-colors cursor-pointer text-left"
+          onClick={() => {
+            onRestore?.();
+            onClose();
+          }}
+        >
+          <IconRestore size={15} stroke={1.75} />
+          Restaurer
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] text-[13px] text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer text-left"
+          onClick={() => {
+            onTrash();
+            onClose();
+          }}
+        >
+          <IconTrash size={15} stroke={1.75} />
+          Mettre à la corbeille
+        </button>
+      )}
     </motion.div>
   );
 }

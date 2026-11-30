@@ -143,6 +143,8 @@ export const api = {
   duplicateItem: (fileId: number, name?: string | null) =>
     invoke<FileItem>('duplicate_item', { fileId, name: name ?? null }),
   trashItems: (fileIds: number[]) => invoke<BulkResult>('trash_items', { fileIds }),
+  restoreTrashItems: (items: [number, number][]) =>
+    invoke<BulkResult>('restore_trash_items', { items }),
   toggleFavorite: (fileId: number, favorite: boolean) =>
     invoke<void>('toggle_favorite', { fileId, favorite }),
   setItemCategory: (fileId: number, categoryId: number, assign: boolean) =>

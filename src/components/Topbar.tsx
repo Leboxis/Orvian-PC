@@ -47,9 +47,9 @@ export function Topbar() {
   return (
     <header
       data-tauri-drag-region
-      className="h-14 shrink-0 pl-5 pr-3 border-b border-border-subtle flex items-center justify-between gap-4 bg-canvas select-none"
+      className="h-14 shrink-0 pl-5 pr-3 border-b border-border-subtle grid grid-cols-[1fr_auto_1fr] items-center gap-3 bg-canvas select-none"
     >
-      <div className="flex items-center gap-1.5 min-w-0 text-[13px]" data-tauri-drag-region="false">
+      <div className="flex items-center gap-1.5 min-w-0 text-[13px] justify-self-start" data-tauri-drag-region="false">
         {view === 'drive' ? (
           <div className="flex items-center gap-1.5 min-w-0">
             <button
@@ -115,9 +115,11 @@ export function Topbar() {
         )}
       </div>
 
-      <div className="flex items-center gap-2.5 shrink-0" data-tauri-drag-region="false">
+      <div className="justify-self-center flex items-center justify-center" data-tauri-drag-region="false">
         <SearchBar />
+      </div>
 
+      <div className="flex items-center gap-2.5 shrink-0 justify-self-end" data-tauri-drag-region="false">
         {viewMode === 'grid' && (
           <div className="hidden sm:flex items-center gap-2">
             <span className="text-[11px] text-ink-muted tabular-data">{cardWidth}px</span>

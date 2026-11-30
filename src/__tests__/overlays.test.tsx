@@ -12,6 +12,8 @@ vi.mock('@tauri-apps/api/core', () => ({
 import { QuickLookModal } from '../components/QuickLookModal';
 import { SearchBar } from '../components/SearchBar';
 import { TransferPill } from '../components/TransferPill';
+import { ConfirmTrashModal } from '../components/ConfirmTrashModal';
+import { ContextMenu } from '../components/ContextMenu';
 import { useDriveStore } from '../stores/driveStore';
 import type { FileItem } from '../lib/tauri';
 
@@ -93,7 +95,7 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     expect(runSearch).toHaveBeenCalledWith('facture');
   });
 
-  it('TransferPill shows live tabular progress and calls cancel_transfer on click', () => {
+  it('TransferPill renders minimal progress bar without text and calls cancel_transfer on click', () => {
     invokeMock.mockResolvedValue(true);
     useDriveStore.setState({
       transfers: {
@@ -109,10 +111,50 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     });
 
     render(<TransferPill />);
-    expect(screen.getByText('archive.zip')).toBeInTheDocument();
-    expect(screen.getByText('50%')).toBeInTheDocument();
+    expect(screen.getByTestId('transfer-toast')).toBeInTheDocument();
+    expect(screen.queryByText('archive.zip')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Annuler le transfert/i }));
     expect(invokeMock).toHaveBeenCalledWith('cancel_transfer', { transferId: 'tx-9' });
+  });
+
+  it('ConfirmTrashModal asks confirmation and fires onConfirm', () => {
+    const onConfirm = vi.fn();
+    render(
+      <ConfirmTrashModal
+        items={[{ id: 101, name: 'huge.log' }]}
+        onCancel={vi.fn()}
+        onConfirm={onConfirm}
+      />,
+    );
+    expect(screen.getByText(/Supprimer cet élément/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Supprimer$/i }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('ContextMenu in trash shows Restaurer and hides Mettre à la corbeille', () => {
+    const onRestore = vi.fn();
+    render(
+      <ContextMenu
+        item={imgFile}
+        position={{ x: 50, y: 50 }}
+        categories={[]}
+        isPinned={false}
+        inTrash
+        onClose={vi.fn()}
+        onQuickLook={vi.fn()}
+        onDownload={vi.fn()}
+        onRename={vi.fn()}
+        onDuplicate={vi.fn()}
+        onToggleFavorite={vi.fn()}
+        onToggleCategory={vi.fn()}
+        onTogglePin={vi.fn()}
+        onRestore={onRestore}
+        onTrash={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Restaurer/i }));
+    expect(onRestore).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Mettre à la corbeille/i)).not.toBeInTheDocument();
   });
 });

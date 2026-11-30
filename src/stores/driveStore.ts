@@ -68,6 +68,7 @@ interface DriveState {
   clearSelection: () => void;
   setFocusedId: (id: number | null) => void;
   openQuickLook: (id: number | null) => void;
+  startOptimisticTransfer: (id: string, name: string, kind: 'upload' | 'download') => void;
   handleTransferEvent: (ev: TransferEvent) => void;
   dismissTransfer: (id: string) => void;
 }
@@ -253,6 +254,14 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   clearSelection: () => set({ selectedIds: new Set() }),
   setFocusedId: (focusedId) => set({ focusedId }),
   openQuickLook: (quickLookId) => set({ quickLookId }),
+
+  startOptimisticTransfer: (id, name, kind) =>
+    set((s) => ({
+      transfers: {
+        ...s.transfers,
+        [id]: { id, name, kind, loaded: 0, total: 0, status: 'running' },
+      },
+    })),
 
   handleTransferEvent: (ev) =>
     set((s) => {

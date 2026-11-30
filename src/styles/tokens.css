@@ -4,16 +4,16 @@
    ========================================================================== */
 
 :root {
-  /* --- Surfaces (Light Mode) --- */
-  --bg-backdrop: #EBEBEB;
-  --bg-canvas: #FFFFFF;
-  --bg-sidebar: #FAFAFA;
-  --bg-tray: #F7F7F9;
-  --bg-surface: #FFFFFF;
-  --bg-surface-hover: #F5F5F7;
-  --bg-surface-active: #ECEEF2;
-  --bg-input: #FAFAFA;
-  --bg-glass: rgba(255, 255, 255, 0.84);
+  /* --- Surfaces (Soft Warm Light Mode — Easy on the eyes) --- */
+  --bg-backdrop: #E6E5E1;
+  --bg-canvas: #F4F3EF;
+  --bg-sidebar: #ECEBE6;
+  --bg-tray: #E7E6E0;
+  --bg-surface: #F9F8F5;
+  --bg-surface-hover: #EFECE6;
+  --bg-surface-active: #E5E3DC;
+  --bg-input: #EEEDE8;
+  --bg-glass: rgba(244, 243, 239, 0.88);
 
   /* --- Borders (Light Mode — 1px Hairline System) --- */
   --border-subtle: rgba(0, 0, 0, 0.06);      /* #F0F0F2 equivalent */
