@@ -11,6 +11,7 @@ import { motion } from 'motion/react';
 import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { api, type FileItem, type QuickLookInfo } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
+import { CopyButton } from './CopyButton';
 import { VideoPlayer } from './VideoPlayer';
 
 interface QuickLookModalProps {
@@ -136,11 +137,14 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
         className="w-full max-w-4xl h-[80vh] rounded-[18px] bg-surface border border-border-default flex flex-col overflow-hidden shadow-2xl"
       >
         <div className="h-13 px-4 border-b border-border-subtle flex items-center justify-between gap-3 shrink-0">
-          <div className="min-w-0">
-            <div className="text-[14px] font-semibold text-ink truncate">{item.name}</div>
-            <div className="text-[11.5px] text-ink-muted tabular-data">
-              {formatBytes(item.size)} · {formatDate(item.last_modified_at)}
+          <div className="min-w-0 flex items-center gap-2">
+            <div className="min-w-0">
+              <div className="text-[14px] font-semibold text-ink truncate">{item.name}</div>
+              <div className="text-[11.5px] text-ink-muted tabular-data">
+                {formatBytes(item.size)} · {formatDate(item.last_modified_at)}
+              </div>
             </div>
+            <CopyButton value={item.name} variant="surface" />
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">

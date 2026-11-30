@@ -11,6 +11,7 @@ import {
   IconVolumeOff,
   IconX,
 } from '@tabler/icons-react';
+import { CopyButton } from './CopyButton';
 
 interface VideoPlayerProps {
   src: string;
@@ -255,7 +256,10 @@ export function VideoPlayer({
           showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        <div className="text-[14px] font-medium text-white truncate drop-shadow-sm">{title}</div>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="text-[14px] font-medium text-white truncate drop-shadow-sm">{title}</div>
+          <CopyButton value={title} variant="glass" />
+        </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {onPrev && (
             <button
