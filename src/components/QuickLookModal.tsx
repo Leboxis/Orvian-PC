@@ -8,7 +8,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { motion } from 'motion/react';
-import { classifyPreview, formatBytes, formatDate } from '../lib/format';
+import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { api, type FileItem, type QuickLookInfo } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { VideoPlayer } from './VideoPlayer';
@@ -85,18 +85,28 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
 
   if (!item) return null;
   const kind = classifyPreview(item.name, item.mime_type);
+  const isVideo = kind === 'video';
+  const ext = getExtension(item.name);
+  const needsTranscode =
+    isVideo && !['mp4', 'webm', 'm4v', 'mov'].includes(ext);
 
   return (
     <div
       onClick={() => openQuickLook(null)}
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-6"
+      className={`fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center ${
+        isVideo ? 'p-0' : 'p-6'
+      }`}
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.95, y: 8 }}
+        initial={{ opacity: 0, scale: isVideo ? 0.99 : 0.95, y: isVideo ? 0 : 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.85 }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl h-[80vh] rounded-[18px] bg-surface border border-border-default flex flex-col overflow-hidden shadow-2xl"
+        className={`bg-surface flex flex-col overflow-hidden shadow-2xl ${
+          isVideo
+            ? 'w-full h-full rounded-none border-0'
+            : 'w-full max-w-4xl h-[80vh] rounded-[18px] border border-border-default'
+        }`}
       >
         <div className="h-13 px-4 border-b border-border-subtle flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
@@ -154,7 +164,11 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
               className="max-w-full max-h-full object-contain rounded-[10px]"
             />
           ) : kind === 'video' && info ? (
-            <VideoPlayer src={info.media_url} title={item.name} />
+            <VideoPlayer
+              src={needsTranscode ? info.transcode_url : info.media_url}
+              fallbackSrc={needsTranscode ? undefined : info.transcode_url}
+              title={item.name}
+            />
           ) : kind === 'audio' && info ? (
             <audio src={info.media_url} controls autoPlay className="w-full max-w-md" />
           ) : kind === 'pdf' && info ? (

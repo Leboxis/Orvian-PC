@@ -9,8 +9,12 @@ use axum::routing::get;
 use axum::Router;
 use rand::Rng;
 use serde::Deserialize;
+use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tokio::process::Command;
+use tokio_util::io::ReaderStream;
 
 #[derive(Clone)]
 struct ProxyState {
@@ -64,6 +68,105 @@ impl MediaProxy {
     }
 }
 
+fn resolve_ffmpeg_binary() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in ["ffmpeg.exe", "ffmpeg-x86_64-pc-windows-msvc.exe"] {
+                let candidate = dir.join(name);
+                if candidate.exists() {
+                    return candidate;
+                }
+            }
+            if let Some(dev_bin) = dir
+                .parent()
+                .and_then(|p| p.parent())
+                .map(|p| p.join("binaries").join("ffmpeg-x86_64-pc-windows-msvc.exe"))
+            {
+                if dev_bin.exists() {
+                    return dev_bin;
+                }
+            }
+        }
+    }
+    let cwd_bin = PathBuf::from("src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe");
+    if cwd_bin.exists() {
+        return cwd_bin;
+    }
+    PathBuf::from("ffmpeg")
+}
+
+async fn handle_transcode(state: &ProxyState, file_id: u64) -> Response {
+    let Some(token) = state.client.token() else {
+        return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
+    };
+    let source_url = format!(
+        "{}/2/drive/{DRIVE_ID}/files/{file_id}/download",
+        state.client.base_url()
+    );
+    let ffmpeg = resolve_ffmpeg_binary();
+
+    let mut cmd = Command::new(&ffmpeg);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-headers",
+            &format!("Authorization: Bearer {token}\r\n"),
+            "-i",
+            &source_url,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-tune",
+            "zerolatency",
+            "-crf",
+            "22",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ]);
+
+    let Ok(mut child) = cmd.spawn() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg unavailable").into_response();
+    };
+    let Some(stdout) = child.stdout.take() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg stdout error").into_response();
+    };
+
+    // Keep child alive inside the stream so dropping the HTTP response kills ffmpeg cleanly.
+    let stream = futures_util::stream::unfold(
+        (ReaderStream::new(stdout), child),
+        |(mut reader, child)| async move {
+            use futures_util::StreamExt;
+            reader.next().await.map(|chunk| (chunk, (reader, child)))
+        },
+    );
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "video/mp4")
+        .header("cache-control", "no-store")
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
+}
+
 async fn handle_media(
     State(state): State<ProxyState>,
     Path(file_id): Path<u64>,
@@ -72,6 +175,10 @@ async fn handle_media(
 ) -> Response {
     if query.nonce.as_deref() != Some(state.nonce.as_str()) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+
+    if query.mode.as_deref() == Some("transcode") {
+        return handle_transcode(&state, file_id).await;
     }
 
     let endpoint = match query.mode.as_deref() {

@@ -231,7 +231,7 @@ export function PersonalizeDrawer() {
             </h3>
 
             <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
-              <span>Position de la barre vidéo (mpv)</span>
+              <span>Position de la barre vidéo</span>
               <div className="grid grid-cols-3 gap-1.5">
                 {(
                   [
@@ -261,7 +261,7 @@ export function PersonalizeDrawer() {
             </label>
 
             <label className="flex items-center justify-between text-[13px] text-ink-secondary cursor-pointer">
-              <span>Masquer automatiquement les contrôles mpv</span>
+              <span>Masquer automatiquement les contrôles vidéo</span>
               <input
                 type="checkbox"
                 checked={prefs.video_player.auto_hide}

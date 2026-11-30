@@ -11,6 +11,7 @@ import {
 import { motion } from 'motion/react';
 import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
+import { SearchBar } from './SearchBar';
 import { ThemeToggle } from './ThemeToggle';
 
 export function Topbar() {
@@ -77,6 +78,8 @@ export function Topbar() {
       </div>
 
       <div className="flex items-center gap-2.5 shrink-0" data-tauri-drag-region="false">
+        <SearchBar />
+
         {viewMode === 'grid' && (
           <div className="hidden sm:flex items-center gap-2">
             <span className="text-[11px] text-ink-muted tabular-data">{cardWidth}px</span>

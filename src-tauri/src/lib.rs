@@ -4,7 +4,6 @@ mod state;
 use orvian_core::api::client::KDriveClient;
 use orvian_core::auth;
 use orvian_core::cache::db::CacheDb;
-use orvian_core::mpv::MpvManager;
 use orvian_core::proxy::MediaProxy;
 use orvian_core::thumbs::ThumbCache;
 use orvian_core::transfers::TransferManager;
@@ -101,7 +100,6 @@ pub fn run() {
                     .expect("failed to start QuickLook media proxy"),
             );
             let transfers = Arc::new(TransferManager::new(client.clone()));
-            let mpv = Arc::new(MpvManager::new());
 
             app.manage(AppState {
                 client,
@@ -109,7 +107,6 @@ pub fn run() {
                 thumbs,
                 proxy,
                 transfers,
-                mpv,
             });
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -148,8 +145,6 @@ pub fn run() {
             commands::save_pinned_spaces,
             commands::get_cache_stats,
             commands::clear_thumb_cache,
-            commands::play_video_mpv,
-            commands::stop_video_mpv,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Orvian");

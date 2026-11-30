@@ -17,6 +17,7 @@ import { usePrefsStore } from '../stores/prefsStore';
 
 interface VideoPlayerProps {
   src: string;
+  fallbackSrc?: string;
   title: string;
 }
 
@@ -39,7 +40,7 @@ function fmtTime(sec: number): string {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export function VideoPlayer({ src, title }: VideoPlayerProps) {
+export function VideoPlayer({ src, fallbackSrc, title }: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideTimer = useRef<number | null>(null);
@@ -47,7 +48,14 @@ export function VideoPlayer({ src, title }: VideoPlayerProps) {
   const vp = usePrefsStore((s) => s.prefs.video_player);
   const updatePrefs = usePrefsStore((s) => s.updatePrefs);
 
+  const [activeSrc, setActiveSrc] = useState(src);
+  const [usedFallback, setUsedFallback] = useState(false);
   const [playing, setPlaying] = useState(true);
+
+  useEffect(() => {
+    setActiveSrc(src);
+    setUsedFallback(false);
+  }, [src]);
   const [muted, setMuted] = useState(false);
   const [volume, setVolume] = useState(1);
   const [speed, setSpeed] = useState(1);
@@ -268,15 +276,21 @@ export function VideoPlayer({ src, title }: VideoPlayerProps) {
     >
       <video
         ref={videoRef}
-        src={src}
+        src={activeSrc}
         title={title}
         autoPlay
         onClick={togglePlay}
+        onError={() => {
+          if (fallbackSrc && !usedFallback) {
+            setUsedFallback(true);
+            setActiveSrc(fallbackSrc);
+          }
+        }}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
-        className="max-w-full max-h-full cursor-pointer"
+        className="w-full h-full object-contain cursor-pointer"
       />
 
       <div

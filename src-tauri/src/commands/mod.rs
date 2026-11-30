@@ -3,7 +3,6 @@ use orvian_core::api::models::{Category, DriveInfo, FileItem, PagedFiles, UserPr
 use orvian_core::auth;
 use orvian_core::cache::db::{PinnedSpace, UserPreferences};
 use orvian_core::error::AppError;
-use orvian_core::mpv::{MpvGeometry, MpvLaunchOptions};
 use orvian_core::transfers::TransferEvent;
 use orvian_core::DRIVE_ID;
 use serde::Serialize;
@@ -38,6 +37,7 @@ pub struct CacheStats {
 pub struct QuickLookInfo {
     pub preview_url: String,
     pub media_url: String,
+    pub transcode_url: String,
 }
 
 #[derive(Serialize)]
@@ -245,6 +245,7 @@ pub async fn get_quicklook_info(
     Ok(QuickLookInfo {
         preview_url: state.proxy.url_for_file(file_id, "preview"),
         media_url: state.proxy.url_for_file(file_id, "download"),
+        transcode_url: state.proxy.url_for_file(file_id, "transcode"),
     })
 }
 
@@ -577,75 +578,4 @@ pub async fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, A
 #[tauri::command]
 pub async fn clear_thumb_cache(state: State<'_, AppState>) -> Result<u64, AppError> {
     state.thumbs.clear()
-}
-
-fn resolve_mpv_binary() -> Result<PathBuf, AppError> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for name in ["mpv.exe", "mpv-x86_64-pc-windows-msvc.exe"] {
-                let candidate = dir.join(name);
-                if candidate.exists() {
-                    return Ok(candidate);
-                }
-            }
-            let dev_bin = dir
-                .parent()
-                .and_then(|p| p.parent())
-                .map(|p| p.join("binaries").join("mpv-x86_64-pc-windows-msvc.exe"));
-            if let Some(p) = dev_bin {
-                if p.exists() {
-                    return Ok(p);
-                }
-            }
-        }
-    }
-    let cwd_bin = PathBuf::from("src-tauri/binaries/mpv-x86_64-pc-windows-msvc.exe");
-    if cwd_bin.exists() {
-        return Ok(cwd_bin);
-    }
-    Err(AppError::Io(
-        "Binaire mpv embarqué introuvable.".into(),
-    ))
-}
-
-#[tauri::command]
-pub async fn play_video_mpv(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    file_id: u64,
-    title: String,
-) -> Result<(), AppError> {
-    let mpv_bin = resolve_mpv_binary()?;
-    let prefs = state.db.get_preferences().unwrap_or_default();
-    let geometry = if let Some(win) = app.get_webview_window("main") {
-        let pos = win.outer_position().unwrap_or(tauri::PhysicalPosition::new(100, 100));
-        let size = win.outer_size().unwrap_or(tauri::PhysicalSize::new(1280, 820));
-        MpvGeometry {
-            x: pos.x,
-            y: pos.y,
-            width: size.width,
-            height: size.height,
-        }
-    } else {
-        MpvGeometry {
-            x: 100,
-            y: 100,
-            width: 1280,
-            height: 820,
-        }
-    };
-    let opts = MpvLaunchOptions {
-        url: state.proxy.url_for_file(file_id, "download"),
-        title,
-        geometry,
-        controls_position: prefs.video_player.controls_position,
-        auto_hide: prefs.video_player.auto_hide,
-    };
-    state.mpv.play(&mpv_bin, &opts)
-}
-
-#[tauri::command]
-pub async fn stop_video_mpv(state: State<'_, AppState>) -> Result<(), AppError> {
-    state.mpv.stop();
-    Ok(())
 }

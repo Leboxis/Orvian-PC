@@ -3,7 +3,6 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { IconTag } from '@tabler/icons-react';
-import { CommandDock } from './components/CommandDock';
 import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
 import { FileList } from './components/FileList';
@@ -14,7 +13,6 @@ import { SubHeaderBar } from './components/SubHeaderBar';
 import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
 import { TransferPill } from './components/TransferPill';
-import { classifyPreview } from './lib/format';
 import { api, type FileItem } from './lib/tauri';
 import { useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
@@ -113,10 +111,6 @@ export default function App() {
     (item: FileItem) => {
       if (item.type === 'dir') {
         void openFolder(item.id, item.name);
-        return;
-      }
-      if (classifyPreview(item.name, item.mime_type) === 'video') {
-        void api.playVideoMpv(item.id, item.name);
         return;
       }
       if (prefs.double_click_action === 'download_open') {
@@ -247,10 +241,6 @@ export default function App() {
               />
             )}
           </main>
-          <CommandDock
-            onImport={() => void handleImport()}
-            onNewFolder={() => void handleNewFolder()}
-          />
         </div>
       </div>
 

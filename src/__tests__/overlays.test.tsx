@@ -10,7 +10,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 
 import { QuickLookModal } from '../components/QuickLookModal';
-import { CommandDock } from '../components/CommandDock';
+import { SearchBar } from '../components/SearchBar';
 import { TransferPill } from '../components/TransferPill';
 import { useDriveStore } from '../stores/driveStore';
 import type { FileItem } from '../lib/tauri';
@@ -80,11 +80,11 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     expect(useDriveStore.getState().quickLookId).toBe(102);
   });
 
-  it('CommandDock updates local filter live and triggers remote search on Enter', () => {
+  it('SearchBar in Topbar updates local filter live and triggers remote search on Enter', () => {
     const runSearch = vi.fn();
     useDriveStore.setState({ runRemoteSearch: runSearch as never });
 
-    render(<CommandDock onImport={vi.fn()} onNewFolder={vi.fn()} />);
+    render(<SearchBar />);
     const input = screen.getByPlaceholderText(/Rechercher dans Orvian/i);
     fireEvent.change(input, { target: { value: 'facture' } });
     expect(useDriveStore.getState().localFilter).toBe('facture');
