@@ -97,9 +97,59 @@ pub struct UploadSession {
     #[serde(default)]
     pub token: Option<String>,
     #[serde(default)]
+    pub session_token: Option<String>,
+    #[serde(default)]
+    pub upload_session_token: Option<String>,
+    #[serde(default)]
     pub upload_url: Option<String>,
     #[serde(default)]
+    pub result: Option<bool>,
+    #[serde(default)]
     pub message: Option<String>,
+}
+
+impl UploadSession {
+    pub fn resolved_token(&self) -> Option<String> {
+        if let Some(t) = self
+            .session_token
+            .as_deref()
+            .or(self.token.as_deref())
+            .or(self.upload_session_token.as_deref())
+        {
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+        if let Some(url) = self.upload_url.as_deref() {
+            if let Some(rest) = url.split("/upload/session/").nth(1) {
+                if let Some(tok) = rest.split('/').next() {
+                    if !tok.is_empty() {
+                        return Some(tok.to_string());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn upload_origin(&self) -> Option<String> {
+        let raw = self.upload_url.as_deref()?;
+        let parsed = url::Url::parse(raw).ok()?;
+        let scheme = parsed.scheme();
+        let host = parsed.host_str()?;
+        match parsed.port() {
+            Some(port) => Some(format!("{scheme}://{host}:{port}")),
+            None => Some(format!("{scheme}://{host}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ActivityFileEntry {
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    #[serde(default)]
+    pub file: Option<FileItem>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

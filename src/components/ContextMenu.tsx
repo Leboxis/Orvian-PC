@@ -11,6 +11,7 @@ import {
   IconStarFilled,
   IconTag,
   IconTrash,
+  IconTrashX,
 } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 import type { Category, FileItem } from '../lib/tauri';
@@ -30,6 +31,7 @@ interface ContextMenuProps {
   onToggleCategory: (categoryId: number, assign: boolean) => void;
   onTogglePin: () => void;
   onRestore?: () => void;
+  onPermanentDelete?: () => void;
   onTrash: () => void;
 }
 
@@ -48,6 +50,7 @@ export function ContextMenu({
   onToggleCategory,
   onTogglePin,
   onRestore,
+  onPermanentDelete,
   onTrash,
 }: ContextMenuProps) {
   useEffect(() => {
@@ -197,17 +200,30 @@ export function ContextMenu({
 
       <div className="my-1 h-px bg-border-subtle" />
       {inTrash ? (
-        <button
-          type="button"
-          className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] text-[13px] text-emerald-500 hover:bg-emerald-500/10 transition-colors cursor-pointer text-left"
-          onClick={() => {
-            onRestore?.();
-            onClose();
-          }}
-        >
-          <IconRestore size={15} stroke={1.75} />
-          Restaurer
-        </button>
+        <>
+          <button
+            type="button"
+            className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] text-[13px] text-emerald-500 hover:bg-emerald-500/10 transition-colors cursor-pointer text-left"
+            onClick={() => {
+              onRestore?.();
+              onClose();
+            }}
+          >
+            <IconRestore size={15} stroke={1.75} />
+            Restaurer
+          </button>
+          <button
+            type="button"
+            className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[8px] text-[13px] text-rose-500 hover:bg-rose-500/10 transition-colors cursor-pointer text-left"
+            onClick={() => {
+              onPermanentDelete?.();
+              onClose();
+            }}
+          >
+            <IconTrashX size={15} stroke={1.75} />
+            Supprimer définitivement
+          </button>
+        </>
       ) : (
         <button
           type="button"

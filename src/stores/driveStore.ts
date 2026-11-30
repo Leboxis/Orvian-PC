@@ -188,6 +188,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     set({
       view,
       activeCategoryId: categoryId,
+      items: [],
       loading: true,
       error: null,
       selectedIds: new Set(),

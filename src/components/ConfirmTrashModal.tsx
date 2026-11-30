@@ -1,14 +1,20 @@
 import { useEffect } from 'react';
-import { IconTrash } from '@tabler/icons-react';
+import { IconTrash, IconTrashX } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 
 interface ConfirmTrashModalProps {
   items: { id: number; name: string }[];
+  permanent?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
-export function ConfirmTrashModal({ items, onCancel, onConfirm }: ConfirmTrashModalProps) {
+export function ConfirmTrashModal({
+  items,
+  permanent = false,
+  onCancel,
+  onConfirm,
+}: ConfirmTrashModalProps) {
   useEffect(() => {
     if (items.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
@@ -27,7 +33,7 @@ export function ConfirmTrashModal({ items, onCancel, onConfirm }: ConfirmTrashMo
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Confirmer la suppression"
+      aria-label={permanent ? 'Confirmer la suppression définitive' : 'Confirmer la suppression'}
       onClick={onCancel}
       className="fixed inset-0 z-[65] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
     >
@@ -36,18 +42,41 @@ export function ConfirmTrashModal({ items, onCancel, onConfirm }: ConfirmTrashMo
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ type: 'spring', stiffness: 440, damping: 32 }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm rounded-[16px] bg-surface border border-rose-500/25 p-5 shadow-2xl flex flex-col items-center text-center gap-3"
+        className={`w-full max-w-sm rounded-[16px] bg-surface border p-5 shadow-2xl flex flex-col items-center text-center gap-3 ${
+          permanent ? 'border-red-500/40' : 'border-rose-500/25'
+        }`}
       >
-        <div className="w-11 h-11 rounded-[12px] bg-rose-500/12 border border-rose-500/25 flex items-center justify-center text-rose-500">
-          <IconTrash size={20} stroke={1.75} />
+        <div
+          className={`w-11 h-11 rounded-[12px] flex items-center justify-center ${
+            permanent
+              ? 'bg-red-500/15 border border-red-500/35 text-red-500'
+              : 'bg-rose-500/12 border border-rose-500/25 text-rose-500'
+          }`}
+        >
+          {permanent ? <IconTrashX size={20} stroke={1.75} /> : <IconTrash size={20} stroke={1.75} />}
         </div>
 
         <div className="space-y-1">
           <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
-            {isSingle ? 'Supprimer cet élément ?' : `Supprimer ${items.length} éléments ?`}
+            {permanent
+              ? isSingle
+                ? 'Supprimer définitivement ?'
+                : `Supprimer définitivement ${items.length} éléments ?`
+              : isSingle
+                ? 'Supprimer cet élément ?'
+                : `Supprimer ${items.length} éléments ?`}
           </h2>
           <p className="text-[12.5px] text-ink-secondary leading-relaxed">
-            {isSingle ? (
+            {permanent ? (
+              isSingle ? (
+                <>
+                  <span className="font-medium text-ink">{items[0].name}</span> sera définitivement
+                  effacé de kDrive. Cette action est irréversible.
+                </>
+              ) : (
+                'Les éléments sélectionnés seront définitivement effacés de kDrive. Cette action est irréversible.'
+              )
+            ) : isSingle ? (
               <>
                 <span className="font-medium text-ink">{items[0].name}</span> sera déplacé dans la
                 corbeille.
@@ -69,9 +98,11 @@ export function ConfirmTrashModal({ items, onCancel, onConfirm }: ConfirmTrashMo
           <button
             type="button"
             onClick={onConfirm}
-            className="h-9 rounded-[10px] bg-rose-500 hover:bg-rose-600 text-white text-[13px] font-medium transition-colors active:scale-[0.98] cursor-pointer"
+            className={`h-9 rounded-[10px] text-white text-[13px] font-medium transition-colors active:scale-[0.98] cursor-pointer ${
+              permanent ? 'bg-red-600 hover:bg-red-700' : 'bg-rose-500 hover:bg-rose-600'
+            }`}
           >
-            Supprimer
+            {permanent ? 'Supprimer' : 'Supprimer'}
           </button>
         </div>
       </motion.div>

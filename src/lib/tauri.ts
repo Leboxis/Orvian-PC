@@ -145,6 +145,8 @@ export const api = {
   trashItems: (fileIds: number[]) => invoke<BulkResult>('trash_items', { fileIds }),
   restoreTrashItems: (items: [number, number][]) =>
     invoke<BulkResult>('restore_trash_items', { items }),
+  permanentlyDeleteTrashItems: (fileIds: number[]) =>
+    invoke<BulkResult>('permanently_delete_trash_items', { fileIds }),
   toggleFavorite: (fileId: number, favorite: boolean) =>
     invoke<void>('toggle_favorite', { fileId, favorite }),
   setItemCategory: (fileId: number, categoryId: number, assign: boolean) =>

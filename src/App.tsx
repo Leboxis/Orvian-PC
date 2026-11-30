@@ -51,7 +51,10 @@ export default function App() {
   const unpinFolder = usePrefsStore((s) => s.unpinFolder);
 
   const [ctxMenu, setCtxMenu] = useState<{ item: FileItem; pos: { x: number; y: number } } | null>(null);
-  const [pendingTrash, setPendingTrash] = useState<{ id: number; name: string }[]>([]);
+  const [pendingTrash, setPendingTrash] = useState<{
+    items: { id: number; name: string }[];
+    permanent: boolean;
+  }>({ items: [], permanent: false });
   const [dragOverlay, setDragOverlay] = useState<{ active: boolean; paths: string[] }>({
     active: false,
     paths: [],
@@ -182,11 +185,13 @@ export default function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         void handleNewFolder();
-      } else if (e.key === 'Delete' && selectedIds.size > 0 && view !== 'trash') {
+      } else if (e.key === 'Delete' && selectedIds.size > 0) {
         const targets = visibleItems
           .filter((i) => selectedIds.has(i.id))
           .map((i) => ({ id: i.id, name: i.name }));
-        if (targets.length > 0) setPendingTrash(targets);
+        if (targets.length > 0) {
+          setPendingTrash({ items: targets, permanent: view === 'trash' });
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -205,8 +210,13 @@ export default function App() {
     const selected = await openDialog({ multiple: true, directory: false });
     if (!selected) return;
     const paths = Array.isArray(selected) ? selected : [selected];
-    const destId = breadcrumbs[breadcrumbs.length - 1]?.id ?? 1;
-    await api.uploadLocalPaths(`up-${Date.now()}`, paths, destId, handleTransferEvent);
+    if (paths.length === 0) return;
+    const destId =
+      view === 'drive' ? (breadcrumbs[breadcrumbs.length - 1]?.id ?? rootFolder.id) : rootFolder.id;
+    const txId = `up-${Date.now()}`;
+    const firstName = paths[0].replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? 'Importation';
+    startOptimisticTransfer(txId, firstName, 'upload');
+    await api.uploadLocalPaths(txId, paths, destId, handleTransferEvent);
     await refreshCurrent();
   };
 
@@ -297,12 +307,17 @@ export default function App() {
       <TransferPill />
       <PersonalizeDrawer />
       <ConfirmTrashModal
-        items={pendingTrash}
-        onCancel={() => setPendingTrash([])}
+        items={pendingTrash.items}
+        permanent={pendingTrash.permanent}
+        onCancel={() => setPendingTrash({ items: [], permanent: false })}
         onConfirm={() => {
-          const ids = pendingTrash.map((i) => i.id);
-          setPendingTrash([]);
-          void api.trashItems(ids).then(() => refreshCurrent());
+          const ids = pendingTrash.items.map((i) => i.id);
+          const isPermanent = pendingTrash.permanent;
+          setPendingTrash({ items: [], permanent: false });
+          const req = isPermanent
+            ? api.permanentlyDeleteTrashItems(ids)
+            : api.trashItems(ids);
+          void req.then(() => refreshCurrent());
         }}
       />
 
@@ -367,6 +382,15 @@ export default function App() {
                   ][]);
             void api.restoreTrashItems(targets).then(() => refreshCurrent());
           }}
+          onPermanentDelete={() => {
+            const targets =
+              selectedIds.size > 1
+                ? visibleItems
+                    .filter((i) => selectedIds.has(i.id))
+                    .map((i) => ({ id: i.id, name: i.name }))
+                : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
+            setPendingTrash({ items: targets, permanent: true });
+          }}
           onTrash={() => {
             const targets =
               selectedIds.size > 1
@@ -374,7 +398,7 @@ export default function App() {
                     .filter((i) => selectedIds.has(i.id))
                     .map((i) => ({ id: i.id, name: i.name }))
                 : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
-            setPendingTrash(targets);
+            setPendingTrash({ items: targets, permanent: false });
           }}
         />
       )}

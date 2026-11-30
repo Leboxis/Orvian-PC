@@ -134,6 +134,7 @@ pub fn run() {
             commands::duplicate_item,
             commands::trash_items,
             commands::restore_trash_items,
+            commands::permanently_delete_trash_items,
             commands::toggle_favorite,
             commands::set_item_category,
             commands::upload_local_paths,

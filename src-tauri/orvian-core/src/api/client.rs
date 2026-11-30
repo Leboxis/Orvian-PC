@@ -217,29 +217,134 @@ impl KDriveClient {
         })
     }
 
-    pub async fn list_last_modified(
-        &self,
-        cursor: Option<&str>,
-        limit: u32,
-    ) -> Result<PagedFiles, AppError> {
-        let mut req = self
-            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/last_modified"))?
-            .query(&[
-                ("with", FILE_WITH_FIELDS),
-                ("limit", &limit.to_string()),
-                ("order_by[]", "last_modified_at"),
-                ("order_for[last_modified_at]", "desc"),
-            ]);
-        if let Some(c) = cursor {
-            req = req.query(&[("cursor", c)]);
+    pub async fn list_recent_files(&self, limit: u32) -> Result<PagedFiles, AppError> {
+        let capped = limit.clamp(5, 200) as usize;
+        let probe = (capped + 20).clamp(24, 200);
+        let mut attempts = 0u32;
+        let mut failures = 0u32;
+        let mut last_err: Option<AppError> = None;
+
+        // 1) Primary source (same as Orvian web app): v3 file activities filtered on file_create
+        attempts += 1;
+        let activities_res = async {
+            let resp = self
+                .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/activities"))?
+                .query(&[
+                    ("limit", probe.to_string()),
+                    ("depth", "unlimited".to_string()),
+                    ("order_by", "created_at".to_string()),
+                    ("order", "desc".to_string()),
+                    ("with", "file,file.categories".to_string()),
+                    ("actions[]", "file_create".to_string()),
+                ])
+                .send()
+                .await?;
+            let (entries, _, _): (Vec<ActivityFileEntry>, _, _) = self.parse_envelope(resp).await?;
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            for entry in entries {
+                let Some(mut file) = entry.file else { continue };
+                if file.kind == "dir" || file.name.is_empty() {
+                    continue;
+                }
+                if !seen.insert(file.id) {
+                    continue;
+                }
+                if file.created_at.is_none() {
+                    file.created_at = entry.created_at;
+                }
+                out.push(file);
+                if out.len() >= capped {
+                    break;
+                }
+            }
+            normalize_items(&mut out);
+            Ok::<Vec<FileItem>, AppError>(out)
         }
-        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
-            self.parse_envelope(req.send().await?).await?;
-        normalize_items(&mut files);
+        .await;
+
+        match activities_res {
+            Ok(files) if !files.is_empty() => {
+                return Ok(PagedFiles {
+                    files,
+                    cursor: None,
+                    has_more: false,
+                });
+            }
+            Ok(_) => {}
+            Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
+            Err(e) => {
+                failures += 1;
+                last_err = Some(e);
+            }
+        }
+
+        // 2) Fallback: merge files/last_modified and files/recents with lightweight `with=categories`
+        let mut by_id: std::collections::HashMap<u64, FileItem> = std::collections::HashMap::new();
+        for endpoint in ["files/last_modified", "files/recents"] {
+            attempts += 1;
+            let res = async {
+                let resp = self
+                    .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/{endpoint}"))?
+                    .query(&[("limit", probe.to_string()), ("with", "categories".to_string())])
+                    .send()
+                    .await?;
+                let (mut files, _, _): (Vec<FileItem>, _, _) = self.parse_envelope(resp).await?;
+                normalize_items(&mut files);
+                Ok::<Vec<FileItem>, AppError>(files)
+            }
+            .await;
+
+            match res {
+                Ok(list) => {
+                    for item in list {
+                        if item.kind == "dir" || item.name.is_empty() {
+                            continue;
+                        }
+                        let ts = item
+                            .last_modified_at
+                            .unwrap_or(0)
+                            .max(item.created_at.unwrap_or(0));
+                        let replace = match by_id.get(&item.id) {
+                            None => true,
+                            Some(existing) => {
+                                let ets = existing
+                                    .last_modified_at
+                                    .unwrap_or(0)
+                                    .max(existing.created_at.unwrap_or(0));
+                                ts > ets
+                            }
+                        };
+                        if replace {
+                            by_id.insert(item.id, item);
+                        }
+                    }
+                }
+                Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
+                Err(e) => {
+                    failures += 1;
+                    last_err = Some(e);
+                }
+            }
+        }
+
+        if by_id.is_empty() && attempts > 0 && failures == attempts {
+            return Err(last_err.unwrap_or_else(|| {
+                AppError::Network("Failed to fetch recent files".into())
+            }));
+        }
+
+        let mut merged: Vec<FileItem> = by_id.into_values().collect();
+        merged.sort_by(|a, b| {
+            let ta = a.last_modified_at.unwrap_or(0).max(a.created_at.unwrap_or(0));
+            let tb = b.last_modified_at.unwrap_or(0).max(b.created_at.unwrap_or(0));
+            tb.cmp(&ta)
+        });
+        merged.truncate(capped);
         Ok(PagedFiles {
-            files,
-            cursor: next_cursor,
-            has_more,
+            files: merged,
+            cursor: None,
+            has_more: false,
         })
     }
 
@@ -395,6 +500,15 @@ impl KDriveClient {
                 &format!("/2/drive/{DRIVE_ID}/trash/{file_id}/restore"),
             )?
             .json(&json!({ "destination_directory_id": destination_directory_id }))
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
+    pub async fn permanently_delete_trashed_file(&self, file_id: u64) -> Result<Value, AppError> {
+        let resp = self
+            .authed(Method::DELETE, &format!("/2/drive/{DRIVE_ID}/trash/{file_id}"))?
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
@@ -561,11 +675,24 @@ impl KDriveClient {
         Ok((bytes, ct))
     }
 
+    pub fn authed_at(
+        &self,
+        method: Method,
+        origin: Option<&str>,
+        path: &str,
+    ) -> Result<RequestBuilder, AppError> {
+        let tok = self.token().ok_or(AppError::AuthRequired)?;
+        let base = origin.unwrap_or(&self.base_url).trim_end_matches('/');
+        let url = format!("{base}{path}");
+        Ok(self.http.request(method, url).bearer_auth(tok))
+    }
+
     pub async fn upload_direct(
         &self,
         parent_id: u64,
         file_name: &str,
         conflict: &str,
+        last_modified_at: i64,
         bytes: Vec<u8>,
     ) -> Result<FileItem, AppError> {
         let total_size = bytes.len();
@@ -576,8 +703,10 @@ impl KDriveClient {
                 ("file_name", file_name.to_string()),
                 ("total_size", total_size.to_string()),
                 ("conflict", conflict.to_string()),
+                ("last_modified_at", last_modified_at.to_string()),
             ])
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::ACCEPT, "application/json")
             .body(bytes)
             .send()
             .await?;
@@ -592,6 +721,7 @@ impl KDriveClient {
         total_size: u64,
         total_chunks: u32,
         conflict: &str,
+        last_modified_at: i64,
     ) -> Result<UploadSession, AppError> {
         let resp = self
             .authed(
@@ -604,6 +734,7 @@ impl KDriveClient {
                 "total_size": total_size,
                 "total_chunks": total_chunks,
                 "conflict": conflict,
+                "last_modified_at": last_modified_at,
             }))
             .send()
             .await?;
@@ -613,13 +744,15 @@ impl KDriveClient {
 
     pub async fn upload_session_chunk(
         &self,
+        upload_origin: Option<&str>,
         session_token: &str,
         chunk_number: u32,
         chunk_bytes: Vec<u8>,
     ) -> Result<(), AppError> {
         let resp = self
-            .authed(
+            .authed_at(
                 Method::POST,
+                upload_origin,
                 &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}/chunk"),
             )?
             .query(&[
@@ -627,19 +760,36 @@ impl KDriveClient {
                 ("chunk_size", chunk_bytes.len().to_string()),
             ])
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::ACCEPT, "application/json")
             .body(chunk_bytes)
             .send()
             .await?;
-        let (_val, _, _): (Value, _, _) = self.parse_envelope(resp).await?;
+        let (val, _, _): (Value, _, _) = self.parse_envelope(resp).await?;
+        if let Some(status) = val.get("status").and_then(|s| s.as_str()) {
+            if status != "ok" {
+                return Err(AppError::Api {
+                    code: "chunk_rejected".into(),
+                    description: format!("Chunk {chunk_number} rejected ({status})"),
+                    status: 503,
+                });
+            }
+        }
         Ok(())
     }
 
-    pub async fn finish_upload_session(&self, session_token: &str) -> Result<FileItem, AppError> {
+    pub async fn finish_upload_session(
+        &self,
+        upload_origin: Option<&str>,
+        session_token: &str,
+        last_modified_at: i64,
+    ) -> Result<FileItem, AppError> {
         let resp = self
-            .authed(
+            .authed_at(
                 Method::POST,
+                upload_origin,
                 &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}/finish"),
             )?
+            .json(&json!({ "last_modified_at": last_modified_at }))
             .send()
             .await?;
         let (res, _, _): (UploadFinishResponse, _, _) = self.parse_envelope(resp).await?;
@@ -656,7 +806,7 @@ impl KDriveClient {
         let _ = self
             .authed(
                 Method::DELETE,
-                &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}"),
+                &format!("/2/drive/{DRIVE_ID}/upload/session/{session_token}"),
             )?
             .send()
             .await;
@@ -838,28 +988,37 @@ mod tests {
             .await;
 
         let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
-        let file = client.finish_upload_session("sess-1").await.unwrap();
+        let file = client.finish_upload_session(None, "sess-1", 1_700_000_000).await.unwrap();
         assert_eq!(file.id, 99);
         let preview = client.read_text_preview(50, 64).await.unwrap();
         assert!(preview.0);
     }
 
     #[tokio::test]
-    async fn test_list_last_modified_uses_v3_endpoint_and_desc_sort() {
+    async fn test_list_recent_files_prefers_v3_activities_and_falls_back() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path("/3/drive/871043/files/last_modified"))
-            .and(wiremock::matchers::query_param("order_by[]", "last_modified_at"))
-            .and(wiremock::matchers::query_param("order_for[last_modified_at]", "desc"))
+            .and(path("/3/drive/871043/files/activities"))
+            .and(wiremock::matchers::query_param("actions[]", "file_create"))
+            .and(wiremock::matchers::query_param("depth", "unlimited"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "result": "success",
-                "data": [{ "id": 77, "name": "recent.mp4", "type": "file", "supported_by": ["thumbnail"] }]
+                "data": [
+                    {
+                        "created_at": 1_700_000_100,
+                        "file": { "id": 77, "name": "recent.mp4", "type": "file", "supported_by": ["thumbnail"] }
+                    },
+                    {
+                        "created_at": 1_700_000_050,
+                        "file": null
+                    }
+                ]
             })))
             .mount(&server)
             .await;
 
         let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
-        let page = client.list_last_modified(None, 200).await.unwrap();
+        let page = client.list_recent_files(50).await.unwrap();
         assert_eq!(page.files.len(), 1);
         assert_eq!(page.files[0].id, 77);
         assert!(page.files[0].has_thumbnail);

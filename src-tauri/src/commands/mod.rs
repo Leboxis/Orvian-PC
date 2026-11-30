@@ -198,7 +198,7 @@ pub async fn list_special_view(
     category_id: Option<u64>,
 ) -> Result<PagedFiles, AppError> {
     let res = match view.as_str() {
-        "recents" => state.client.list_last_modified(None, 200).await,
+        "recents" => state.client.list_recent_files(100).await,
         "favorites" => state.client.list_special("files/favorites", None, 200).await,
         "trash" => state.client.list_special("trash", None, 200).await,
         "category" => {
@@ -449,6 +449,39 @@ pub async fn restore_trash_items(
             Err(e) => failed.push((id, e.to_string())),
         }
     }
+    Ok(BulkResult { succeeded, failed })
+}
+
+#[tauri::command]
+pub async fn permanently_delete_trash_items(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_ids: Vec<u64>,
+) -> Result<BulkResult, AppError> {
+    let sem = Arc::new(Semaphore::new(4));
+    let mut handles = Vec::new();
+    for id in file_ids {
+        let client = state.client.clone();
+        let sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let _p = sem.acquire().await.unwrap();
+            (id, client.permanently_delete_trashed_file(id).await)
+        }));
+    }
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    for h in handles {
+        let (id, res) = h.await.map_err(|e| AppError::Network(e.to_string()))?;
+        match res {
+            Ok(_) => succeeded.push(id),
+            Err(AppError::AuthRequired) => {
+                let _ = app.emit("auth-required", ());
+                return Err(AppError::AuthRequired);
+            }
+            Err(e) => failed.push((id, e.to_string())),
+        }
+    }
+    let _ = state.db.remove_files(&succeeded);
     Ok(BulkResult { succeeded, failed })
 }
 
