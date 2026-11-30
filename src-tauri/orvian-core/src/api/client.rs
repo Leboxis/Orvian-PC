@@ -217,6 +217,32 @@ impl KDriveClient {
         })
     }
 
+    pub async fn list_last_modified(
+        &self,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<PagedFiles, AppError> {
+        let mut req = self
+            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/last_modified"))?
+            .query(&[
+                ("with", FILE_WITH_FIELDS),
+                ("limit", &limit.to_string()),
+                ("order_by[]", "last_modified_at"),
+                ("order_for[last_modified_at]", "desc"),
+            ]);
+        if let Some(c) = cursor {
+            req = req.query(&[("cursor", c)]);
+        }
+        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
+            self.parse_envelope(req.send().await?).await?;
+        normalize_items(&mut files);
+        Ok(PagedFiles {
+            files,
+            cursor: next_cursor,
+            has_more,
+        })
+    }
+
     pub async fn list_categories(&self) -> Result<Vec<Category>, AppError> {
         let resp = self
             .authed(Method::GET, &format!("/2/drive/{DRIVE_ID}/categories"))?
@@ -816,5 +842,26 @@ mod tests {
         assert_eq!(file.id, 99);
         let preview = client.read_text_preview(50, 64).await.unwrap();
         assert!(preview.0);
+    }
+
+    #[tokio::test]
+    async fn test_list_last_modified_uses_v3_endpoint_and_desc_sort() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/last_modified"))
+            .and(wiremock::matchers::query_param("order_by[]", "last_modified_at"))
+            .and(wiremock::matchers::query_param("order_for[last_modified_at]", "desc"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [{ "id": 77, "name": "recent.mp4", "type": "file", "supported_by": ["thumbnail"] }]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        let page = client.list_last_modified(None, 200).await.unwrap();
+        assert_eq!(page.files.len(), 1);
+        assert_eq!(page.files[0].id, 77);
+        assert!(page.files[0].has_thumbnail);
     }
 }

@@ -234,11 +234,7 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
         )}
 
         {!collapsed && (
-          <button
-            type="button"
-            onClick={() => setPersonalizeOpen(true)}
-            className="w-full text-left rounded-[12px] bg-tray border border-border-subtle px-3 py-2.5 hover:border-border-default hover:bg-surface-hover/50 transition-colors active:scale-[0.99] cursor-pointer"
-          >
+          <div className="w-full text-left rounded-[12px] bg-tray border border-border-subtle px-3 py-2.5 select-none">
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink tracking-[-0.01em]">
                 <IconCloud size={14} stroke={1.75} className="text-ink-secondary shrink-0" />
@@ -264,7 +260,7 @@ export function Sidebar({ onNewFolder, onImport }: SidebarProps) {
                 Cache {formatBytes(cacheStats.disk_bytes)}
               </span>
             </div>
-          </button>
+          </div>
         )}
 
         <button

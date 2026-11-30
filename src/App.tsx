@@ -7,6 +7,7 @@ import { ConfirmTrashModal } from './components/ConfirmTrashModal';
 import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
 import { FileList } from './components/FileList';
+import { FileUploadOverlay } from './components/FileUploadOverlay';
 import { PersonalizeDrawer } from './components/PersonalizeDrawer';
 import { QuickLookModal } from './components/QuickLookModal';
 import { Sidebar } from './components/Sidebar';
@@ -51,6 +52,10 @@ export default function App() {
 
   const [ctxMenu, setCtxMenu] = useState<{ item: FileItem; pos: { x: number; y: number } } | null>(null);
   const [pendingTrash, setPendingTrash] = useState<{ id: number; name: string }[]>([]);
+  const [dragOverlay, setDragOverlay] = useState<{ active: boolean; paths: string[] }>({
+    active: false,
+    paths: [],
+  });
 
   const visibleItems = useMemo(() => {
     const q = localFilter.trim().toLowerCase();
@@ -89,12 +94,29 @@ export default function App() {
       void getCurrentWebview()
         .onDragDropEvent((ev) => {
           const st = useDriveStore.getState();
-          if (st.view === 'drive' && ev.payload.type === 'drop' && ev.payload.paths.length > 0) {
-            const destId = st.breadcrumbs.at(-1)?.id ?? 1;
-            const txId = `drop-${Date.now()}`;
-            void api
-              .uploadLocalPaths(txId, ev.payload.paths, destId, handleTransferEvent)
-              .then(() => refreshCurrent());
+          if (!st.authenticated) return;
+          if (ev.payload.type === 'enter') {
+            setDragOverlay({ active: true, paths: ev.payload.paths ?? [] });
+          } else if (ev.payload.type === 'over') {
+            setDragOverlay((prev) => (prev.active ? prev : { active: true, paths: prev.paths }));
+          } else if (ev.payload.type === 'leave') {
+            setDragOverlay({ active: false, paths: [] });
+          } else if (ev.payload.type === 'drop') {
+            setDragOverlay({ active: false, paths: [] });
+            if (ev.payload.paths.length > 0) {
+              const destId =
+                st.view === 'drive'
+                  ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id)
+                  : st.rootFolder.id;
+              const txId = `drop-${Date.now()}`;
+              const firstName =
+                ev.payload.paths[0].replace(/\\/g, '/').split('/').filter(Boolean).pop() ??
+                'Importation';
+              startOptimisticTransfer(txId, firstName, 'upload');
+              void api
+                .uploadLocalPaths(txId, ev.payload.paths, destId, handleTransferEvent)
+                .then(() => refreshCurrent());
+            }
           }
         })
         .then((u) => {
@@ -109,7 +131,7 @@ export default function App() {
       unlistenFolder?.();
       unlistenDrop?.();
     };
-  }, [handleTransferEvent, refreshCurrent, setAuthenticated]);
+  }, [handleTransferEvent, refreshCurrent, setAuthenticated, startOptimisticTransfer]);
 
   const handleOpenItem = useCallback(
     (item: FileItem) => {
@@ -199,12 +221,21 @@ export default function App() {
     await refreshCurrent();
   };
 
+  const dropTargetName =
+    view === 'drive'
+      ? (breadcrumbs[breadcrumbs.length - 1]?.name ?? rootFolder.name)
+      : rootFolder.name;
+
   return (
     <div
       data-testid="orvian-shell"
       className="h-screen w-screen bg-backdrop p-0 flex overflow-hidden text-ink"
     >
-      <div className="flex-1 flex min-w-0 bg-canvas overflow-hidden">
+      <div
+        className={`flex-1 flex min-w-0 bg-canvas overflow-hidden transition-[filter] duration-150 ${
+          dragOverlay.active ? 'blur-[10px]' : ''
+        }`}
+      >
         <Sidebar onNewFolder={() => void handleNewFolder()} onImport={() => void handleImport()} />
         <div className="flex-1 flex flex-col min-w-0 bg-canvas relative">
           <Topbar />
@@ -347,6 +378,12 @@ export default function App() {
           }}
         />
       )}
+
+      <FileUploadOverlay
+        active={dragOverlay.active}
+        paths={dragOverlay.paths}
+        targetFolderName={dropTargetName}
+      />
 
       {authChecked && !authenticated && <TokenOnboardingModal />}
     </div>

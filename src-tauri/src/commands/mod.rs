@@ -198,7 +198,7 @@ pub async fn list_special_view(
     category_id: Option<u64>,
 ) -> Result<PagedFiles, AppError> {
     let res = match view.as_str() {
-        "recents" => state.client.list_special("files/recents", None, 200).await,
+        "recents" => state.client.list_last_modified(None, 200).await,
         "favorites" => state.client.list_special("files/favorites", None, 200).await,
         "trash" => state.client.list_special("trash", None, 200).await,
         "category" => {
