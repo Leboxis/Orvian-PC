@@ -731,6 +731,7 @@ impl KDriveClient {
     }
 
     pub async fn rename_file(&self, file_id: u64, name: &str) -> Result<Value, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -827,6 +828,7 @@ impl KDriveClient {
     }
 
     pub async fn set_favorite(&self, file_id: u64, favorite: bool) -> Result<Value, AppError> {
+        self.invalidate_shuffle_cache();
         let method = if favorite { Method::POST } else { Method::DELETE };
         let resp = self
             .authed(
@@ -879,6 +881,7 @@ impl KDriveClient {
     }
 
     pub async fn build_archive(&self, file_ids: &[u64]) -> Result<ArchiveRef, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed(Method::POST, &format!("/3/drive/{DRIVE_ID}/files/archives"))?
             .json(&json!({ "file_ids": file_ids }))

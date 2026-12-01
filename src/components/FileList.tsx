@@ -1,7 +1,8 @@
 import { memo, useCallback, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFile, IconFolderFilled, IconFolderOpen, IconStarFilled } from '@tabler/icons-react';
-import { formatBytes, formatDate } from '../lib/format';
+import { classifyPreview, formatBytes, formatDate } from '../lib/format';
+import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
 import type { FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { SmoothScroll } from './SmoothScroll';
@@ -32,9 +33,17 @@ const FileListRow = memo(function FileListRow({
   onDropOnDir,
 }: FileListRowProps) {
   const isDir = item.type === 'dir';
+  const previewKind = isDir ? 'other' : classifyPreview(item.name, item.mime_type);
   return (
     <div
       draggable
+      onMouseEnter={
+        previewKind === 'video'
+          ? preloadVideoPlayer
+          : previewKind === 'image'
+            ? preloadImageViewer
+            : undefined
+      }
       onDragStart={(e) => {
         e.dataTransfer.setData('application/x-orvian-file-id', String(item.id));
       }}

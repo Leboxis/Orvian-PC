@@ -398,7 +398,7 @@ export default function App() {
         e.preventDefault();
         if (st.view === 'trash' && store.trashBreadcrumbs.length > 1) {
           void store.navigateTrashBreadcrumb(store.trashBreadcrumbs.length - 2);
-        } else {
+        } else if (st.view === 'drive') {
           void goUp();
         }
       } else if (e.key === ' ' && store.focusedId != null) {
