@@ -97,6 +97,9 @@ function ApiErrorToast({
   );
 }
 
+const EMPTY_ORIENTATIONS: Record<number, 'landscape' | 'portrait' | 'square'> = {};
+const FOCUS_AUTH_CHECK_THROTTLE_MS = 2 * 60 * 1000;
+
 export default function App() {
   const authenticated = useDriveStore((s) => s.authenticated);
   const authChecked = useDriveStore((s) => s.authChecked);
@@ -109,7 +112,9 @@ export default function App() {
   const localFilter = useDriveStore((s) => s.localFilter);
   const fileTypeFilter = useDriveStore((s) => s.fileTypeFilter);
   const videoOrientationFilter = useDriveStore((s) => s.videoOrientationFilter);
-  const videoOrientations = useDriveStore((s) => s.videoOrientations);
+  const videoOrientations = useDriveStore((s) =>
+    s.videoOrientationFilter === 'all' ? EMPTY_ORIENTATIONS : s.videoOrientations,
+  );
   const resolveVisibleVideoOrientations = useDriveStore((s) => s.resolveVisibleVideoOrientations);
   const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
   const trashBreadcrumbs = useDriveStore((s) => s.trashBreadcrumbs);
@@ -211,10 +216,14 @@ export default function App() {
     return () => window.removeEventListener('contextmenu', onGlobalContextMenu);
   }, []);
 
+  const lastAuthCheckRef = useRef<number>(0);
+
   useEffect(() => {
     if (!authenticated) return;
+    lastAuthCheckRef.current = Date.now();
     const check = async () => {
       try {
+        lastAuthCheckRef.current = Date.now();
         await api.getProfile();
       } catch (err) {
         if (toErrorMessage(err).toLowerCase().includes('authentication required')) {
@@ -222,7 +231,10 @@ export default function App() {
         }
       }
     };
-    const onWindowFocus = () => void check();
+    const onWindowFocus = () => {
+      if (Date.now() - lastAuthCheckRef.current < FOCUS_AUTH_CHECK_THROTTLE_MS) return;
+      void check();
+    };
     window.addEventListener('focus', onWindowFocus);
     const interval = window.setInterval(() => void check(), 5 * 60 * 1000);
     return () => {

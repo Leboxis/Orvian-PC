@@ -134,6 +134,7 @@ interface DriveState {
   optimisticFavorite: (fileIds: number[], favorite: boolean) => void;
   optimisticCategory: (fileIds: number[], categoryId: number, assign: boolean) => void;
   optimisticRemove: (fileIds: number[], opts?: { affectsTrash?: boolean; invalidateDestId?: number }) => void;
+  updateFileItem: (item: FileItem) => void;
   applyCachedFolder: (dirId: number, files: FileItem[]) => void;
   applyCachedSpecialView: (key: string, page: PagedFiles) => void;
   failTransfer: (id: string, error: string) => void;
@@ -165,20 +166,33 @@ interface CachedViewEntry {
   files: FileItem[];
   cursor: string | null;
   hasMore: boolean;
+  fetchedAt: number;
 }
 
 const memoryViewCache = new Map<string, CachedViewEntry>();
 const inflightPrefetches = new Set<string>();
 const MAX_MEMORY_VIEWS = 160;
+const VIEW_CACHE_TTL_MS = 45_000;
+const DEFAULT_ROOT_STORAGE_KEY = 'orvian:default-root';
 
-function cacheView(key: string, entry: CachedViewEntry) {
+function cacheView(key: string, entry: Omit<CachedViewEntry, 'fetchedAt'>) {
   memoryViewCache.delete(key);
-  memoryViewCache.set(key, entry);
+  memoryViewCache.set(key, { ...entry, fetchedAt: Date.now() });
   while (memoryViewCache.size > MAX_MEMORY_VIEWS) {
     const oldest = memoryViewCache.keys().next().value;
     if (oldest === undefined) break;
     memoryViewCache.delete(oldest);
   }
+}
+
+function specialCacheKey(
+  view: NavView,
+  categoryId: number | null,
+  sortBy: SortField,
+  sortDir: 'asc' | 'desc',
+): string {
+  const base = activeCacheKey(view, categoryId);
+  return sortBy === 'default' ? base : `${base}:${sortBy}:${sortDir}`;
 }
 
 function sortItems(files: FileItem[], field: SortField, dir: 'asc' | 'desc'): FileItem[] {
@@ -315,10 +329,35 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   resolveDefaultRoot: async () => {
     const { sortBy, sortDir } = get();
     try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DEFAULT_ROOT_STORAGE_KEY) : null;
+      if (raw) {
+        const parsed = JSON.parse(raw) as { id?: number; name?: string };
+        if (typeof parsed?.id === 'number' && typeof parsed?.name === 'string' && parsed.name) {
+          const cachedRoot = { id: parsed.id, name: parsed.name };
+          set({ rootFolder: cachedRoot, breadcrumbs: [cachedRoot] });
+          await get().openFolder(cachedRoot.id, cachedRoot.name, false);
+          if (!get().error) {
+            get().prefetchCommonViews();
+            return;
+          }
+          localStorage.removeItem(DEFAULT_ROOT_STORAGE_KEY);
+        }
+      }
+    } catch {
+      // ignore storage/parse failures and probe root 1
+    }
+    try {
       const rootPage = await api.listFolder(1, sortBy, sortDir, false);
       const firstDir = (rootPage?.files ?? []).find((f) => f.type === 'dir');
       if (firstDir) {
         const nextRoot = { id: firstDir.id, name: firstDir.name };
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(DEFAULT_ROOT_STORAGE_KEY, JSON.stringify(nextRoot));
+          }
+        } catch {
+          // ignore storage quota errors
+        }
         set({ rootFolder: nextRoot, breadcrumbs: [nextRoot] });
         await get().openFolder(nextRoot.id, nextRoot.name, false);
         get().prefetchCommonViews();
@@ -357,7 +396,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
 
   prefetchCommonViews: () => {
     const prefetchSpecial = (key: string, apiView: string, limit: number | null) => {
-      if (inflightPrefetches.has(key)) return;
+      if (memoryViewCache.has(key) || inflightPrefetches.has(key)) return;
       inflightPrefetches.add(key);
       void api
         .listSpecialView(apiView, null, null, limit, false)
@@ -378,13 +417,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     };
 
     prefetchSpecial('recents', 'recents', 24);
-
-    const topDirs = get()
-      .items.filter((i) => i.type === 'dir')
-      .slice(0, 3);
-    for (const dir of topDirs) {
-      get().prefetchFolder(dir.id);
-    }
+    prefetchSpecial('favorites', 'favorites', 1000);
   },
 
   openFolder: async (dirId, name, forceRefresh = false) => {
@@ -398,6 +431,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
     const cacheKey = `folder:${dirId}:${sortBy}:${sortDir}`;
     const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
+    const isFresh = Boolean(cached && Date.now() - cached.fetchedAt < VIEW_CACHE_TTL_MS);
     set({
       view: 'drive',
       activeCategoryId: null,
@@ -412,6 +446,12 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       selectedIds: new Set(),
       localFilter: '',
     });
+    if (isFresh && cached) {
+      for (const sub of cached.files.filter((f) => f.type === 'dir').slice(0, 2)) {
+        get().prefetchFolder(sub.id);
+      }
+      return;
+    }
     try {
       const page = await api.listFolder(dirId, sortBy, sortDir, forceRefresh);
       const files = page?.files ?? [];
@@ -449,8 +489,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   openSpecialView: async (view, categoryId = null, forceRefresh = false) => {
-    const cacheKey = view === 'categories' && categoryId != null ? `category:${categoryId}` : view;
+    const { sortBy, sortDir } = get();
+    const cacheKey = specialCacheKey(view, categoryId, sortBy, sortDir);
     const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
+    const isFresh = Boolean(cached && Date.now() - cached.fetchedAt < VIEW_CACHE_TTL_MS);
     set({
       view,
       activeCategoryId: categoryId,
@@ -470,10 +512,15 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       set({ categories: cats ?? [], items: [], loading: false });
       return;
     }
+    if (isFresh) {
+      if (view === 'trash') {
+        void get().refreshTrashCount();
+      }
+      return;
+    }
     try {
       const apiView = view === 'categories' ? 'category' : view;
-      const limit = view === 'recents' ? 24 : null;
-      const { sortBy, sortDir } = get();
+      const limit = view === 'recents' ? 24 : 1000;
       const page = await api.listSpecialView(
         apiView,
         categoryId,
@@ -519,8 +566,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       await get().openSpecialView('categories', unique[0], forceRefresh);
       return;
     }
-    const cacheKey = `categories-cross:${unique.join('&')}`;
+    const { fileTypeFilter, videoOrientationFilter, sortBy, sortDir } = get();
+    const cacheKey = `categories-cross:${unique.join('&')}:${sortBy}:${sortDir}:${fileTypeFilter}:${videoOrientationFilter}`;
     const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
+    const isFresh = Boolean(cached && Date.now() - cached.fetchedAt < VIEW_CACHE_TTL_MS);
     set({
       view: 'categories',
       activeCategoryId: unique[0],
@@ -534,10 +583,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       selectedIds: new Set(),
       localFilter: '',
     });
+    if (isFresh) return;
     try {
-      const { fileTypeFilter, videoOrientationFilter, sortBy, sortDir } = get();
       const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
-      const page = await api.listCrossCategoryFiles(unique, null, 200, types);
+      const page = await api.listCrossCategoryFiles(unique, null, 1000, types);
       const files = sortItems(page?.files ?? [], sortBy, sortDir);
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
@@ -574,6 +623,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
     const cacheKey = `trash-dir:${dirId}:${sortBy}:${sortDir}`;
     const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
+    const isFresh = Boolean(cached && Date.now() - cached.fetchedAt < VIEW_CACHE_TTL_MS);
     set({
       view: 'trash',
       trashBreadcrumbs: nextCrumbs,
@@ -586,11 +636,12 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       selectedIds: new Set(),
       localFilter: '',
     });
+    if (isFresh) return;
     try {
       const page = await api.listTrashFolder(
         dirId,
         null,
-        200,
+        1000,
         sortBy !== 'default' ? sortBy : null,
         sortBy !== 'default' ? sortDir : null,
       );
@@ -726,18 +777,18 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       if (view === 'recents') {
         page = await api.listSpecialView('recents', null, nextCursor, 24);
       } else if (view === 'favorites') {
-        page = await api.listSpecialView('favorites', null, nextCursor, 200, false, ob, od);
+        page = await api.listSpecialView('favorites', null, nextCursor, 1000, false, ob, od);
       } else if (view === 'trash') {
         const curTrashId = trashBreadcrumbs.at(-1)?.id ?? 0;
         page =
           curTrashId > 0
-            ? await api.listTrashFolder(curTrashId, nextCursor, 200, ob, od)
-            : await api.listSpecialView('trash', null, nextCursor, 200, false, ob, od);
+            ? await api.listTrashFolder(curTrashId, nextCursor, 1000, ob, od)
+            : await api.listSpecialView('trash', null, nextCursor, 1000, false, ob, od);
       } else if (view === 'categories') {
         if (activeCategoryIds.length > 1) {
-          page = await api.listCrossCategoryFiles(activeCategoryIds, nextCursor, 200, types);
+          page = await api.listCrossCategoryFiles(activeCategoryIds, nextCursor, 1000, types);
         } else if (activeCategoryId != null) {
-          page = await api.listSpecialView('category', activeCategoryId, nextCursor, 200, false, ob, od);
+          page = await api.listSpecialView('category', activeCategoryId, nextCursor, 1000, false, ob, od);
         }
       } else if (view === 'search' && searchQuery.trim()) {
         page = await api.searchFiles(searchQuery.trim(), null, nextCursor, 100, types);
@@ -840,7 +891,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     const patch = (list: FileItem[]) =>
       list.map((f) => (idSet.has(f.id) ? { ...f, is_favorite: favorite } : f));
     patchMemoryCacheFiles(patch);
-    invalidateMemoryKeys((k) => k === 'favorites');
+    invalidateMemoryKeys((k) => k === 'favorites' || k.startsWith('favorites:'));
     set((s) => ({
       items:
         s.view === 'favorites' && !favorite
@@ -879,7 +930,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       (k) =>
         k === 'recents' ||
         k === 'favorites' ||
+        k.startsWith('favorites:') ||
         k === 'trash' ||
+        k.startsWith('trash:') ||
         k.startsWith('trash-dir:') ||
         k.startsWith('category:') ||
         k.startsWith('categories-cross:') ||
@@ -893,6 +946,17 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     if (opts?.affectsTrash) {
       void get().refreshTrashCount();
     }
+  },
+
+  updateFileItem: (updated) => {
+    const patch = (list: FileItem[]) =>
+      list.map((f) => (f.id === updated.id ? { ...f, ...updated } : f));
+    patchMemoryCacheFiles(patch);
+    set((s) => ({
+      items: patch(s.items),
+      quickLookAdHoc:
+        s.quickLookAdHoc?.id === updated.id ? { ...s.quickLookAdHoc, ...updated } : s.quickLookAdHoc,
+    }));
   },
 
   applyCachedFolder: (dirId, files) => {
@@ -916,7 +980,11 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       hasMore: Boolean(page.has_more && page.cursor),
     });
     const latest = get();
-    if (activeCacheKey(latest.view, latest.activeCategoryId) === key) {
+    if (
+      activeCacheKey(latest.view, latest.activeCategoryId) === key &&
+      latest.sortBy === 'default' &&
+      latest.items.length <= files.length
+    ) {
       set({
         items: files,
         hasMore: Boolean(page.has_more && page.cursor),

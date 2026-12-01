@@ -227,6 +227,8 @@ export const api = {
   getQuicklookInfo: (fileId: number) => invoke<QuickLookInfo>('get_quicklook_info', { fileId }),
   readTextPreview: (fileId: number, size: number) =>
     invoke<TextPreviewResult>('read_text_preview', { fileId, size }),
+  saveTextFile: (fileId: number, content: string) =>
+    invoke<FileItem>('save_text_file', { fileId, content }),
   createFolder: (parentId: number, name: string) =>
     invoke<FileItem>('create_folder', { parentId, name }),
   renameItem: (fileId: number, name: string) =>

@@ -120,9 +120,10 @@ pub async fn get_drive_info(
     handle_auth_err(&app, state.client.get_drive_info().await)
 }
 
-/// A folder refresh walks up to 50 pages (10 000 entries) instead of silently
-/// truncating large folders at 1 000 items.
-const MAX_DIRECTORY_PAGES: usize = 50;
+/// A folder refresh walks up to 10 pages of 1 000 entries (10 000 entries total)
+/// instead of silently truncating large folders or doing 50 small requests.
+const MAX_DIRECTORY_PAGES: usize = 10;
+const DEFAULT_PAGE_LIMIT: u32 = 1000;
 
 async fn fetch_remaining_directory_pages(
     client: &orvian_core::api::client::KDriveClient,
@@ -139,7 +140,7 @@ async fn fetch_remaining_directory_pages(
         }
         let Some(c) = cursor.clone() else { break };
         let page = client
-            .list_directory(dir_id, Some(&c), 200, order_by, order_dir)
+            .list_directory(dir_id, Some(&c), DEFAULT_PAGE_LIMIT, order_by, order_dir)
             .await?;
         all.extend(page.files);
         cursor = page.cursor;
@@ -159,7 +160,7 @@ async fn fetch_all_directory_pages(
     order_dir: &str,
 ) -> Result<PagedFiles, AppError> {
     let first = client
-        .list_directory(dir_id, None, 200, order_by, order_dir)
+        .list_directory(dir_id, None, DEFAULT_PAGE_LIMIT, order_by, order_dir)
         .await?;
     fetch_remaining_directory_pages(
         client,
@@ -250,7 +251,7 @@ pub async fn list_folder(
         &app,
         state
             .client
-            .list_directory(dir_id, None, 200, &order_by, &order_dir)
+            .list_directory(dir_id, None, DEFAULT_PAGE_LIMIT, &order_by, &order_dir)
             .await,
     )?;
     state
@@ -290,19 +291,37 @@ async fn fetch_special_view_page(
         "recents" => client.list_recent_files(cursor, limit.unwrap_or(24)).await,
         "favorites" => {
             client
-                .list_special("files/favorites", cursor, limit.unwrap_or(200), order_by, order_dir)
+                .list_special(
+                    "files/favorites",
+                    cursor,
+                    limit.unwrap_or(DEFAULT_PAGE_LIMIT),
+                    order_by,
+                    order_dir,
+                )
                 .await
         }
         "trash" => {
             client
-                .list_special("trash", cursor, limit.unwrap_or(200), order_by, order_dir)
+                .list_special(
+                    "trash",
+                    cursor,
+                    limit.unwrap_or(DEFAULT_PAGE_LIMIT),
+                    order_by,
+                    order_dir,
+                )
                 .await
         }
         "category" => {
             let cid = category_id
                 .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
             client
-                .list_category_files(cid, cursor, limit.unwrap_or(200), order_by, order_dir)
+                .list_category_files(
+                    cid,
+                    cursor,
+                    limit.unwrap_or(DEFAULT_PAGE_LIMIT),
+                    order_by,
+                    order_dir,
+                )
                 .await
         }
         _ => Err(AppError::InvalidInput(format!("Vue inconnue: {view}"))),
@@ -394,7 +413,7 @@ pub async fn list_cross_category_files(
             .list_cross_category_files(
                 &category_ids,
                 cursor.as_deref(),
-                limit.unwrap_or(200),
+                limit.unwrap_or(DEFAULT_PAGE_LIMIT),
                 types.as_deref(),
             )
             .await,
@@ -418,7 +437,7 @@ pub async fn list_trash_folder(
             .list_trash_directory(
                 dir_id,
                 cursor.as_deref(),
-                limit.unwrap_or(200),
+                limit.unwrap_or(DEFAULT_PAGE_LIMIT),
                 order_by.as_deref(),
                 order_dir.as_deref(),
             )
@@ -640,6 +659,29 @@ pub async fn read_text_preview(
         size: actual_size,
         content,
     })
+}
+
+#[tauri::command]
+pub async fn save_text_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_id: u64,
+    content: String,
+) -> Result<FileItem, AppError> {
+    let bytes = content.as_bytes();
+    if (bytes.len() as u64) > TEXT_PREVIEW_MAX_BYTES {
+        return Err(AppError::InvalidInput(
+            "Le document texte dépasse la limite de 2 Mo.".into(),
+        ));
+    }
+    let item = handle_auth_err(&app, state.client.update_text_file(file_id, bytes).await)?;
+    if let Some(parent_id) = item.parent_id {
+        let _ = state
+            .db
+            .upsert_directory_files(parent_id, &[item.clone()], false);
+    }
+    let _ = state.db.invalidate_special_views();
+    Ok(item)
 }
 
 #[tauri::command]

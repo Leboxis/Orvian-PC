@@ -1,11 +1,13 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertTriangle,
+  IconCheck,
   IconChevronLeft,
   IconChevronRight,
   IconDownload,
   IconFile,
   IconLoader2,
+  IconPencil,
   IconX,
 } from '@tabler/icons-react';
 import { motion } from 'motion/react';
@@ -65,11 +67,60 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
+  const [isEditing, setIsEditing] = useState(false);
+  const [draftContent, setDraftContent] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  const itemId = item?.id ?? null;
+  const itemName = item?.name ?? '';
+  const itemMime = item?.mime_type ?? null;
+  const itemSizeRef = useRef(item?.size ?? 0);
+  itemSizeRef.current = item?.size ?? 0;
+  const canEditText =
+    item != null &&
+    classifyPreview(item.name, item.mime_type) === 'text' &&
+    !tooLarge &&
+    !loading &&
+    textContent !== null;
+
+  const handleSaveText = useCallback(async () => {
+    if (itemId == null || saving || draftContent === textContent) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await api.saveTextFile(itemId, draftContent);
+      setTextContent(draftContent);
+      setIsEditing(false);
+      setSavedNotice(true);
+      useDriveStore.getState().updateFileItem(updated);
+      window.setTimeout(() => setSavedNotice(false), 2400);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }, [draftContent, itemId, saving, textContent]);
 
   useEffect(() => {
     if (!item) return;
     const isVideo = classifyPreview(item.name, item.mime_type) === 'video';
     const onKey = (e: KeyboardEvent) => {
+      if (isEditing) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+          e.preventDefault();
+          void handleSaveText();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          if (!saving) {
+            setDraftContent(textContent ?? '');
+            setSaveError(null);
+            setIsEditing(false);
+          }
+        }
+        return;
+      }
       if (e.key === 'Escape' || (e.key === ' ' && !isVideo)) {
         e.preventDefault();
         openQuickLook(null);
@@ -83,12 +134,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentIdx, item, openQuickLook, previewable]);
-
-  const itemId = item?.id ?? null;
-  const itemName = item?.name ?? '';
-  const itemMime = item?.mime_type ?? null;
-  const itemSize = item?.size ?? 0;
+  }, [currentIdx, handleSaveText, isEditing, item, openQuickLook, previewable, saving, textContent]);
 
   useEffect(() => {
     if (itemId == null) return;
@@ -99,6 +145,10 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
     setTooLarge(false);
     setInfo(null);
     setLoadError(null);
+    setIsEditing(false);
+    setDraftContent('');
+    setSaveError(null);
+    setSavedNotice(false);
 
     void (async () => {
       try {
@@ -106,7 +156,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
         if (cancelled) return;
         setInfo(ql);
         if (kind === 'text') {
-          const res = await api.readTextPreview(itemId, itemSize);
+          const res = await api.readTextPreview(itemId, itemSizeRef.current);
           if (cancelled) return;
           if (res.too_large) {
             setTooLarge(true);
@@ -124,7 +174,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
     return () => {
       cancelled = true;
     };
-  }, [itemId, itemName, itemMime, itemSize, reloadTick]);
+  }, [itemId, itemName, itemMime, reloadTick]);
 
   if (!item) return null;
   const kind = classifyPreview(item.name, item.mime_type);
@@ -265,10 +315,60 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {savedNotice && !isEditing && (
+              <span className="text-[12px] font-medium text-emerald-400 px-2 flex items-center gap-1">
+                <IconCheck size={14} stroke={2} />
+                Enregistré
+              </span>
+            )}
+            {canEditText && !isEditing && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftContent(textContent ?? '');
+                  setSaveError(null);
+                  setSavedNotice(false);
+                  setIsEditing(true);
+                }}
+                className="h-8 px-3 rounded-[9px] bg-tray border border-border-subtle hover:border-border-strong text-[12.5px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1.5 cursor-pointer"
+              >
+                <IconPencil size={14} stroke={1.75} />
+                Modifier
+              </button>
+            )}
+            {isEditing && (
+              <>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    setDraftContent(textContent ?? '');
+                    setSaveError(null);
+                    setIsEditing(false);
+                  }}
+                  className="h-8 px-3 rounded-[9px] bg-tray border border-border-subtle hover:border-border-strong text-[12.5px] font-medium text-ink-secondary hover:text-ink disabled:opacity-40 cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="button"
+                  disabled={saving || draftContent === textContent}
+                  onClick={() => void handleSaveText()}
+                  className="h-8 px-3 rounded-[9px] bg-cta text-cta-ink text-[12.5px] font-medium flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+                >
+                  {saving ? (
+                    <IconLoader2 size={14} stroke={2} className="animate-spin" />
+                  ) : (
+                    <IconCheck size={14} stroke={2} />
+                  )}
+                  Enregistrer
+                </button>
+              </>
+            )}
             <button
               type="button"
               aria-label="Précédent"
-              disabled={currentIdx <= 0}
+              disabled={currentIdx <= 0 || isEditing}
               onClick={() => openQuickLook(previewable[currentIdx - 1].id)}
               className="w-8 h-8 rounded-[9px] bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink disabled:opacity-35 cursor-pointer"
             >
@@ -277,7 +377,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
             <button
               type="button"
               aria-label="Suivant"
-              disabled={currentIdx >= previewable.length - 1}
+              disabled={currentIdx >= previewable.length - 1 || isEditing}
               onClick={() => openQuickLook(previewable[currentIdx + 1].id)}
               className="w-8 h-8 rounded-[9px] bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink disabled:opacity-35 cursor-pointer"
             >
@@ -353,6 +453,24 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
                   <IconDownload size={15} stroke={1.75} />
                   Télécharger
                 </button>
+              </div>
+            ) : isEditing ? (
+              <div className="w-full h-full flex flex-col gap-2">
+                {saveError && (
+                  <div className="px-3 py-2 rounded-[9px] bg-rose-500/12 border border-rose-500/30 text-rose-400 text-[12px] flex items-center gap-2 shrink-0">
+                    <IconAlertTriangle size={14} stroke={1.75} />
+                    <span className="truncate">{saveError}</span>
+                  </div>
+                )}
+                <textarea
+                  autoFocus
+                  value={draftContent}
+                  onChange={(e) => setDraftContent(e.target.value)}
+                  disabled={saving}
+                  spellCheck={false}
+                  aria-label="Contenu du document texte"
+                  className="flex-1 min-h-0 w-full p-4 rounded-[10px] bg-tray border border-border-default focus:border-[var(--user-accent)] font-mono text-[13px] leading-relaxed text-ink resize-none outline-none"
+                />
               </div>
             ) : (
               <pre className="w-full h-full overflow-auto p-4 rounded-[10px] bg-tray border border-border-subtle text-[12.5px] leading-relaxed text-ink whitespace-pre-wrap break-words select-text">

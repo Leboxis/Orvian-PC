@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_util::io::ReaderStream;
 
 const FILE_WITH_FIELDS: &str = "categories,is_favorite,capabilities,supported_by";
@@ -231,32 +231,43 @@ impl KDriveClient {
         order_by: &str,
         order_dir: &str,
     ) -> Result<PagedFiles, AppError> {
-        let mut req = self
-            .authed(
-                Method::GET,
-                &format!("/3/drive/{DRIVE_ID}/files/{dir_id}/files"),
-            )?
-            .query(&[
-                ("with", FILE_WITH_FIELDS),
-                ("limit", &limit.to_string()),
-            ]);
-        if !order_by.is_empty() && order_by != "default" {
-            req = req.query(&[
-                ("order_by[]", order_by),
-                (&format!("order_for[{order_by}]"), order_dir),
-            ]);
+        let mut active_limit = limit;
+        loop {
+            let mut req = self
+                .authed(
+                    Method::GET,
+                    &format!("/3/drive/{DRIVE_ID}/files/{dir_id}/files"),
+                )?
+                .query(&[
+                    ("with", FILE_WITH_FIELDS),
+                    ("limit", &active_limit.to_string()),
+                ]);
+            if !order_by.is_empty() && order_by != "default" {
+                req = req.query(&[
+                    ("order_by[]", order_by),
+                    (&format!("order_for[{order_by}]"), order_dir),
+                ]);
+            }
+            if let Some(c) = cursor {
+                req = req.query(&[("cursor", c)]);
+            }
+            match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
+                Ok((mut files, next_cursor, has_more)) => {
+                    normalize_items(&mut files);
+                    return Ok(PagedFiles {
+                        files,
+                        cursor: next_cursor,
+                        has_more,
+                    });
+                }
+                Err(AppError::Api {
+                    status: 400 | 422, ..
+                }) if active_limit > 200 => {
+                    active_limit = 200;
+                }
+                Err(e) => return Err(e),
+            }
         }
-        if let Some(c) = cursor {
-            req = req.query(&[("cursor", c)]);
-        }
-        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
-            self.parse_envelope(req.send().await?).await?;
-        normalize_items(&mut files);
-        Ok(PagedFiles {
-            files,
-            cursor: next_cursor,
-            has_more,
-        })
     }
 
     pub async fn list_directory_light(
@@ -302,29 +313,43 @@ impl KDriveClient {
         order_by: Option<&str>,
         order_dir: Option<&str>,
     ) -> Result<PagedFiles, AppError> {
-        let mut req = self
-            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/{endpoint}"))?
-            .query(&[("with", FILE_WITH_FIELDS), ("limit", &limit.to_string())]);
-        if let Some(ob) = order_by {
-            if !ob.is_empty() && ob != "default" {
-                let od = order_dir.unwrap_or("desc");
-                req = req.query(&[
-                    ("order_by[]", ob),
-                    (&format!("order_for[{ob}]"), od),
+        let mut active_limit = limit;
+        loop {
+            let mut req = self
+                .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/{endpoint}"))?
+                .query(&[
+                    ("with", FILE_WITH_FIELDS),
+                    ("limit", &active_limit.to_string()),
                 ]);
+            if let Some(ob) = order_by {
+                if !ob.is_empty() && ob != "default" {
+                    let od = order_dir.unwrap_or("desc");
+                    req = req.query(&[
+                        ("order_by[]", ob),
+                        (&format!("order_for[{ob}]"), od),
+                    ]);
+                }
+            }
+            if let Some(c) = cursor {
+                req = req.query(&[("cursor", c)]);
+            }
+            match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
+                Ok((mut files, next_cursor, has_more)) => {
+                    normalize_items(&mut files);
+                    return Ok(PagedFiles {
+                        files,
+                        cursor: next_cursor,
+                        has_more,
+                    });
+                }
+                Err(AppError::Api {
+                    status: 400 | 422, ..
+                }) if active_limit > 200 => {
+                    active_limit = 200;
+                }
+                Err(e) => return Err(e),
             }
         }
-        if let Some(c) = cursor {
-            req = req.query(&[("cursor", c)]);
-        }
-        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
-            self.parse_envelope(req.send().await?).await?;
-        normalize_items(&mut files);
-        Ok(PagedFiles {
-            files,
-            cursor: next_cursor,
-            has_more,
-        })
     }
 
     pub async fn list_recent_files(
@@ -349,7 +374,7 @@ impl KDriveClient {
                 let mut has_more = false;
 
                 for _ in 0..3 {
-                    let probe = capped.max(24);
+                    let probe = (capped * 2).clamp(50, 100);
                     let mut req = self
                         .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/activities"))?
                         .query(&[
@@ -550,29 +575,40 @@ impl KDriveClient {
             .map(|id| id.to_string())
             .collect::<Vec<_>>()
             .join("&");
-        let mut req = self
-            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/search"))?
-            .query(&[
-                ("category", pattern.as_str()),
-                ("with", FILE_WITH_FIELDS),
-                ("limit", &limit.to_string()),
-            ]);
-        if let Some(ts) = types {
-            for t in ts {
-                req = req.query(&[("types[]", t.as_str())]);
+        let mut active_limit = limit;
+        loop {
+            let mut req = self
+                .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/search"))?
+                .query(&[
+                    ("category", pattern.as_str()),
+                    ("with", FILE_WITH_FIELDS),
+                    ("limit", &active_limit.to_string()),
+                ]);
+            if let Some(ts) = types {
+                for t in ts {
+                    req = req.query(&[("types[]", t.as_str())]);
+                }
+            }
+            if let Some(c) = cursor {
+                req = req.query(&[("cursor", c)]);
+            }
+            match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
+                Ok((mut files, next_cursor, has_more)) => {
+                    normalize_items(&mut files);
+                    return Ok(PagedFiles {
+                        files,
+                        cursor: next_cursor,
+                        has_more,
+                    });
+                }
+                Err(AppError::Api {
+                    status: 400 | 422, ..
+                }) if active_limit > 200 => {
+                    active_limit = 200;
+                }
+                Err(e) => return Err(e),
             }
         }
-        if let Some(c) = cursor {
-            req = req.query(&[("cursor", c)]);
-        }
-        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
-            self.parse_envelope(req.send().await?).await?;
-        normalize_items(&mut files);
-        Ok(PagedFiles {
-            files,
-            cursor: next_cursor,
-            has_more,
-        })
     }
 
     pub async fn empty_trash(&self) -> Result<bool, AppError> {
@@ -602,32 +638,46 @@ impl KDriveClient {
         order_by: Option<&str>,
         order_dir: Option<&str>,
     ) -> Result<PagedFiles, AppError> {
-        let mut req = self
-            .authed(
-                Method::GET,
-                &format!("/3/drive/{DRIVE_ID}/trash/{dir_id}/files"),
-            )?
-            .query(&[("with", FILE_WITH_FIELDS), ("limit", &limit.to_string())]);
-        if let Some(ob) = order_by {
-            if !ob.is_empty() && ob != "default" {
-                let od = order_dir.unwrap_or("desc");
-                req = req.query(&[
-                    ("order_by[]", ob),
-                    (&format!("order_for[{ob}]"), od),
+        let mut active_limit = limit;
+        loop {
+            let mut req = self
+                .authed(
+                    Method::GET,
+                    &format!("/3/drive/{DRIVE_ID}/trash/{dir_id}/files"),
+                )?
+                .query(&[
+                    ("with", FILE_WITH_FIELDS),
+                    ("limit", &active_limit.to_string()),
                 ]);
+            if let Some(ob) = order_by {
+                if !ob.is_empty() && ob != "default" {
+                    let od = order_dir.unwrap_or("desc");
+                    req = req.query(&[
+                        ("order_by[]", ob),
+                        (&format!("order_for[{ob}]"), od),
+                    ]);
+                }
+            }
+            if let Some(c) = cursor {
+                req = req.query(&[("cursor", c)]);
+            }
+            match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
+                Ok((mut files, next_cursor, has_more)) => {
+                    normalize_items(&mut files);
+                    return Ok(PagedFiles {
+                        files,
+                        cursor: next_cursor,
+                        has_more,
+                    });
+                }
+                Err(AppError::Api {
+                    status: 400 | 422, ..
+                }) if active_limit > 200 => {
+                    active_limit = 200;
+                }
+                Err(e) => return Err(e),
             }
         }
-        if let Some(c) = cursor {
-            req = req.query(&[("cursor", c)]);
-        }
-        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
-            self.parse_envelope(req.send().await?).await?;
-        normalize_items(&mut files);
-        Ok(PagedFiles {
-            files,
-            cursor: next_cursor,
-            has_more,
-        })
     }
 
     pub async fn fetch_trash_thumbnail(
@@ -1089,6 +1139,31 @@ impl KDriveClient {
             .send()
             .await?;
         let (item, _, _) = self.parse_envelope(resp).await?;
+        Ok(item)
+    }
+
+    /// Overwrites an existing file's content as a new version using the v3 direct upload endpoint.
+    pub async fn update_text_file(&self, file_id: u64, content: &[u8]) -> Result<FileItem, AppError> {
+        self.invalidate_shuffle_cache();
+        let last_modified = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let resp = self
+            .authed(Method::POST, &format!("/3/drive/{DRIVE_ID}/upload"))?
+            .query(&[
+                ("file_id", file_id.to_string()),
+                ("total_size", content.len().to_string()),
+                ("last_modified_at", last_modified.to_string()),
+                ("with", FILE_WITH_FIELDS.to_string()),
+            ])
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::ACCEPT, "application/json")
+            .body(content.to_vec())
+            .send()
+            .await?;
+        let (mut item, _, _): (FileItem, _, _) = self.parse_envelope(resp).await?;
+        normalize_items(std::slice::from_mut(&mut item));
         Ok(item)
     }
 
@@ -1616,5 +1691,73 @@ mod tests {
             .unwrap()
             .expect("expected a picked media despite rejected limit=1000");
         assert_eq!(picked.id, 12);
+    }
+
+    #[tokio::test]
+    async fn test_update_text_file_uses_file_id_without_conflict() {
+        use wiremock::matchers::{body_bytes, query_param, query_param_is_missing};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload"))
+            .and(query_param("file_id", "42"))
+            .and(query_param("total_size", "11"))
+            .and(query_param_is_missing("conflict"))
+            .and(header("authorization", "Bearer tok-123"))
+            .and(body_bytes(b"hello world"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": {
+                    "id": 42,
+                    "name": "notes.txt",
+                    "type": "file",
+                    "parent_id": 1,
+                    "size": 11,
+                    "supported_by": []
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok-123".into())).unwrap();
+        let updated = client.update_text_file(42, b"hello world").await.unwrap();
+        assert_eq!(updated.id, 42);
+        assert_eq!(updated.size, Some(11));
+    }
+
+    #[tokio::test]
+    async fn test_list_special_falls_back_from_1000_to_200() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/favorites"))
+            .and(query_param("limit", "1000"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "result": "error",
+                "error": { "code": "invalid_limit", "description": "limit must be <= 200" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/favorites"))
+            .and(query_param("limit", "200"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [
+                    { "id": 5, "name": "Fav.txt", "type": "file", "is_favorite": true }
+                ],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok-123".into())).unwrap();
+        let page = client
+            .list_special("files/favorites", None, 1000, None, None)
+            .await
+            .unwrap();
+        assert_eq!(page.files.len(), 1);
+        assert_eq!(page.files[0].id, 5);
     }
 }

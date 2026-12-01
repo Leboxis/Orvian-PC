@@ -82,6 +82,46 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     expect(useDriveStore.getState().quickLookId).toBe(102);
   });
 
+  it('QuickLookModal allows editing and saving a small text document', async () => {
+    const smallText: FileItem = {
+      id: 103,
+      name: 'notes.txt',
+      type: 'file',
+      size: 12,
+      has_thumbnail: false,
+      is_favorite: false,
+      categories: [],
+    };
+    useDriveStore.setState({ items: [smallText], quickLookId: 103 });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_quicklook_info') {
+        return { preview_url: 'http://127.0.0.1:9999/p', media_url: 'http://127.0.0.1:9999/d', transcode_url: '' };
+      }
+      if (cmd === 'read_text_preview') {
+        return { too_large: false, size: 12, content: 'initial text' };
+      }
+      if (cmd === 'save_text_file') {
+        return { ...smallText, size: 12 };
+      }
+      return null;
+    });
+
+    render(<QuickLookModal items={[smallText]} onDownload={vi.fn()} />);
+    const editBtn = await screen.findByRole('button', { name: /Modifier/i });
+    fireEvent.click(editBtn);
+
+    const textarea = screen.getByLabelText('Contenu du document texte');
+    fireEvent.change(textarea, { target: { value: 'updated text' } });
+    fireEvent.click(screen.getByRole('button', { name: /Enregistrer/i }));
+
+    expect(await screen.findByText('Enregistré')).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith('save_text_file', {
+      fileId: 103,
+      content: 'updated text',
+    });
+    expect(screen.getByText('updated text')).toBeInTheDocument();
+  });
+
   it('SearchBar in Topbar debounces the local filter and triggers remote search on Enter', () => {
     vi.useFakeTimers();
     try {

@@ -150,13 +150,17 @@ export function FileGrid({
     virtualizer.measure();
   }, [estimatedRowHeight, cols, virtualizer]);
 
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
   const handleCardClick = useCallback(
     (id: number, e: MouseEvent) => {
       e.stopPropagation();
+      const curItems = itemsRef.current;
       if (e.shiftKey) {
         selectRange(
           id,
-          items.map((i) => i.id),
+          curItems.map((i) => i.id),
         );
         return;
       }
@@ -165,10 +169,10 @@ export function FileGrid({
         return;
       }
       selectOnly(id);
-      const item = items.find((i) => i.id === id);
+      const item = curItems.find((i) => i.id === id);
       if (item) onOpenItem(item);
     },
-    [items, onOpenItem, selectOnly, selectRange, toggleSelect],
+    [onOpenItem, selectOnly, selectRange, toggleSelect],
   );
 
   const handleCardDoubleClick = useCallback(() => {
@@ -177,7 +181,7 @@ export function FileGrid({
 
   const handleCardContextMenu = useCallback(
     (id: number, e: MouseEvent) => {
-      const item = items.find((i) => i.id === id);
+      const item = itemsRef.current.find((i) => i.id === id);
       if (!item) return;
       // Read selection from the store so this callback stays stable: depending on
       // `selectedIds` here would invalidate every memoized card on each click.
@@ -185,7 +189,7 @@ export function FileGrid({
       if (!live.selectedIds.has(id)) live.selectOnly(id);
       onContextMenu(item, { x: e.clientX, y: e.clientY });
     },
-    [items, onContextMenu],
+    [onContextMenu],
   );
 
   const handleScroll = useCallback(() => {

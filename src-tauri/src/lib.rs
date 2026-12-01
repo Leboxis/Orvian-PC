@@ -141,6 +141,7 @@ pub fn run() {
             commands::delete_category,
             commands::get_quicklook_info,
             commands::read_text_preview,
+            commands::save_text_file,
             commands::create_folder,
             commands::rename_item,
             commands::move_items,
