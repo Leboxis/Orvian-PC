@@ -11,7 +11,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio_util::io::ReaderStream;
 
-const FILE_WITH_FIELDS: &str = "categories,is_favorite,capabilities,supported_by";
+const FILE_WITH_FIELDS: &str = "categories,is_favorite,supported_by";
+const FAVORITES_WITH_FIELDS: &str = "categories,supported_by";
 
 fn normalize_items(items: &mut [FileItem]) {
     for item in items {
@@ -313,12 +314,18 @@ impl KDriveClient {
         order_by: Option<&str>,
         order_dir: Option<&str>,
     ) -> Result<PagedFiles, AppError> {
+        let is_favorites = endpoint == "files/favorites";
+        let with_fields = if is_favorites {
+            FAVORITES_WITH_FIELDS
+        } else {
+            FILE_WITH_FIELDS
+        };
         let mut active_limit = limit;
         loop {
             let mut req = self
                 .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/{endpoint}"))?
                 .query(&[
-                    ("with", FILE_WITH_FIELDS),
+                    ("with", with_fields),
                     ("limit", &active_limit.to_string()),
                 ]);
             if let Some(ob) = order_by {
@@ -335,6 +342,11 @@ impl KDriveClient {
             }
             match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
                 Ok((mut files, next_cursor, has_more)) => {
+                    if is_favorites {
+                        for item in &mut files {
+                            item.is_favorite = true;
+                        }
+                    }
                     normalize_items(&mut files);
                     return Ok(PagedFiles {
                         files,
@@ -1790,5 +1802,34 @@ mod tests {
             .unwrap();
         assert_eq!(page.files.len(), 1);
         assert_eq!(page.files[0].id, 5);
+    }
+
+    #[tokio::test]
+    async fn test_favorites_omits_capabilities_and_marks_items_favorite() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/favorites"))
+            .and(query_param("with", "categories,supported_by"))
+            .and(query_param("limit", "100"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [
+                    { "id": 8, "name": "Star.png", "type": "file", "supported_by": ["thumbnail"] }
+                ],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok-123".into())).unwrap();
+        let page = client
+            .list_special("files/favorites", None, 100, None, None)
+            .await
+            .unwrap();
+        assert_eq!(page.files.len(), 1);
+        assert!(page.files[0].is_favorite);
+        assert!(page.files[0].has_thumbnail);
     }
 }

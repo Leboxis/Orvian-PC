@@ -185,8 +185,11 @@ interface CachedViewEntry {
 
 const memoryViewCache = new Map<string, CachedViewEntry>();
 const inflightPrefetches = new Set<string>();
+const inflightSpecialPrefetches = new Map<string, Promise<PagedFiles | null>>();
 const MAX_MEMORY_VIEWS = 160;
 const VIEW_CACHE_TTL_MS = 45_000;
+const FAVORITES_INITIAL_LIMIT = 100;
+const FAVORITES_MORE_LIMIT = 200;
 const DEFAULT_ROOT_STORAGE_KEY = 'orvian:default-root';
 
 function cacheView(key: string, entry: Omit<CachedViewEntry, 'fetchedAt'>) {
@@ -243,6 +246,9 @@ function invalidateMemoryKeys(predicate: (key: string) => boolean) {
   }
   for (const key of Array.from(inflightPrefetches)) {
     if (predicate(key)) inflightPrefetches.delete(key);
+  }
+  for (const key of Array.from(inflightSpecialPrefetches.keys())) {
+    if (predicate(key)) inflightSpecialPrefetches.delete(key);
   }
 }
 
@@ -412,9 +418,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
 
   prefetchCommonViews: () => {
     const prefetchSpecial = (key: string, apiView: string, limit: number | null) => {
-      if (memoryViewCache.has(key) || inflightPrefetches.has(key)) return;
-      inflightPrefetches.add(key);
-      void api
+      if (memoryViewCache.has(key) || inflightSpecialPrefetches.has(key)) return;
+      const promise = api
         .listSpecialView(apiView, null, null, limit, false)
         .then((page) => {
           if (page?.files) {
@@ -425,15 +430,19 @@ export const useDriveStore = create<DriveState>((set, get) => ({
               hasMore: Boolean(page.has_more && page.cursor),
             });
           }
+          return page ?? null;
         })
-        .catch(() => {})
+        .catch(() => null)
         .finally(() => {
-          inflightPrefetches.delete(key);
+          if (inflightSpecialPrefetches.get(key) === promise) {
+            inflightSpecialPrefetches.delete(key);
+          }
         });
+      inflightSpecialPrefetches.set(key, promise);
     };
 
     prefetchSpecial('recents', 'recents', 24);
-    prefetchSpecial('favorites', 'favorites', 1000);
+    prefetchSpecial('favorites', 'favorites', FAVORITES_INITIAL_LIMIT);
   },
 
   openFolder: async (dirId, name, forceRefresh = false) => {
@@ -536,16 +545,20 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
     try {
       const apiView = view === 'categories' ? 'category' : view;
-      const limit = view === 'recents' ? 24 : 1000;
-      const page = await api.listSpecialView(
-        apiView,
-        categoryId,
-        null,
-        limit,
-        forceRefresh,
-        sortBy !== 'default' ? sortBy : null,
-        sortBy !== 'default' ? sortDir : null,
-      );
+      const limit =
+        view === 'recents' ? 24 : view === 'favorites' ? FAVORITES_INITIAL_LIMIT : 1000;
+      const pending = !forceRefresh ? inflightSpecialPrefetches.get(cacheKey) : undefined;
+      const page =
+        (pending ? await pending : null) ??
+        (await api.listSpecialView(
+          apiView,
+          categoryId,
+          null,
+          limit,
+          forceRefresh,
+          sortBy !== 'default' ? sortBy : null,
+          sortBy !== 'default' ? sortDir : null,
+        ));
       const raw = view === 'recents' ? (page?.files ?? []).slice(0, 24) : (page?.files ?? []);
       const files = view === 'recents' ? sortItems(raw, sortBy, sortDir) : raw;
       const hasMore = Boolean(page?.has_more && page?.cursor);
@@ -793,7 +806,15 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       if (view === 'recents') {
         page = await api.listSpecialView('recents', null, nextCursor, 24);
       } else if (view === 'favorites') {
-        page = await api.listSpecialView('favorites', null, nextCursor, 1000, false, ob, od);
+        page = await api.listSpecialView(
+          'favorites',
+          null,
+          nextCursor,
+          FAVORITES_MORE_LIMIT,
+          false,
+          ob,
+          od,
+        );
       } else if (view === 'trash') {
         const curTrashId = trashBreadcrumbs.at(-1)?.id ?? 0;
         page =
@@ -880,6 +901,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     if (opts?.fullReset) {
       memoryViewCache.clear();
       inflightPrefetches.clear();
+      inflightSpecialPrefetches.clear();
     } else {
       const curDir = get().breadcrumbs.at(-1)?.id;
       const destId = opts?.invalidateFolderId;
