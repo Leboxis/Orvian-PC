@@ -78,6 +78,10 @@ export function VideoPlayer({
   const isTranscodeStream = activeSrc.includes('mode=transcode');
 
   useEffect(() => {
+    const v = videoRef.current;
+    if (v) {
+      v.pause();
+    }
     setActiveSrc(src);
     setUsedFallback(false);
     setSeekOffset(0);
@@ -87,6 +91,16 @@ export function VideoPlayer({
     setPlaybackError(null);
     probedRef.current = null;
   }, [src]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    return () => {
+      if (!v) return;
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    };
+  }, []);
 
   // Fragmented MP4 produced by ffmpeg has no duration in its header: ask the proxy
   // to probe the source once so seeking works on transcoded containers.
@@ -288,10 +302,14 @@ export function VideoPlayer({
           }
         }}
         onLoadedMetadata={(e) => {
+          const v = e.currentTarget;
+          v.playbackRate = speed;
+          v.volume = volume;
+          v.muted = muted;
           // Transcode streams are fragmented: their duration is unknown or partial,
           // so the probed full duration stays authoritative.
           if (isTranscodeStream) return;
-          const d = e.currentTarget.duration;
+          const d = v.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
         onPlay={() => setPlaying(true)}

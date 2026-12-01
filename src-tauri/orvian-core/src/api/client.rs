@@ -259,6 +259,31 @@ impl KDriveClient {
         })
     }
 
+    pub async fn list_directory_light(
+        &self,
+        dir_id: u64,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<PagedFiles, AppError> {
+        let mut req = self
+            .authed(
+                Method::GET,
+                &format!("/3/drive/{DRIVE_ID}/files/{dir_id}/files"),
+            )?
+            .query(&[("limit", &limit.to_string())]);
+        if let Some(c) = cursor {
+            req = req.query(&[("cursor", c)]);
+        }
+        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
+            self.parse_envelope(req.send().await?).await?;
+        normalize_items(&mut files);
+        Ok(PagedFiles {
+            files,
+            cursor: next_cursor,
+            has_more,
+        })
+    }
+
     pub async fn get_file(&self, file_id: u64) -> Result<FileItem, AppError> {
         let resp = self
             .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/{file_id}"))?
@@ -1182,7 +1207,7 @@ impl KDriveClient {
             let page = match view {
                 "drive" => {
                     let did = dir_id.unwrap_or(1);
-                    self.list_directory(did, cursor.as_deref(), limit, "last_modified_at", "desc")
+                    self.list_directory_light(did, cursor.as_deref(), limit)
                         .await?
                 }
                 "recents" => self.list_recent_files(cursor.as_deref(), 100).await?,

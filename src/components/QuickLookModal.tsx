@@ -145,6 +145,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
         ) : info ? (
           <Suspense fallback={<IconLoader2 size={28} stroke={1.75} className="animate-spin text-white/70" />}>
           <VideoPlayer
+            key={item.id}
             src={needsTranscode ? info.transcode_url : info.media_url}
             fallbackSrc={needsTranscode ? undefined : info.transcode_url}
             title={item.name}

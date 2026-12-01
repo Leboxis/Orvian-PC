@@ -1084,9 +1084,37 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   openQuickLook: (quickLookId) => set({ quickLookId, quickLookAdHoc: null }),
 
   openRandomMedia: async () => {
-    const { view, breadcrumbs, rootFolder, activeCategoryId, searchQuery, pickingRandom } = get();
+    const {
+      view,
+      breadcrumbs,
+      rootFolder,
+      activeCategoryId,
+      searchQuery,
+      pickingRandom,
+      items,
+      hasMore,
+      quickLookId,
+    } = get();
     if (pickingRandom) return;
     if (view === 'categories' && activeCategoryId == null) return;
+
+    if (!hasMore && items.length > 0) {
+      const media = items.filter((i) => {
+        const t = classifyFileFilterType(i);
+        return t === 'image' || t === 'video';
+      });
+      const basePool = media.length > 0 ? media : items.filter((i) => i.type !== 'dir');
+      if (basePool.length > 0) {
+        const pool =
+          basePool.length > 1 && quickLookId != null
+            ? basePool.filter((i) => i.id !== quickLookId)
+            : basePool;
+        const picked = pool[Math.floor(Math.random() * pool.length)];
+        set({ quickLookId: picked.id, quickLookAdHoc: picked });
+        return;
+      }
+    }
+
     set({ pickingRandom: true });
     try {
       const apiView = view === 'categories' ? 'category' : view;
