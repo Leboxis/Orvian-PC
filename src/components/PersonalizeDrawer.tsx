@@ -1,12 +1,30 @@
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { IconDownload, IconFolder, IconFolderFilled, IconRefresh, IconTrash, IconX } from '@tabler/icons-react';
-import { motion } from 'motion/react';
+import { IconFolderFilled, IconTrash } from '@tabler/icons-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { formatBytes } from '../lib/format';
 import { usePrefsStore } from '../stores/prefsStore';
 import { useUpdateStore } from '../stores/updateStore';
+import { StackPanel, type StackPage } from './StackPanel';
 
 const ACCENTS = ['#FF007A', '#389BFF', '#10B981', '#8B5CF6', '#E85D22'];
+
+const THEME_LABELS: Record<string, string> = {
+  dark: 'Sombre',
+  light: 'Clair',
+  system: 'Système',
+};
+
+const ACTION_LABELS: Record<string, string> = {
+  quicklook: 'QuickLook',
+  download_open: 'Windows',
+};
+
+const CONFLICT_LABELS: Record<string, string> = {
+  rename: 'Renommer',
+  version: 'Version',
+  error: 'Erreur',
+};
 
 export const PersonalizeDrawer = memo(function PersonalizeDrawer() {
   const open = usePrefsStore((s) => s.personalizeOpen);
@@ -29,6 +47,17 @@ function PersonalizeDrawerContent() {
   const updateProgress = useUpdateStore((s) => s.progress);
   const checkForUpdate = useUpdateStore((s) => s.checkForUpdate);
   const installAndRestart = useUpdateStore((s) => s.installAndRestart);
+  const reducedMotion = useReducedMotion();
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [setOpen]);
 
   const pickDownloadDir = async () => {
     const dir = await openDialog({ directory: true, multiple: false });
@@ -37,353 +66,444 @@ function PersonalizeDrawerContent() {
     }
   };
 
-  return (
-    <div
-      onClick={() => setOpen(false)}
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex justify-end"
-    >
-      <motion.aside
-        initial={{ x: 380, opacity: 0.7 }}
-        animate={{ x: 0, opacity: 1 }}
-        transition={{ type: 'spring', stiffness: 400, damping: 36 }}
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md h-full bg-sidebar border-l border-border-default flex flex-col overflow-hidden shadow-2xl"
-      >
-        <div className="h-14 px-5 border-b border-border-subtle flex items-center justify-between shrink-0">
-          <div>
-            <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
-              Personnaliser Orvian
-            </h2>
-            <p className="text-[11.5px] text-ink-muted tabular-data">kDrive 871043</p>
-          </div>
-          <button
-            type="button"
-            aria-label="Fermer les réglages"
-            onClick={() => setOpen(false)}
-            className="w-8 h-8 rounded-[9px] bg-surface border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink cursor-pointer"
-          >
-            <IconX size={16} stroke={1.75} />
-          </button>
-        </div>
+  const updateDetail =
+    updateStatus === 'checking'
+      ? 'Vérification…'
+      : updateStatus === 'available'
+        ? `v${updateVersion} dispo`
+        : updateStatus === 'downloading'
+          ? `${updateProgress ?? 0}%`
+          : updateStatus === 'installing'
+            ? 'Installation…'
+            : updateStatus === 'up-to-date'
+              ? 'À jour'
+              : updateStatus === 'error'
+                ? 'Erreur'
+                : 'GitHub Releases';
 
-        <div className="flex-1 overflow-y-auto p-5 space-y-6">
-          <section className="space-y-2.5">
-            <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
-              Thème
-            </h3>
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { id: 'dark', label: 'Sombre' },
-                { id: 'light', label: 'Clair' },
-                { id: 'system', label: 'Système' },
-              ].map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => void updatePrefs({ theme: t.id })}
-                  className={`h-9 rounded-[10px] text-[13px] font-medium border transition-colors cursor-pointer ${
-                    prefs.theme === t.id
-                      ? 'bg-surface-active border-[var(--user-accent)] text-ink'
-                      : 'bg-surface border-border-subtle text-ink-secondary hover:text-ink'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </section>
+  const downloadDirName = prefs.download_dir
+    ? prefs.download_dir.replace(/\\/g, '/').split('/').filter(Boolean).pop() || prefs.download_dir
+    : 'Par défaut';
 
-          <section className="space-y-2.5">
-            <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
-              Couleur d&apos;accent
-            </h3>
-            <div className="flex items-center gap-2.5">
-              {ACCENTS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  aria-label={`Accent ${hex}`}
-                  onClick={() => void updatePrefs({ accent: hex })}
-                  className={`w-7 h-7 rounded-full cursor-pointer transition-transform active:scale-90 ${
-                    prefs.accent.toLowerCase() === hex.toLowerCase()
-                      ? 'ring-2 ring-offset-2 ring-offset-[var(--bg-sidebar)] ring-white'
-                      : ''
-                  }`}
-                  style={{ backgroundColor: hex }}
+  const pages: Record<string, StackPage> = {
+    settings: {
+      title: 'Réglages',
+      sections: [
+        {
+          rows: [
+            {
+              id: 'appearance',
+              label: 'Apparence',
+              detail: THEME_LABELS[prefs.theme] ?? prefs.theme,
+              trailing: (
+                <span
+                  aria-hidden="true"
+                  className="w-3 h-3 rounded-full border border-border-default shrink-0"
+                  style={{ backgroundColor: prefs.accent }}
                 />
-              ))}
-              <input
-                type="color"
-                aria-label="Couleur d'accent personnalisée"
-                value={prefs.accent}
-                onChange={(e) => void updatePrefs({ accent: e.target.value })}
-                className="w-7 h-7 rounded-full bg-transparent border border-border-default cursor-pointer"
-              />
-            </div>
-          </section>
+              ),
+              to: 'appearance',
+            },
+            {
+              id: 'grid',
+              label: 'Grille & Cartes',
+              detail: `${prefs.card_width}px · ${prefs.card_aspect}`,
+              to: 'grid',
+            },
+            ...(pinnedSpaces.length > 0
+              ? [
+                  {
+                    id: 'spaces',
+                    label: 'Espaces épinglés',
+                    detail: String(pinnedSpaces.length),
+                    to: 'spaces',
+                  },
+                ]
+              : []),
+          ],
+        },
+        {
+          rows: [
+            {
+              id: 'behavior',
+              label: 'Comportement',
+              detail: ACTION_LABELS[prefs.double_click_action] ?? 'QuickLook',
+              to: 'behavior',
+            },
+            {
+              id: 'cache',
+              label: 'Cache & Stockage',
+              detail: formatBytes(cacheStats.disk_bytes),
+              to: 'cache',
+            },
+          ],
+        },
+        {
+          rows: [
+            {
+              id: 'updates',
+              label: 'Mises à jour',
+              detail: updateDetail,
+              to: 'updates',
+            },
+          ],
+          footer: 'Orvian · kDrive 871043',
+        },
+      ],
+    },
 
-          <section className="space-y-3">
-            <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
-              Grille & Cartes
-            </h3>
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-[12.5px] text-ink-secondary">
-                <span>Largeur des cartes</span>
-                <span className="tabular-data text-ink">{prefs.card_width}px</span>
-              </div>
-              <input
-                type="range"
-                aria-label="Taille des cartes de la grille"
-                min={140}
-                max={360}
-                step={4}
-                value={prefs.card_width}
-                onChange={(e) => setCardWidthLive(Number(e.target.value))}
-                onPointerUp={(e) =>
-                  void updatePrefs({ card_width: Number((e.target as HTMLInputElement).value) })
-                }
-                onKeyUp={(e) =>
-                  void updatePrefs({ card_width: Number((e.target as HTMLInputElement).value) })
-                }
-                className="w-full accent-[var(--user-accent)] cursor-pointer"
-              />
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-[13px] text-ink-secondary">Format miniature</span>
-              <div className="flex gap-1.5">
-                {(['4:3', '16:10', '1:1'] as const).map((ratio) => (
-                  <button
-                    key={ratio}
-                    type="button"
-                    onClick={() => void updatePrefs({ card_aspect: ratio })}
-                    className={`h-7 px-3 rounded-[8px] text-[12px] font-medium border cursor-pointer ${
-                      prefs.card_aspect === ratio
-                        ? 'bg-surface-active border-[var(--user-accent)] text-ink'
-                        : 'bg-surface border-border-subtle text-ink-secondary'
-                    }`}
-                  >
-                    {ratio}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="text-[13px] text-ink-secondary">Vue par défaut</span>
-              <div className="flex gap-1.5">
-                {(
-                  [
-                    ['grid', 'Grille'],
-                    ['list', 'Liste'],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => void updatePrefs({ default_view: mode })}
-                    className={`h-7 px-3 rounded-[8px] text-[12px] font-medium border cursor-pointer ${
-                      prefs.default_view === mode
-                        ? 'bg-surface-active border-[var(--user-accent)] text-ink'
-                        : 'bg-surface border-border-subtle text-ink-secondary'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2 pt-1">
-              {(
-                [
-                  ['show_size', 'Afficher la taille'],
-                  ['show_categories', 'Afficher les badges de catégories'],
-                  ['show_extension', 'Afficher le badge d’extension'],
-                ] as const
-              ).map(([key, label]) => (
-                <label
-                  key={key}
-                  className="flex items-center justify-between text-[13px] text-ink-secondary cursor-pointer"
-                >
-                  <span>{label}</span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(prefs[key])}
-                    onChange={(e) => void updatePrefs({ [key]: e.target.checked })}
-                    className="w-4 h-4 accent-[var(--user-accent)] rounded-[4px]"
-                  />
-                </label>
-              ))}
-            </div>
-          </section>
-
-          {pinnedSpaces.length > 0 && (
-            <section className="space-y-2.5">
-              <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
-                Espaces épinglés
-              </h3>
-              <div className="space-y-1.5">
-                {pinnedSpaces.map((sp) => (
-                  <div
-                    key={sp.folder_id}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] bg-surface border border-border-subtle"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <IconFolderFilled size={16} style={{ color: sp.color }} />
-                      <span className="text-[13px] text-ink truncate">{sp.label}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <input
-                        type="color"
-                        aria-label={`Couleur ${sp.label}`}
-                        value={sp.color}
-                        onChange={(e) => {
-                          const next = pinnedSpaces.map((item) =>
-                            item.folder_id === sp.folder_id
-                              ? { ...item, color: e.target.value }
-                              : item,
-                          );
-                          void savePinnedSpaces(next);
-                        }}
-                        className="w-5 h-5 rounded-full bg-transparent cursor-pointer"
-                      />
+    appearance: {
+      title: 'Apparence',
+      sections: [
+        {
+          title: 'Thème',
+          rows: (
+            [
+              ['dark', 'Sombre'],
+              ['light', 'Clair'],
+              ['system', 'Système'],
+            ] as const
+          ).map(([id, label]) => ({
+            id: `theme-${id}`,
+            label,
+            selected: prefs.theme === id,
+            onSelect: () => void updatePrefs({ theme: id }),
+          })),
+        },
+        {
+          title: "Couleur d'accent",
+          rows: [
+            {
+              id: 'accent-swatches',
+              label: "Couleur d'accent",
+              content: (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    {ACCENTS.map((hex) => (
                       <button
+                        key={hex}
                         type="button"
-                        aria-label={`Retirer ${sp.label}`}
-                        onClick={() => void unpinFolder(sp.folder_id)}
-                        className="text-ink-muted hover:text-rose-400 cursor-pointer"
-                      >
-                        <IconTrash size={14} stroke={1.75} />
-                      </button>
-                    </div>
+                        aria-label={`Accent ${hex}`}
+                        onClick={() => void updatePrefs({ accent: hex })}
+                        className={`w-7 h-7 rounded-full cursor-pointer transition-transform active:scale-90 ${
+                          prefs.accent.toLowerCase() === hex.toLowerCase()
+                            ? 'ring-2 ring-offset-2 ring-offset-[var(--bg-tray)] ring-white'
+                            : ''
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    ))}
                   </div>
-                ))}
-              </div>
-            </section>
-          )}
+                  <input
+                    type="color"
+                    aria-label="Couleur d'accent personnalisée"
+                    value={prefs.accent}
+                    onChange={(e) => void updatePrefs({ accent: e.target.value })}
+                    className="w-7 h-7 rounded-full bg-transparent border border-border-default cursor-pointer"
+                  />
+                </div>
+              ),
+            },
+          ],
+        },
+      ],
+    },
 
-          <section className="space-y-3">
-            <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
-              Comportement & Cache
-            </h3>
+    grid: {
+      title: 'Grille & Cartes',
+      sections: [
+        {
+          title: 'Largeur des cartes',
+          rows: [
+            {
+              id: 'card-width',
+              label: 'Largeur des cartes',
+              content: (
+                <div className="space-y-2">
+                  <div className="flex justify-between text-[12.5px] text-ink-secondary">
+                    <span>Largeur</span>
+                    <span className="tabular-data text-ink font-medium">{prefs.card_width}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Taille des cartes de la grille"
+                    min={140}
+                    max={360}
+                    step={4}
+                    value={prefs.card_width}
+                    onChange={(e) => setCardWidthLive(Number(e.target.value))}
+                    onPointerUp={(e) =>
+                      void updatePrefs({ card_width: Number((e.target as HTMLInputElement).value) })
+                    }
+                    onKeyUp={(e) =>
+                      void updatePrefs({ card_width: Number((e.target as HTMLInputElement).value) })
+                    }
+                    className="w-full accent-[var(--user-accent)] cursor-pointer"
+                  />
+                </div>
+              ),
+            },
+          ],
+        },
+        {
+          title: 'Format miniature',
+          rows: (['4:3', '16:10', '1:1'] as const).map((ratio) => ({
+            id: `aspect-${ratio}`,
+            label: ratio,
+            selected: prefs.card_aspect === ratio,
+            onSelect: () => void updatePrefs({ card_aspect: ratio }),
+          })),
+        },
+        {
+          title: 'Vue par défaut',
+          rows: (
+            [
+              ['grid', 'Grille'],
+              ['list', 'Liste'],
+            ] as const
+          ).map(([mode, label]) => ({
+            id: `view-${mode}`,
+            label,
+            selected: prefs.default_view === mode,
+            onSelect: () => void updatePrefs({ default_view: mode }),
+          })),
+        },
+        {
+          title: 'Affichage sur les cartes',
+          rows: [
+            {
+              id: 'show-size',
+              label: 'Afficher la taille',
+              checked: Boolean(prefs.show_size),
+              onSelect: () => void updatePrefs({ show_size: !prefs.show_size }),
+            },
+            {
+              id: 'show-categories',
+              label: 'Badges de catégories',
+              checked: Boolean(prefs.show_categories),
+              onSelect: () => void updatePrefs({ show_categories: !prefs.show_categories }),
+            },
+            {
+              id: 'show-extension',
+              label: "Badge d'extension",
+              checked: Boolean(prefs.show_extension),
+              onSelect: () => void updatePrefs({ show_extension: !prefs.show_extension }),
+            },
+          ],
+        },
+      ],
+    },
 
-            <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
-              <span>Action au clic sur un fichier</span>
-              <select
-                value={prefs.double_click_action}
-                onChange={(e) => void updatePrefs({ double_click_action: e.target.value })}
-                className="h-9 px-2.5 rounded-[10px] bg-surface border border-border-default text-[13px] text-ink"
-              >
-                <option value="quicklook">Aperçu rapide intégré (QuickLook)</option>
-                <option value="download_open">Télécharger & Ouvrir dans Windows</option>
-              </select>
-            </label>
-
-            <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
-              <span>Politique en cas de doublon à l&apos;upload</span>
-              <select
-                aria-label="Politique en cas de doublon"
-                value={prefs.conflict_policy}
-                onChange={(e) => void updatePrefs({ conflict_policy: e.target.value })}
-                className="h-9 px-2.5 rounded-[10px] bg-surface border border-border-default text-[13px] text-ink"
-              >
-                <option value="rename">Renommer automatiquement (recommandé)</option>
-                <option value="version">Créer une nouvelle version</option>
-                <option value="error">Ignorer / Signaler une erreur</option>
-              </select>
-            </label>
-
-            <div className="flex items-center justify-between gap-2 rounded-[10px] bg-surface border border-border-subtle p-3">
-              <div className="min-w-0">
-                <div className="text-[12.5px] text-ink font-medium">Dossier de téléchargement</div>
-                <div className="text-[11.5px] text-ink-muted truncate">
-                  {prefs.download_dir || 'Téléchargements Windows par défaut'}
+    spaces: {
+      title: 'Espaces épinglés',
+      sections: [
+        {
+          rows: pinnedSpaces.map((sp) => ({
+            id: `space-${sp.folder_id}`,
+            label: sp.label,
+            content: (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <IconFolderFilled size={16} style={{ color: sp.color }} className="shrink-0" />
+                  <span className="text-[13.5px] text-ink truncate">{sp.label}</span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <input
+                    type="color"
+                    aria-label={`Couleur ${sp.label}`}
+                    value={sp.color}
+                    onChange={(e) => {
+                      const next = pinnedSpaces.map((item) =>
+                        item.folder_id === sp.folder_id
+                          ? { ...item, color: e.target.value }
+                          : item,
+                      );
+                      void savePinnedSpaces(next);
+                    }}
+                    className="w-5 h-5 rounded-full bg-transparent cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    aria-label={`Retirer ${sp.label}`}
+                    onClick={() => void unpinFolder(sp.folder_id)}
+                    className="text-ink-muted hover:text-rose-400 cursor-pointer"
+                  >
+                    <IconTrash size={14} stroke={1.75} />
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => void pickDownloadDir()}
-                className="h-8 px-2.5 rounded-[8px] bg-tray border border-border-default text-[12px] text-ink-secondary hover:text-ink flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                <IconFolder size={13} stroke={1.75} />
-                Choisir
-              </button>
-            </div>
+            ),
+          })),
+        },
+      ],
+    },
 
-            <div className="rounded-[10px] bg-surface border border-border-subtle p-3 space-y-2.5">
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="text-ink font-medium">Cache miniatures Rust</span>
-                <span className="text-ink-secondary tabular-data">
-                  {formatBytes(cacheStats.disk_bytes)} / {prefs.thumb_cache_mb} Mo
-                </span>
-              </div>
-              <input
-                type="range"
-                min={256}
-                max={4096}
-                step={256}
-                value={prefs.thumb_cache_mb}
-                onChange={(e) => void updatePrefs({ thumb_cache_mb: Number(e.target.value) })}
-                className="w-full accent-[var(--user-accent)] cursor-pointer"
-              />
-              <button
-                type="button"
-                onClick={() => void clearThumbCache()}
-                className="w-full h-8 rounded-[8px] bg-tray border border-border-default hover:border-border-strong text-[12.5px] text-ink-secondary hover:text-ink transition-colors cursor-pointer"
-              >
-                Vider le cache
-              </button>
-            </div>
+    behavior: {
+      title: 'Comportement',
+      sections: [
+        {
+          title: 'Action au clic sur un fichier',
+          rows: (
+            [
+              ['quicklook', 'Aperçu rapide intégré (QuickLook)'],
+              ['download_open', 'Télécharger & Ouvrir dans Windows'],
+            ] as const
+          ).map(([val, label]) => ({
+            id: `click-${val}`,
+            label,
+            selected: prefs.double_click_action === val,
+            onSelect: () => void updatePrefs({ double_click_action: val }),
+          })),
+        },
+        {
+          title: "Doublon à l'upload",
+          rows: [
+            {
+              id: 'conflict-sub',
+              label: 'Politique de conflit',
+              detail: CONFLICT_LABELS[prefs.conflict_policy] ?? prefs.conflict_policy,
+              to: 'conflict',
+            },
+          ],
+        },
+        {
+          title: 'Téléchargements',
+          rows: [
+            {
+              id: 'download-dir',
+              label: 'Dossier de destination',
+              detail: downloadDirName,
+              onSelect: () => void pickDownloadDir(),
+            },
+          ],
+          footer: prefs.download_dir || 'Utilise le dossier Téléchargements Windows par défaut.',
+        },
+      ],
+    },
 
-            <div className="rounded-[10px] bg-surface border border-border-subtle p-3 space-y-2">
-              <div className="flex items-center justify-between text-[12.5px]">
-                <span className="text-ink font-medium">Mises à jour</span>
-                <span className="text-[11.5px] text-ink-muted">
-                  {updateStatus === 'checking'
-                    ? 'Vérification…'
-                    : updateStatus === 'available'
-                      ? `v${updateVersion} disponible`
-                      : updateStatus === 'downloading'
-                        ? `Téléchargement${updateProgress != null ? ` ${updateProgress}%` : '…'}`
-                        : updateStatus === 'installing'
-                          ? 'Installation…'
-                          : updateStatus === 'up-to-date'
-                            ? 'À jour'
-                            : updateStatus === 'error'
-                              ? 'Erreur'
-                              : 'GitHub Releases'}
-                </span>
-              </div>
-              {updateStatus === 'available' ? (
-                <button
-                  type="button"
-                  onClick={() => void installAndRestart()}
-                  style={{ backgroundColor: 'var(--user-accent)' }}
-                  className="w-full h-8 rounded-[8px] text-[12.5px] font-medium text-white flex items-center justify-center gap-1.5 hover:opacity-90 cursor-pointer"
-                >
-                  <IconDownload size={13.5} stroke={2} />
-                  Installer v{updateVersion} et redémarrer
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={
+    conflict: {
+      title: 'Politique de conflit',
+      sections: [
+        {
+          rows: (
+            [
+              ['rename', 'Renommer automatiquement'],
+              ['version', 'Créer une nouvelle version'],
+              ['error', 'Ignorer / Signaler une erreur'],
+            ] as const
+          ).map(([val, label]) => ({
+            id: `conflict-${val}`,
+            label,
+            selected: prefs.conflict_policy === val,
+            onSelect: () => void updatePrefs({ conflict_policy: val }),
+          })),
+          footer: "Définit le comportement lorsqu'un fichier du même nom existe déjà dans le dossier.",
+        },
+      ],
+    },
+
+    cache: {
+      title: 'Cache & Stockage',
+      sections: [
+        {
+          title: 'Cache miniatures Rust',
+          rows: [
+            {
+              id: 'cache-usage',
+              label: 'Espace utilisé',
+              detail: `${formatBytes(cacheStats.disk_bytes)} / ${prefs.thumb_cache_mb} Mo`,
+            },
+            {
+              id: 'cache-limit',
+              label: 'Limite du cache',
+              content: (
+                <div className="space-y-2">
+                  <div className="flex justify-between text-[12.5px] text-ink-secondary">
+                    <span>Limite maximale</span>
+                    <span className="tabular-data text-ink font-medium">
+                      {prefs.thumb_cache_mb} Mo
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Limite du cache miniatures"
+                    min={256}
+                    max={4096}
+                    step={256}
+                    value={prefs.thumb_cache_mb}
+                    onChange={(e) => void updatePrefs({ thumb_cache_mb: Number(e.target.value) })}
+                    className="w-full accent-[var(--user-accent)] cursor-pointer"
+                  />
+                </div>
+              ),
+            },
+          ],
+        },
+        {
+          rows: [
+            {
+              id: 'clear-cache',
+              label: 'Vider le cache',
+              tone: 'danger',
+              onSelect: () => void clearThumbCache(),
+            },
+          ],
+        },
+      ],
+    },
+
+    updates: {
+      title: 'Mises à jour',
+      sections: [
+        {
+          rows: [
+            {
+              id: 'update-status',
+              label: 'Statut',
+              detail: updateDetail,
+            },
+            updateStatus === 'available'
+              ? {
+                  id: 'install-update',
+                  label: `Installer v${updateVersion} et redémarrer`,
+                  onSelect: () => void installAndRestart(),
+                }
+              : {
+                  id: 'check-update',
+                  label: 'Vérifier les mises à jour',
+                  disabled:
                     updateStatus === 'checking' ||
                     updateStatus === 'downloading' ||
-                    updateStatus === 'installing'
-                  }
-                  onClick={() => void checkForUpdate(false)}
-                  className="w-full h-8 rounded-[8px] bg-tray border border-border-default hover:border-border-strong text-[12.5px] text-ink-secondary hover:text-ink transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                >
-                  <IconRefresh size={13.5} stroke={1.75} />
-                  Vérifier les mises à jour
-                </button>
-              )}
-            </div>
-          </section>
-        </div>
-      </motion.aside>
-    </div>
+                    updateStatus === 'installing',
+                  onSelect: () => void checkForUpdate(false),
+                },
+          ],
+          footer: 'Mises à jour signées vérifiées via GitHub Releases.',
+        },
+      ],
+    },
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: reducedMotion ? 0 : 0.16 }}
+      onClick={() => setOpen(false)}
+      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[3px] flex items-center justify-center p-4"
+    >
+      <motion.div
+        initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={
+          reducedMotion
+            ? { duration: 0.1 }
+            : { type: 'spring', stiffness: 440, damping: 34 }
+        }
+        className="w-full max-w-[400px]"
+      >
+        <StackPanel pages={pages} root="settings" onClose={() => setOpen(false)} />
+      </motion.div>
+    </motion.div>
   );
 }

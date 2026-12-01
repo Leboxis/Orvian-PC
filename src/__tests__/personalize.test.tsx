@@ -15,7 +15,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 import { PersonalizeDrawer } from '../components/PersonalizeDrawer';
 import { DEFAULT_PREFS, usePrefsStore } from '../stores/prefsStore';
 
-describe('Task 9: PersonalizeDrawer', () => {
+describe('Task 9: PersonalizeDrawer (StackPanel)', () => {
   beforeEach(() => {
     invokeMock.mockReset();
     invokeMock.mockResolvedValue(null);
@@ -27,9 +27,10 @@ describe('Task 9: PersonalizeDrawer', () => {
     });
   });
 
-  it('toggling Light theme updates data-theme attribute and persists via save_preferences', async () => {
+  it('drilling into Apparence and toggling Light theme updates data-theme and persists', async () => {
     render(<PersonalizeDrawer />);
-    fireEvent.click(screen.getByRole('button', { name: /Clair/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Apparence/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Clair$/i }));
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith(
@@ -42,12 +43,23 @@ describe('Task 9: PersonalizeDrawer', () => {
   });
 
   it('changing accent color, aspect ratio, and conflict policy persists via save_preferences', async () => {
-    render(<PersonalizeDrawer />);
+    const { unmount } = render(<PersonalizeDrawer />);
+    fireEvent.click(screen.getByRole('button', { name: /Apparence/i }));
     fireEvent.click(screen.getByRole('button', { name: /Accent #389BFF/i }));
+    unmount();
+
+    const { unmount: unmount2 } = render(<PersonalizeDrawer />);
+    fireEvent.click(screen.getByRole('button', { name: /Grille & Cartes/i }));
     fireEvent.click(screen.getByRole('button', { name: '1:1' }));
-    fireEvent.change(screen.getByLabelText(/Politique en cas de doublon/i), {
-      target: { value: 'version' },
+    unmount2();
+
+    render(<PersonalizeDrawer />);
+    fireEvent.click(screen.getByRole('button', { name: /Comportement/i }));
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole('button', { name: /Politique de conflit/i }));
+      expect(screen.getByRole('button', { name: /Créer une nouvelle version/i })).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole('button', { name: /Créer une nouvelle version/i }));
 
     await waitFor(() => {
       expect(usePrefsStore.getState().prefs.accent).toBe('#389BFF');
@@ -56,7 +68,7 @@ describe('Task 9: PersonalizeDrawer', () => {
     });
   });
 
-  it('clicking Vider le cache calls clear_thumb_cache and refreshes stats', async () => {
+  it('drilling into Cache & Stockage and clicking Vider le cache calls clear_thumb_cache', async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'clear_thumb_cache') return 1024;
       if (cmd === 'get_cache_stats') return { disk_bytes: 0, limit_mb: 512 };
@@ -64,6 +76,7 @@ describe('Task 9: PersonalizeDrawer', () => {
     });
 
     render(<PersonalizeDrawer />);
+    fireEvent.click(screen.getByRole('button', { name: /Cache & Stockage/i }));
     fireEvent.click(screen.getByRole('button', { name: /Vider le cache/i }));
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('clear_thumb_cache');
