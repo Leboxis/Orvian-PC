@@ -18,6 +18,7 @@ pub const CHUNK_SIZE: usize = 8 * 1024 * 1024;
 const CHUNK_MAX_ATTEMPTS: u32 = 3;
 const MAX_CONCURRENT_FILES: usize = 3;
 const MAX_CONCURRENT_CHUNKS: usize = 4;
+const PROGRESS_EMIT_INTERVAL_MS: u64 = 60;
 
 fn file_last_modified_secs(path: &Path) -> i64 {
     std::fs::metadata(path)
@@ -49,6 +50,8 @@ pub enum TransferEvent {
         name: String,
         kind: String,
         total: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        local_path: Option<String>,
     },
     Progress {
         id: String,
@@ -285,6 +288,7 @@ impl TransferManager {
                 name: label,
                 kind: "upload".into(),
                 total: 0,
+                local_path: None,
             });
             return Ok(());
         }
@@ -327,6 +331,7 @@ impl TransferManager {
                     name: name.clone(),
                     kind: "upload".into(),
                     total: size,
+                    local_path: Some(abs_path.to_string_lossy().to_string()),
                 });
 
                 let file_loaded = Arc::new(AtomicU64::new(0));
@@ -340,6 +345,8 @@ impl TransferManager {
                         let progress_name = name.clone();
                         let loaded_ref = file_loaded.clone();
                         let last_sent = Arc::new(AtomicU64::new(0));
+                        let start_instant = std::time::Instant::now();
+                        let last_emit_ms = Arc::new(AtomicU64::new(0));
                         let direct_res = tokio::select! {
                             _ = file_cancel.cancelled() => return Err(AppError::Cancelled),
                             r = client.upload_direct_stream(
@@ -353,13 +360,26 @@ impl TransferManager {
                                     let prev = last_sent.swap(sent, Ordering::Relaxed);
                                     let delta = sent.saturating_sub(prev);
                                     let cur = loaded_ref.fetch_add(delta, Ordering::Relaxed) + delta;
-                                    (progress_emit.as_ref())(TransferEvent::Progress {
-                                        id: progress_id.clone(),
-                                        name: progress_name.clone(),
-                                        kind: "upload".into(),
-                                        loaded: cur.min(size.saturating_sub(1)),
-                                        total: size,
-                                    });
+                                    let elapsed_ms = start_instant.elapsed().as_millis() as u64;
+                                    let prev_emit = last_emit_ms.load(Ordering::Relaxed);
+                                    if elapsed_ms.saturating_sub(prev_emit) >= PROGRESS_EMIT_INTERVAL_MS
+                                        && last_emit_ms
+                                            .compare_exchange(
+                                                prev_emit,
+                                                elapsed_ms,
+                                                Ordering::Relaxed,
+                                                Ordering::Relaxed,
+                                            )
+                                            .is_ok()
+                                    {
+                                        (progress_emit.as_ref())(TransferEvent::Progress {
+                                            id: progress_id.clone(),
+                                            name: progress_name.clone(),
+                                            kind: "upload".into(),
+                                            loaded: cur.min(size.saturating_sub(1)),
+                                            total: size,
+                                        });
+                                    }
                                 },
                             ) => r,
                         };
@@ -652,6 +672,7 @@ impl TransferManager {
             name: out_name.clone(),
             kind: "download".into(),
             total,
+            local_path: None,
         });
 
         let mut target_path = dest_dir.join(&out_name);
@@ -685,7 +706,7 @@ impl TransferManager {
                 let bytes = chunk?;
                 file.write_all(&bytes).await?;
                 loaded += bytes.len() as u64;
-                if last_emit.elapsed().as_millis() >= 16 {
+                if last_emit.elapsed().as_millis() as u64 >= PROGRESS_EMIT_INTERVAL_MS {
                     last_emit = std::time::Instant::now();
                     emit(TransferEvent::Progress {
                         id: transfer_id.into(),

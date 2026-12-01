@@ -119,7 +119,10 @@ export interface TrashCount {
 }
 
 export type TransferEvent =
-  | { event: 'Started'; data: { id: string; name: string; kind: string; total: number } }
+  | {
+      event: 'Started';
+      data: { id: string; name: string; kind: string; total: number; local_path?: string | null };
+    }
   | { event: 'Progress'; data: { id: string; name: string; kind: string; loaded: number; total: number } }
   | { event: 'Completed'; data: { id: string; saved_path: string | null } }
   | { event: 'Failed'; data: { id: string; error: string } }

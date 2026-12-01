@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { IconCheck, IconX } from '@tabler/icons-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { classifyPreview, formatBytes, getExtension } from '../lib/format';
@@ -9,6 +9,7 @@ const localThumbCache = new Map<string, string | null>();
 const MAX_CONCURRENT_UPLOAD_CARDS = 3;
 
 function resolveLocalPath(tx: ActiveTransfer): string | null {
+  if (tx.localPath) return tx.localPath;
   const paths = tx.localPaths;
   if (!paths || paths.length === 0) return null;
   const target = tx.name.toLowerCase();
@@ -131,11 +132,12 @@ const TransferAttachmentCard = memo(function TransferAttachmentCard({
   const isDone = tx.status === 'completed';
   const isFailed = tx.status === 'failed' || tx.status === 'cancelled';
   const indeterminate = tx.status === 'running' && tx.total === 0;
-  const pct = isDone
-    ? 100
+  const ratio = isDone
+    ? 1
     : tx.total > 0
-      ? Math.min(100, Math.round((tx.loaded / tx.total) * 100))
+      ? Math.min(1, Math.max(0, tx.loaded / tx.total))
       : 0;
+  const pct = Math.round(ratio * 100);
   const speedText = tx.status === 'running' ? formatSpeed(tx.speedBps) : null;
   const sizeText = tx.total > 0 ? formatBytes(tx.total) : null;
   const palette = badgePalette(tx.name);
@@ -159,106 +161,110 @@ const TransferAttachmentCard = memo(function TransferAttachmentCard({
 
   return (
     <motion.div
-      layout
       data-testid="transfer-toast"
       title={tx.error ? `${tx.name} — ${tx.error}` : tx.name}
-      initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96 }}
-      animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+      initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96, height: 0 }}
+      animate={{ opacity: 1, y: 0, scale: 1, height: 'auto' }}
+      exit={
+        reducedMotion
+          ? { opacity: 0 }
+          : { opacity: 0, scale: 0.95, height: 0, transition: { duration: 0.2, ease: [0.23, 1, 0.32, 1] } }
+      }
       transition={
         reducedMotion
-          ? { duration: 0.12 }
-          : { type: 'spring', stiffness: 460, damping: 34 }
+          ? { duration: 0.1 }
+          : { duration: 0.24, ease: [0.23, 1, 0.32, 1] }
       }
-      className={`group relative overflow-hidden rounded-[16px] bg-surface/95 backdrop-blur-md border shadow-[var(--shadow-popover)] pl-2.5 pr-2.5 pt-2 pb-2.5 flex items-center gap-3 w-[290px] ${
-        isFailed ? 'border-rose-500/40' : 'border-border-default'
-      }`}
+      className="overflow-hidden w-[290px] pt-2 first:pt-0"
     >
-      {/* Thumbnail or KokonutUI folded-corner document badge */}
-      <div className="relative w-10 h-10 rounded-[10px] overflow-hidden shrink-0 flex items-center justify-center">
-        {activeThumb ? (
-          <img
-            src={activeThumb}
-            alt={tx.name}
-            onError={() => setImgErr(true)}
-            className="w-full h-full object-cover"
-          />
-        ) : (
-          <div
-            style={{ backgroundColor: palette.bg }}
-            className="relative w-full h-full flex items-end justify-center pb-1.5"
-          >
-            <span
-              aria-hidden="true"
-              style={{ backgroundColor: palette.fold }}
-              className="absolute top-0 right-0 w-3 h-3 rounded-bl-[4px]"
+      <div
+        className={`relative overflow-hidden rounded-[16px] bg-surface border shadow-[var(--shadow-popover)] pl-2.5 pr-2.5 pt-2 pb-2.5 flex items-center gap-3 ${
+          isFailed ? 'border-rose-500/40' : 'border-border-default'
+        }`}
+      >
+        <div className="relative w-10 h-10 rounded-[10px] overflow-hidden shrink-0 flex items-center justify-center bg-tray">
+          {activeThumb ? (
+            <img
+              src={activeThumb}
+              alt={tx.name}
+              onError={() => setImgErr(true)}
+              className="w-full h-full object-cover"
             />
-            <span
-              style={{ color: palette.fg }}
-              className="text-[9.5px] font-bold tracking-[0.04em] leading-none"
+          ) : (
+            <div
+              style={{ backgroundColor: palette.bg }}
+              className="relative w-full h-full flex items-end justify-center pb-1.5"
             >
-              {palette.label}
+              <span
+                aria-hidden="true"
+                style={{ backgroundColor: palette.fold }}
+                className="absolute top-0 right-0 w-3 h-3 rounded-bl-[4px]"
+              />
+              <span
+                style={{ color: palette.fg }}
+                className="text-[9.5px] font-bold tracking-[0.04em] leading-none"
+              >
+                {palette.label}
+              </span>
+            </div>
+          )}
+          {isDone && (
+            <span className="absolute inset-0 bg-black/45 flex items-center justify-center">
+              <IconCheck size={16} stroke={2.5} className="text-emerald-400" />
             </span>
+          )}
+        </div>
+
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-semibold text-ink truncate leading-snug">
+            {tx.name}
           </div>
-        )}
-        {isDone && (
-          <span className="absolute inset-0 bg-black/45 flex items-center justify-center">
-            <IconCheck size={16} stroke={2.5} className="text-emerald-400" />
-          </span>
-        )}
-      </div>
-
-      {/* File name + progress/size/speed metadata */}
-      <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-semibold text-ink truncate leading-snug">
-          {tx.name}
+          <div
+            className={`text-[11.5px] tabular-data truncate leading-snug mt-0.5 ${
+              isFailed ? 'text-rose-400' : isDone ? 'text-emerald-400' : 'text-ink-muted'
+            }`}
+          >
+            {subtitle}
+          </div>
         </div>
-        <div
-          className={`text-[11.5px] tabular-data truncate leading-snug mt-0.5 ${
-            isFailed ? 'text-rose-400' : isDone ? 'text-emerald-400' : 'text-ink-muted'
-          }`}
-        >
-          {subtitle}
+
+        {tx.status === 'running' ? (
+          <button
+            type="button"
+            aria-label="Annuler le transfert"
+            title="Annuler"
+            onClick={() => void api.cancelTransfer(tx.id)}
+            className="w-6 h-6 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
+          >
+            <IconX size={13} stroke={2} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-label="Fermer la notification"
+            onClick={() => onDismiss(tx.id)}
+            className="w-6 h-6 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
+          >
+            <IconX size={13} stroke={2} />
+          </button>
+        )}
+
+        {/* GPU-composited fluid bottom progress bar */}
+        <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-tray/70 overflow-hidden">
+          <div
+            className={`h-full w-full origin-left will-change-transform transition-transform duration-150 ease-linear ${
+              indeterminate ? 'animate-pulse' : ''
+            }`}
+            style={{
+              transform: `scaleX(${indeterminate ? 0.35 : ratio})`,
+              backgroundColor: isFailed
+                ? '#f43f5e'
+                : isDone
+                  ? '#10b981'
+                  : 'var(--user-accent)',
+            }}
+          />
         </div>
-      </div>
-
-      {/* Cancel / Dismiss action */}
-      {tx.status === 'running' ? (
-        <button
-          type="button"
-          aria-label="Annuler le transfert"
-          title="Annuler"
-          onClick={() => void api.cancelTransfer(tx.id)}
-          className="w-6 h-6 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
-        >
-          <IconX size={13} stroke={2} />
-        </button>
-      ) : (
-        <button
-          type="button"
-          aria-label="Fermer la notification"
-          onClick={() => onDismiss(tx.id)}
-          className="w-6 h-6 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
-        >
-          <IconX size={13} stroke={2} />
-        </button>
-      )}
-
-      {/* Discreet fluid bottom progress bar */}
-      <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-tray/70 overflow-hidden">
-        <div
-          className={`h-full transition-[width] duration-200 ease-out ${
-            indeterminate ? 'animate-pulse w-2/5' : ''
-          }`}
-          style={{
-            width: indeterminate ? undefined : `${pct}%`,
-            backgroundColor: isFailed
-              ? '#f43f5e'
-              : isDone
-                ? '#10b981'
-                : 'var(--user-accent)',
-          }}
-        />
       </div>
     </motion.div>
   );
@@ -267,38 +273,71 @@ const TransferAttachmentCard = memo(function TransferAttachmentCard({
 export const TransferPill = memo(function TransferPill() {
   const transfers = useDriveStore((s) => s.transfers);
   const dismissTransfer = useDriveStore((s) => s.dismissTransfer);
+  const timersRef = useRef<Map<string, number>>(new Map());
 
   const all = Object.values(transfers);
-  const runningUploads = all.filter((tx) => tx.kind === 'upload' && tx.status === 'running');
-  const finishedUploads = all.filter((tx) => tx.kind === 'upload' && tx.status !== 'running');
+  const uploads = all.filter((tx) => tx.kind === 'upload');
   const downloads = all.filter((tx) => tx.kind !== 'upload');
+  const runningUploadsCount = uploads.filter((tx) => tx.status === 'running').length;
 
-  const visibleUploads = [...runningUploads, ...finishedUploads].slice(
-    0,
-    MAX_CONCURRENT_UPLOAD_CARDS,
-  );
-  const list = [...downloads, ...visibleUploads];
-
+  // Schedule auto-dismiss ONCE per finished transfer id so unrelated progress
+  // ticks never reset or stall pending dismissals.
   useEffect(() => {
-    const timers: number[] = [];
-    for (const tx of all) {
-      if (tx.status === 'completed' || tx.status === 'cancelled') {
-        const delay = runningUploads.length > 0 ? 1200 : 3000;
-        timers.push(window.setTimeout(() => dismissTransfer(tx.id), delay));
-      } else if (tx.status === 'failed') {
-        timers.push(window.setTimeout(() => dismissTransfer(tx.id), 8000));
+    const timers = timersRef.current;
+    const activeIds = new Set(all.map((tx) => tx.id));
+    for (const [id, handle] of timers) {
+      if (!activeIds.has(id)) {
+        window.clearTimeout(handle);
+        timers.delete(id);
       }
     }
-    return () => {
-      for (const t of timers) window.clearTimeout(t);
-    };
-  }, [all, dismissTransfer, runningUploads.length]);
+    for (const tx of all) {
+      if (tx.status === 'running' || timers.has(tx.id)) continue;
+      const delay =
+        tx.status === 'failed'
+          ? 7000
+          : runningUploadsCount > 0
+            ? 900
+            : 2400;
+      const handle = window.setTimeout(() => {
+        timers.delete(tx.id);
+        dismissTransfer(tx.id);
+      }, delay);
+      timers.set(tx.id, handle);
+    }
+  }, [all, dismissTransfer, runningUploadsCount]);
 
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const handle of timers.values()) window.clearTimeout(handle);
+      timers.clear();
+    };
+  }, []);
+
+  // Preserve stable insertion order (no jumping between slots when a card finishes)
+  // while capping upload cards to MAX_CONCURRENT_UPLOAD_CARDS (3).
+  let visibleUploads = uploads;
+  if (uploads.length > MAX_CONCURRENT_UPLOAD_CARDS) {
+    const kept = new Set<string>();
+    for (const tx of uploads) {
+      if (tx.status === 'running' && kept.size < MAX_CONCURRENT_UPLOAD_CARDS) {
+        kept.add(tx.id);
+      }
+    }
+    for (const tx of uploads) {
+      if (kept.size >= MAX_CONCURRENT_UPLOAD_CARDS) break;
+      kept.add(tx.id);
+    }
+    visibleUploads = uploads.filter((tx) => kept.has(tx.id));
+  }
+
+  const list = [...downloads, ...visibleUploads];
   if (list.length === 0) return null;
 
   return (
-    <div className="fixed bottom-5 right-20 z-[70] flex flex-col items-end gap-2 pointer-events-auto">
-      <AnimatePresence initial={false} mode="popLayout">
+    <div className="fixed bottom-5 right-20 z-[70] flex flex-col items-end pointer-events-auto">
+      <AnimatePresence initial={false}>
         {list.map((tx) => (
           <TransferAttachmentCard key={tx.id} tx={tx} onDismiss={dismissTransfer} />
         ))}

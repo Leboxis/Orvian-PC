@@ -55,6 +55,7 @@ export interface ActiveTransfer {
   total: number;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   error?: string;
+  localPath?: string;
   localPaths?: string[];
   fileId?: number;
   inTrash?: boolean;
@@ -1271,6 +1272,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           loaded: 0,
           total: ev.data.total,
           status: 'running',
+          localPath: ev.data.local_path ?? prev?.localPath,
           localPaths: prev?.localPaths ?? batchUploadPaths.get(baseId),
           fileId: prev?.fileId,
           inTrash: prev?.inTrash,
@@ -1286,11 +1288,11 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         const dtSec = (now - prevTime) / 1000;
         const deltaBytes = ev.data.loaded - prevLoaded;
         let speedBps = prev?.speedBps ?? 0;
-        if (dtSec >= 0.15 && deltaBytes > 0) {
+        if (dtSec >= 0.2 && deltaBytes > 0) {
           const instant = deltaBytes / dtSec;
-          speedBps = speedBps > 0 ? speedBps * 0.65 + instant * 0.35 : instant;
+          speedBps = speedBps > 0 ? speedBps * 0.7 + instant * 0.3 : instant;
         } else if (prev?.startedAt && ev.data.loaded > 0 && speedBps === 0) {
-          const totalSec = Math.max(0.1, (now - prev.startedAt) / 1000);
+          const totalSec = Math.max(0.15, (now - prev.startedAt) / 1000);
           speedBps = ev.data.loaded / totalSec;
         }
         next[ev.data.id] = {
@@ -1300,12 +1302,13 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           loaded: ev.data.loaded,
           total: ev.data.total,
           status: 'running',
+          localPath: prev?.localPath,
           localPaths: prev?.localPaths,
           fileId: prev?.fileId,
           inTrash: prev?.inTrash,
           startedAt: prev?.startedAt ?? now,
-          lastProgressAt: dtSec >= 0.15 ? now : prevTime,
-          lastLoaded: dtSec >= 0.15 ? ev.data.loaded : prevLoaded,
+          lastProgressAt: dtSec >= 0.2 ? now : prevTime,
+          lastLoaded: dtSec >= 0.2 ? ev.data.loaded : prevLoaded,
           speedBps,
         };
       } else if (ev.event === 'Completed') {
