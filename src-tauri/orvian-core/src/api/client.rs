@@ -5,6 +5,7 @@ use futures_util::StreamExt;
 use reqwest::{Client, Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -18,6 +19,22 @@ fn normalize_items(items: &mut [FileItem]) {
             item.has_thumbnail = true;
         }
     }
+}
+
+fn pick_random_from(items: Arc<Vec<FileItem>>) -> Option<FileItem> {
+    use rand::Rng;
+
+    let media: Vec<FileItem> = items.iter().filter(|f| is_media_file(f)).cloned().collect();
+    let mut pool: Vec<FileItem> = if media.is_empty() {
+        items.iter().filter(|f| f.kind != "dir").cloned().collect()
+    } else {
+        media
+    };
+    if pool.is_empty() {
+        return None;
+    }
+    let idx = rand::rng().random_range(0..pool.len());
+    Some(pool.swap_remove(idx))
 }
 
 fn is_media_file(item: &FileItem) -> bool {
@@ -69,6 +86,7 @@ pub struct KDriveClient {
     base_url: String,
     http: Client,
     token: RwLock<Option<String>>,
+    shuffle_cache: std::sync::Mutex<HashMap<String, Arc<Vec<FileItem>>>>,
 }
 
 impl KDriveClient {
@@ -86,6 +104,7 @@ impl KDriveClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             http,
             token: RwLock::new(token),
+            shuffle_cache: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -532,6 +551,7 @@ impl KDriveClient {
     }
 
     pub async fn empty_trash(&self) -> Result<bool, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed(Method::DELETE, &format!("/2/drive/{DRIVE_ID}/trash"))?
             .send()
@@ -690,7 +710,14 @@ impl KDriveClient {
         self.parse_envelope(req.send().await?).await
     }
 
+    pub fn invalidate_shuffle_cache(&self) {
+        if let Ok(mut guard) = self.shuffle_cache.lock() {
+            guard.clear();
+        }
+    }
+
     pub async fn create_directory(&self, parent_id: u64, name: &str) -> Result<FileItem, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -722,6 +749,7 @@ impl KDriveClient {
         dest_dir_id: u64,
         conflict: &str,
     ) -> Result<Value, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -735,6 +763,7 @@ impl KDriveClient {
     }
 
     pub async fn copy_file(&self, file_id: u64, dest_dir_id: u64) -> Result<FileItem, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -747,6 +776,7 @@ impl KDriveClient {
     }
 
     pub async fn duplicate_file(&self, file_id: u64, name: Option<&str>) -> Result<FileItem, AppError> {
+        self.invalidate_shuffle_cache();
         let mut req = self.authed(
             Method::POST,
             &format!("/3/drive/{DRIVE_ID}/files/{file_id}/duplicate"),
@@ -759,6 +789,7 @@ impl KDriveClient {
     }
 
     pub async fn trash_file(&self, file_id: u64) -> Result<Value, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed(Method::DELETE, &format!("/2/drive/{DRIVE_ID}/files/{file_id}"))?
             .send()
@@ -772,6 +803,7 @@ impl KDriveClient {
         file_id: u64,
         destination_directory_id: u64,
     ) -> Result<Value, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -785,6 +817,7 @@ impl KDriveClient {
     }
 
     pub async fn permanently_delete_trashed_file(&self, file_id: u64) -> Result<Value, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed(Method::DELETE, &format!("/2/drive/{DRIVE_ID}/trash/{file_id}"))?
             .send()
@@ -812,6 +845,7 @@ impl KDriveClient {
         cat_id: u64,
         assign: bool,
     ) -> Result<Value, AppError> {
+        self.invalidate_shuffle_cache();
         let method = if assign { Method::POST } else { Method::DELETE };
         let resp = self
             .authed(
@@ -830,6 +864,7 @@ impl KDriveClient {
         cat_id: u64,
         assign: bool,
     ) -> Result<Value, AppError> {
+        self.invalidate_shuffle_cache();
         let method = if assign { Method::POST } else { Method::DELETE };
         let resp = self
             .authed(
@@ -999,6 +1034,7 @@ impl KDriveClient {
     where
         F: Fn(u64) + Send + Sync + 'static,
     {
+        self.invalidate_shuffle_cache();
         let file = tokio::fs::File::open(path).await?;
         let on_progress = Arc::new(on_progress);
         let mut sent = 0u64;
@@ -1097,6 +1133,7 @@ impl KDriveClient {
         session_token: &str,
         last_modified_at: i64,
     ) -> Result<FileItem, AppError> {
+        self.invalidate_shuffle_cache();
         let resp = self
             .authed_at(
                 Method::POST,
@@ -1134,7 +1171,21 @@ impl KDriveClient {
         category_id: Option<u64>,
         query: Option<&str>,
     ) -> Result<Option<FileItem>, AppError> {
-        use rand::Rng;
+        let cache_key = format!(
+            "{view}:{}:{}:{}",
+            dir_id.unwrap_or(0),
+            category_id.unwrap_or(0),
+            query.unwrap_or("")
+        );
+
+        let cached = self
+            .shuffle_cache
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&cache_key).cloned());
+        if let Some(items) = cached {
+            return Ok(pick_random_from(items));
+        }
 
         let mut all: Vec<FileItem> = Vec::new();
         let mut cursor: Option<String> = None;
@@ -1143,22 +1194,22 @@ impl KDriveClient {
             let page = match view {
                 "drive" => {
                     let did = dir_id.unwrap_or(1);
-                    self.list_directory(did, cursor.as_deref(), 200, "last_modified_at", "desc")
+                    self.list_directory(did, cursor.as_deref(), 1000, "last_modified_at", "desc")
                         .await?
                 }
                 "recents" => self.list_recent_files(cursor.as_deref(), 100).await?,
                 "favorites" => {
-                    self.list_special("files/favorites", cursor.as_deref(), 200, None, None)
+                    self.list_special("files/favorites", cursor.as_deref(), 1000, None, None)
                         .await?
                 }
                 "trash" => {
-                    self.list_special("trash", cursor.as_deref(), 200, None, None)
+                    self.list_special("trash", cursor.as_deref(), 1000, None, None)
                         .await?
                 }
                 "category" => {
                     let cid = category_id
                         .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
-                    self.list_category_files(cid, cursor.as_deref(), 200, None, None)
+                    self.list_category_files(cid, cursor.as_deref(), 1000, None, None)
                         .await?
                 }
                 "search" => {
@@ -1166,7 +1217,7 @@ impl KDriveClient {
                     if q.trim().is_empty() {
                         break;
                     }
-                    self.search_files(q, None, cursor.as_deref(), 200, None)
+                    self.search_files(q, None, cursor.as_deref(), 1000, None)
                         .await?
                 }
                 _ => break,
@@ -1174,20 +1225,16 @@ impl KDriveClient {
 
             all.extend(page.files);
             cursor = page.cursor;
-            if !page.has_more || cursor.is_none() || all.len() >= 2000 {
+            if !page.has_more || cursor.is_none() || all.len() >= 10000 {
                 break;
             }
         }
 
-        let mut media: Vec<FileItem> = all.iter().filter(|f| is_media_file(f)).cloned().collect();
-        if media.is_empty() {
-            media = all.into_iter().filter(|f| f.kind != "dir").collect();
+        let shared = Arc::new(all);
+        if let Ok(mut guard) = self.shuffle_cache.lock() {
+            guard.insert(cache_key, Arc::clone(&shared));
         }
-        if media.is_empty() {
-            return Ok(None);
-        }
-        let idx = rand::rng().random_range(0..media.len());
-        Ok(Some(media.swap_remove(idx)))
+        Ok(pick_random_from(shared))
     }
 }
 
@@ -1399,5 +1446,79 @@ mod tests {
         assert_eq!(page.files.len(), 1);
         assert_eq!(page.files[0].id, 77);
         assert!(page.files[0].has_thumbnail);
+    }
+
+    #[tokio::test]
+    async fn test_shuffle_uses_limit_1000_and_caches_until_mutation() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        let files_body = serde_json::json!({
+            "result": "success",
+            "data": [
+                { "id": 10, "name": "Clip.mp4", "type": "file", "parent_id": 1, "size": 4096, "mime_type": "video/mp4" },
+                { "id": 11, "name": "Photo.jpg", "type": "file", "parent_id": 1, "size": 2048, "mime_type": "image/jpeg" }
+            ],
+            "has_more": false
+        });
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .and(query_param("limit", "1000"))
+            .and(header("authorization", "Bearer tok-123"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(files_body))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/2/drive/871043/files/10"))
+            .and(header("authorization", "Bearer tok-123"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": {}
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok-123".into())).unwrap();
+        let list_hits = || async {
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .iter()
+                    .filter(|r| r.url.as_str().contains("/files/1/files"))
+                    .filter(|r| r.url.as_str().contains("limit=1000"))
+                    .count()
+        };
+
+        let first = client
+            .pick_random_media("drive", Some(1), None, None)
+            .await
+            .unwrap()
+            .expect("expected a picked media");
+        assert!(first.id == 10 || first.id == 11);
+        assert_eq!(list_hits().await, 1);
+
+        let second = client
+            .pick_random_media("drive", Some(1), None, None)
+            .await
+            .unwrap()
+            .expect("expected a picked media");
+        assert!(second.id == 10 || second.id == 11);
+        assert_eq!(
+            list_hits().await, 1,
+            "second pick must be served from the shuffle cache without a new API call"
+        );
+
+        client.trash_file(10).await.unwrap();
+        let third = client
+            .pick_random_media("drive", Some(1), None, None)
+            .await
+            .unwrap()
+            .expect("expected a picked media");
+        assert_eq!(
+            list_hits().await, 2,
+            "mutation must invalidate the shuffle cache so the next pick refetches"
+        );
+        assert!(third.id == 10 || third.id == 11);
     }
 }
