@@ -48,7 +48,10 @@ export function SearchBar() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')
+      ) {
         e.preventDefault();
         inputRef.current?.focus();
         inputRef.current?.select();

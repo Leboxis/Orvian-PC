@@ -37,6 +37,11 @@ function apiTypesForFilter(
   return null;
 }
 
+export interface ApiErrorToast {
+  message: string;
+  retry?: () => void;
+}
+
 export interface BreadcrumbNode {
   id: number;
   name: string;
@@ -92,6 +97,7 @@ interface DriveState {
   quickLookAdHoc: FileItem | null;
   pickingRandom: boolean;
   transfers: Record<string, ActiveTransfer>;
+  apiError: ApiErrorToast | null;
 
   setAuthenticated: (auth: boolean) => void;
   setSessionData: (profile: UserProfile, drive: DriveInfo) => void;
@@ -138,6 +144,8 @@ interface DriveState {
   resolveVisibleVideoOrientations: () => Promise<void>;
   setViewMode: (mode: 'grid' | 'list') => void;
   setLocalFilter: (filter: string) => void;
+  setApiError: (error: ApiErrorToast) => void;
+  clearApiError: () => void;
   selectOnly: (id: number) => void;
   toggleSelect: (id: number) => void;
   selectRange: (targetId: number, orderedIds: number[]) => void;
@@ -255,6 +263,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   quickLookAdHoc: null,
   pickingRandom: false,
   transfers: {},
+  apiError: null,
 
   setAuthenticated: (authenticated) => set({ authenticated, authChecked: true }),
 
@@ -1024,6 +1033,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
 
   setViewMode: (viewMode) => set({ viewMode }),
   setLocalFilter: (localFilter) => set({ localFilter }),
+  setApiError: (apiError) => set({ apiError }),
+  clearApiError: () => set({ apiError: null }),
   selectOnly: (id) => set({ selectedIds: new Set([id]), focusedId: id }),
   toggleSelect: (id) =>
     set((s) => {

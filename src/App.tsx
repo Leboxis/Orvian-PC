@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { IconArrowBackUp, IconTrashX, IconUpload } from '@tabler/icons-react';
+import { IconAlertTriangle, IconArrowBackUp, IconTrashX, IconUpload, IconX } from '@tabler/icons-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { BulkActionBar } from './components/BulkActionBar';
 import { ConfirmTrashModal } from './components/ConfirmTrashModal';
@@ -49,6 +49,7 @@ export default function App() {
   const error = useDriveStore((s) => s.error);
   const quickLookId = useDriveStore((s) => s.quickLookId);
   const undoToast = useDriveStore((s) => s.undoToast);
+  const apiError = useDriveStore((s) => s.apiError);
 
   const bootstrap = useDriveStore((s) => s.bootstrap);
   const setAuthenticated = useDriveStore((s) => s.setAuthenticated);
@@ -142,6 +143,26 @@ export default function App() {
     window.addEventListener('contextmenu', onGlobalContextMenu);
     return () => window.removeEventListener('contextmenu', onGlobalContextMenu);
   }, []);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    const check = async () => {
+      try {
+        await api.getProfile();
+      } catch (err) {
+        if (toErrorMessage(err).toLowerCase().includes('authentication required')) {
+          useDriveStore.getState().setAuthenticated(false);
+        }
+      }
+    };
+    const onWindowFocus = () => void check();
+    window.addEventListener('focus', onWindowFocus);
+    const interval = window.setInterval(() => void check(), 5 * 60 * 1000);
+    return () => {
+      window.removeEventListener('focus', onWindowFocus);
+      window.clearInterval(interval);
+    };
+  }, [authenticated]);
 
   useEffect(() => {
     let disposed = false;
@@ -324,7 +345,11 @@ export default function App() {
       if (res?.failed?.length) {
         await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
       }
-    } catch {
+    } catch (err) {
+      useDriveStore.getState().setApiError({
+        message: `Impossible de déplacer : ${toErrorMessage(err)}`,
+        retry: () => void handleDropMove(destDirId, draggedId),
+      });
       await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
     }
   }, []);
@@ -560,6 +585,40 @@ export default function App() {
             <span>{undoToast}</span>
           </motion.div>
         )}
+        {apiError && (
+          <motion.div
+            role="alert"
+            initial={{ opacity: 0, y: 12, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.95 }}
+            transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-[12px] bg-surface/95 backdrop-blur-md border border-rose-500/40 shadow-xl flex items-center gap-3 max-w-md"
+          >
+            <IconAlertTriangle size={15} stroke={1.9} className="text-rose-400 shrink-0" />
+            <span className="text-[12.5px] font-medium text-ink truncate">{apiError.message}</span>
+            {apiError.retry && (
+              <button
+                type="button"
+                onClick={() => {
+                  const retry = apiError.retry;
+                  useDriveStore.getState().clearApiError();
+                  retry?.();
+                }}
+                className="px-2.5 h-7 rounded-[8px] bg-tray border border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink hover:border-border-strong transition-colors cursor-pointer shrink-0"
+              >
+                Réessayer
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Fermer"
+              onClick={() => useDriveStore.getState().clearApiError()}
+              className="text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
+            >
+              <IconX size={14} stroke={1.9} />
+            </button>
+          </motion.div>
+        )}
       </AnimatePresence>
 
       <BulkActionBar
@@ -568,23 +627,41 @@ export default function App() {
         inTrash={view === 'trash'}
         onSelectAll={() => useDriveStore.getState().setSelection(visibleItems.map((i) => i.id))}
         onClear={() => useDriveStore.getState().clearSelection()}
-        onToggleCategory={(catId, assign) => {
+        onToggleCategory={(catId, isAssign) => {
           const sel = useDriveStore.getState().selectedIds;
           const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
           if (ids.length === 0) return;
-          useDriveStore.getState().optimisticCategory(ids, catId, assign);
-          void api
-            .setItemsCategory(ids, catId, assign)
-            .catch(() => useDriveStore.getState().refreshCurrent());
+          useDriveStore.getState().optimisticCategory(ids, catId, isAssign);
+          const run = () => {
+            void api
+              .setItemsCategory(ids, catId, isAssign)
+              .catch((err) => {
+                useDriveStore.getState().setApiError({
+                  message: `Impossible d'appliquer la catégorie : ${toErrorMessage(err)}`,
+                  retry: run,
+                });
+                void useDriveStore.getState().refreshCurrent();
+              });
+          };
+          run();
         }}
         onToggleFavorite={(favorite) => {
           const sel = useDriveStore.getState().selectedIds;
           const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
           if (ids.length === 0) return;
           useDriveStore.getState().optimisticFavorite(ids, favorite);
-          void api
-            .setItemsFavorite(ids, favorite)
-            .catch(() => useDriveStore.getState().refreshCurrent());
+          const run = () => {
+            void api
+              .setItemsFavorite(ids, favorite)
+              .catch((err) => {
+                useDriveStore.getState().setApiError({
+                  message: `Impossible de modifier les favoris : ${toErrorMessage(err)}`,
+                  retry: run,
+                });
+                void useDriveStore.getState().refreshCurrent();
+              });
+          };
+          run();
         }}
         onTrash={() => {
           const sel = useDriveStore.getState().selectedIds;
@@ -605,10 +682,19 @@ export default function App() {
               targets.map(([id]) => id),
               { affectsTrash: true },
             );
-          void api
-            .restoreTrashItems(targets)
-            .then(() => useDriveStore.getState().refreshTrashCount())
-            .catch(() => useDriveStore.getState().refreshCurrent());
+          const run = () => {
+            void api
+              .restoreTrashItems(targets)
+              .then(() => useDriveStore.getState().refreshTrashCount())
+              .catch((err) => {
+                useDriveStore.getState().setApiError({
+                  message: `Impossible de restaurer : ${toErrorMessage(err)}`,
+                  retry: run,
+                });
+                void useDriveStore.getState().refreshCurrent();
+              });
+          };
+          run();
         }}
         onPermanentDelete={() => {
           const sel = useDriveStore.getState().selectedIds;
@@ -652,7 +738,34 @@ export default function App() {
               }
               void useDriveStore.getState().refreshTrashCount();
             })
-            .catch(() => useDriveStore.getState().refreshCurrent());
+            .catch((err) => {
+              useDriveStore.getState().setApiError({
+                message: isPermanent
+                  ? `Impossible de supprimer définitivement : ${toErrorMessage(err)}`
+                  : `Impossible de mettre à la corbeille : ${toErrorMessage(err)}`,
+                retry: () => {
+                  useDriveStore.getState().optimisticRemove(ids, { affectsTrash: true });
+                  const retryReq = isPermanent
+                    ? api.permanentlyDeleteTrashItems(ids)
+                    : api.trashItems(ids);
+                  void retryReq
+                    .then((res) => {
+                      if (!isPermanent && res?.cancel_ids?.length) {
+                        useDriveStore
+                          .getState()
+                          .recordUndo('Mise à la corbeille', res.cancel_ids);
+                      }
+                      void useDriveStore.getState().refreshTrashCount();
+                    })
+                    .catch((retryErr) =>
+                      useDriveStore.getState().setApiError({
+                        message: `Impossible de renouveler l'opération : ${toErrorMessage(retryErr)}`,
+                      }),
+                    );
+                },
+              });
+              void useDriveStore.getState().refreshCurrent();
+            });
         }}
       />
 
