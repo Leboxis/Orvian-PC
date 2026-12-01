@@ -50,6 +50,7 @@ interface QuickLookModalProps {
 export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
   const quickLookId = useDriveStore((s) => s.quickLookId);
   const quickLookAdHoc = useDriveStore((s) => s.quickLookAdHoc);
+  const categories = useDriveStore((s) => s.categories);
   const openQuickLook = useDriveStore((s) => s.openQuickLook);
 
   const previewable = useMemo(() => items.filter((i) => i.type !== 'dir'), [items]);
@@ -176,6 +177,72 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
     };
   }, [itemId, itemName, itemMime, reloadTick]);
 
+  const assignedCategoryIds = useMemo(
+    () =>
+      (item?.categories ?? [])
+        .map((c) => c.category_id ?? c.id)
+        .filter((x): x is number => typeof x === 'number'),
+    [item],
+  );
+
+  const handleToggleFavorite = useCallback(() => {
+    if (!item) return;
+    const nextFav = !item.is_favorite;
+    useDriveStore.getState().optimisticFavorite([item.id], nextFav);
+    useDriveStore.setState((s) =>
+      s.quickLookAdHoc?.id === item.id
+        ? { quickLookAdHoc: { ...s.quickLookAdHoc, is_favorite: nextFav } }
+        : {},
+    );
+    void api.toggleFavorite(item.id, nextFav).catch((err) => {
+      useDriveStore.getState().setApiError({
+        message: `Impossible de modifier les favoris : ${err instanceof Error ? err.message : String(err)}`,
+      });
+      void useDriveStore.getState().refreshCurrent();
+    });
+  }, [item]);
+
+  const handleApplyCategories = useCallback(
+    async (nextIds: number[]) => {
+      if (!item) return;
+      const curSet = new Set(assignedCategoryIds);
+      const nextSet = new Set(nextIds);
+      const toAdd = nextIds.filter((id) => !curSet.has(id));
+      const toRemove = assignedCategoryIds.filter((id) => !nextSet.has(id));
+      if (toAdd.length === 0 && toRemove.length === 0) return;
+
+      for (const cid of toAdd) {
+        useDriveStore.getState().optimisticCategory([item.id], cid, true);
+      }
+      for (const cid of toRemove) {
+        useDriveStore.getState().optimisticCategory([item.id], cid, false);
+      }
+      useDriveStore.setState((s) =>
+        s.quickLookAdHoc?.id === item.id
+          ? {
+              quickLookAdHoc: {
+                ...s.quickLookAdHoc,
+                categories: nextIds.map((category_id) => ({ category_id })),
+              },
+            }
+          : {},
+      );
+
+      try {
+        await Promise.all([
+          ...toAdd.map((cid) => api.setItemCategory(item.id, cid, true)),
+          ...toRemove.map((cid) => api.setItemCategory(item.id, cid, false)),
+        ]);
+      } catch (err) {
+        useDriveStore.getState().setApiError({
+          message: `Impossible d'appliquer les catégories : ${err instanceof Error ? err.message : String(err)}`,
+        });
+        await useDriveStore.getState().refreshCurrent();
+      }
+    },
+    [assignedCategoryIds, item],
+  );
+
   if (!item) return null;
   const kind = classifyPreview(item.name, item.mime_type);
   const isVideo = kind === 'video';
@@ -218,6 +285,11 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
             src={needsTranscode ? info.transcode_url : info.media_url}
             fallbackSrc={needsTranscode ? undefined : info.transcode_url}
             title={item.name}
+            isFavorite={item.is_favorite}
+            onToggleFavorite={handleToggleFavorite}
+            categories={categories}
+            assignedCategoryIds={assignedCategoryIds}
+            onApplyCategories={handleApplyCategories}
             onClose={() => openQuickLook(null)}
             onDownload={() => onDownload(item)}
             onPrev={
@@ -272,6 +344,11 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
             src={info.media_url}
             fallbackSrc={info.preview_url}
             title={item.name}
+            isFavorite={item.is_favorite}
+            onToggleFavorite={handleToggleFavorite}
+            categories={categories}
+            assignedCategoryIds={assignedCategoryIds}
+            onApplyCategories={handleApplyCategories}
             onClose={() => openQuickLook(null)}
             onDownload={() => onDownload(item)}
             onPrev={
@@ -303,7 +380,10 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-4xl h-[80vh] rounded-[18px] bg-surface border border-border-default flex flex-col overflow-hidden shadow-2xl"
       >
-        <div className="h-13 px-4 border-b border-border-subtle flex items-center justify-between gap-3 shrink-0">
+        <div
+          data-tauri-drag-region
+          className="h-13 px-4 border-b border-border-subtle flex items-center justify-between gap-3 shrink-0"
+        >
           <div className="min-w-0 flex items-center gap-2">
             <div className="min-w-0">
               <div className="text-[14px] font-semibold text-ink truncate">{item.name}</div>

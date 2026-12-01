@@ -125,9 +125,9 @@ export function FileGrid({
           ? cardW * 0.625
           : cardW * 0.75;
     const metaH =
-      26 +
-      (prefs.show_size ? 14 : 0) +
-      (prefs.show_categories ? 14 : 0);
+      30 +
+      (prefs.show_size ? 16 : 0) +
+      (prefs.show_categories ? 16 : 0);
     return Math.max(150, Math.round(thumbH + metaH + gap));
   }, [
     containerWidth,
@@ -257,6 +257,8 @@ export function FileGrid({
             return (
               <div
                 key={vRow.key}
+                data-index={vRow.index}
+                ref={virtualizer.measureElement}
                 role="row"
                 style={{
                   position: 'absolute',
@@ -266,7 +268,8 @@ export function FileGrid({
                   transform: `translateY(${vRow.start}px)`,
                   display: 'grid',
                   gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                  gap: `${gap}px`,
+                  columnGap: `${gap}px`,
+                  paddingBottom: `${gap}px`,
                 }}
               >
                 {rowItems.map((item) => (

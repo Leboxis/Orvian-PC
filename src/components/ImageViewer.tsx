@@ -13,11 +13,18 @@ import {
 } from '@tabler/icons-react';
 import { useReducedMotion } from 'motion/react';
 import { CopyButton } from './CopyButton';
+import { MediaActions } from './MediaActions';
+import type { Category } from '../lib/tauri';
 
 interface ImageViewerProps {
   src: string;
   fallbackSrc?: string;
   title: string;
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
+  categories?: Category[];
+  assignedCategoryIds?: number[];
+  onApplyCategories?: (nextIds: number[]) => Promise<void> | void;
   onClose?: () => void;
   onDownload?: () => void;
   onPrev?: () => void;
@@ -46,6 +53,11 @@ export function ImageViewer({
   src,
   fallbackSrc,
   title,
+  isFavorite = false,
+  onToggleFavorite,
+  categories = [],
+  assignedCategoryIds = [],
+  onApplyCategories,
   onClose,
   onDownload,
   onPrev,
@@ -82,6 +94,7 @@ export function ImageViewer({
   const [isDragging, setIsDragging] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [catMenuOpen, setCatMenuOpen] = useState(false);
 
   const clampPan = useCallback((scale: number, x: number, y: number): [number, number] => {
     if (scale <= 1.001) return [0, 0];
@@ -324,7 +337,7 @@ export function ImageViewer({
     revealControls();
   };
 
-  const showChrome = controlsVisible || zoomPct > 100 || !loaded || loadError;
+  const showChrome = controlsVisible || zoomPct > 100 || !loaded || loadError || catMenuOpen;
 
   return (
     <div
@@ -397,17 +410,35 @@ export function ImageViewer({
         </div>
       )}
 
+      {/* Always-accessible top edge strip to drag the window even when chrome is hidden */}
+      <div data-tauri-drag-region className="absolute top-0 inset-x-0 h-4 z-10" />
+
       {/* Top auto-hiding header bar (matching VideoPlayer) */}
       <div
+        data-tauri-drag-region
         className={`absolute top-0 inset-x-0 z-20 px-5 pt-4 pb-10 bg-gradient-to-b from-black/75 via-black/35 to-transparent flex items-center justify-between gap-4 transition-opacity duration-200 ${
           showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="text-[14px] font-medium text-white truncate drop-shadow-sm">{title}</div>
-          <CopyButton value={title} variant="glass" />
+        <div className="flex items-center gap-2 min-w-0" data-tauri-drag-region>
+          <div className="text-[14px] font-medium text-white truncate drop-shadow-sm" data-tauri-drag-region>
+            {title}
+          </div>
+          <div data-tauri-drag-region="false">
+            <CopyButton value={title} variant="glass" />
+          </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0" data-tauri-drag-region="false">
+          {onToggleFavorite && onApplyCategories && (
+            <MediaActions
+              isFavorite={isFavorite}
+              onToggleFavorite={onToggleFavorite}
+              categories={categories}
+              assignedCategoryIds={assignedCategoryIds}
+              onApplyCategories={onApplyCategories}
+              onOpenChange={setCatMenuOpen}
+            />
+          )}
           {onPrev && (
             <button
               type="button"
@@ -454,6 +485,40 @@ export function ImageViewer({
           )}
         </div>
       </div>
+
+      {/* Side prev/next media arrows (vertically centered, horizontal edges) */}
+      {onPrev && hasPrev && (
+        <button
+          type="button"
+          aria-label="Média précédent"
+          title="Précédent (←)"
+          onClick={(e) => {
+            e.stopPropagation();
+            onPrev();
+          }}
+          className={`absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
+            showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <IconChevronLeft size={18} stroke={2} />
+        </button>
+      )}
+      {onNext && hasNext && (
+        <button
+          type="button"
+          aria-label="Média suivant"
+          title="Suivant (→)"
+          onClick={(e) => {
+            e.stopPropagation();
+            onNext();
+          }}
+          className={`absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
+            showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <IconChevronRight size={18} stroke={2} />
+        </button>
+      )}
 
       {/* Bottom minimal glass control pill (image-specific controls only) */}
       <div
