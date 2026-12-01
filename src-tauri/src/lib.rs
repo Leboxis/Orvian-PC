@@ -132,6 +132,7 @@ pub fn run() {
             commands::get_trash_count,
             commands::empty_trash,
             commands::cancel_actions,
+            commands::get_video_orientations,
             commands::search_files,
             commands::pick_random_media,
             commands::list_categories,

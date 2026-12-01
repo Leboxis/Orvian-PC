@@ -12,6 +12,7 @@ import {
 } from '@tabler/icons-react';
 import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { thumbUrl, type Category } from '../lib/tauri';
+import { useDriveStore } from '../stores/driveStore';
 
 export interface FileCardProps {
   id: number;
@@ -186,7 +187,17 @@ export const FileCard = memo(function FileCard({
             alt={name}
             loading="lazy"
             decoding="async"
-            onLoad={() => setImgLoaded(true)}
+            onLoad={(e) => {
+              setImgLoaded(true);
+              if (previewKind === 'video') {
+                const { naturalWidth, naturalHeight } = e.currentTarget;
+                if (naturalWidth > 0 && naturalHeight > 0) {
+                  useDriveStore
+                    .getState()
+                    .recordVideoOrientation(id, naturalWidth, naturalHeight);
+                }
+              }
+            }}
             onError={() => setImgErr(true)}
             className={`w-full h-full object-cover transition-opacity duration-150 ${
               imgLoaded ? 'opacity-100' : 'opacity-0'

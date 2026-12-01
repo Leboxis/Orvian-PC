@@ -326,6 +326,94 @@ impl ThumbCache {
         self.max_disk_bytes.store(bytes, Ordering::Relaxed);
         self.schedule_disk_eviction();
     }
+
+    pub async fn get_orientation(&self, file_id: u64, trash: bool) -> Option<&'static str> {
+        let (bytes, _) = self.get_or_fetch_ex(file_id, 400, 400, false, trash).await.ok()?;
+        let (w, h) = parse_image_dimensions(&bytes)?;
+        Some(classify_orientation(w, h))
+    }
+}
+
+pub fn classify_orientation(w: u32, h: u32) -> &'static str {
+    if w == 0 || h == 0 {
+        return "square";
+    }
+    let ratio = w as f64 / h as f64;
+    if ratio > 1.08 {
+        "landscape"
+    } else if ratio < 1.0 / 1.08 {
+        "portrait"
+    } else {
+        "square"
+    }
+}
+
+/// Reads pixel dimensions from PNG, JPEG, or WebP headers without full image decoding.
+pub fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    // PNG: 8-byte signature + IHDR chunk (width at 16..20, height at 20..24)
+    if bytes.len() >= 24 && bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    // WebP: RIFF....WEBP
+    if bytes.len() >= 30 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        let chunk = &bytes[12..16];
+        if chunk == b"VP8X" && bytes.len() >= 30 {
+            let w = 1 + (bytes[24] as u32 | ((bytes[25] as u32) << 8) | ((bytes[26] as u32) << 16));
+            let h = 1 + (bytes[27] as u32 | ((bytes[28] as u32) << 8) | ((bytes[29] as u32) << 16));
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        if chunk == b"VP8 " && bytes.len() >= 30 {
+            let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF) as u32;
+            let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF) as u32;
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        if chunk == b"VP8L" && bytes.len() >= 25 {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            let w = (bits & 0x3FFF) + 1;
+            let h = ((bits >> 14) & 0x3FFF) + 1;
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+    }
+    // JPEG: scan SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15 markers
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 4 <= bytes.len() {
+            while i < bytes.len() && bytes[i] != 0xFF {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xD9 || marker == 0xDA {
+                break;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            let is_sof = matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            );
+            if is_sof && seg_len >= 7 {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                return (w > 0 && h > 0).then_some((w, h));
+            }
+            i += seg_len;
+        }
+    }
+    None
 }
 
 fn dir_size(dir: &Path) -> u64 {

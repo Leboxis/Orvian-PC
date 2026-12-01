@@ -146,6 +146,8 @@ export const api = {
     cursor?: string | null,
     limit?: number | null,
     forceRefresh = false,
+    orderBy?: string | null,
+    orderDir?: string | null,
   ) =>
     invoke<PagedFiles>('list_special_view', {
       view,
@@ -153,37 +155,56 @@ export const api = {
       cursor: cursor ?? null,
       limit: limit ?? null,
       forceRefresh,
+      orderBy: orderBy ?? null,
+      orderDir: orderDir ?? null,
     }),
   listCrossCategoryFiles: (
     categoryIds: number[],
     cursor?: string | null,
     limit?: number | null,
+    types?: string[] | null,
   ) =>
     invoke<PagedFiles>('list_cross_category_files', {
       categoryIds,
       cursor: cursor ?? null,
       limit: limit ?? null,
+      types: types ?? null,
     }),
-  listTrashFolder: (dirId: number, cursor?: string | null, limit?: number | null) =>
+  listTrashFolder: (
+    dirId: number,
+    cursor?: string | null,
+    limit?: number | null,
+    orderBy?: string | null,
+    orderDir?: string | null,
+  ) =>
     invoke<PagedFiles>('list_trash_folder', {
       dirId,
       cursor: cursor ?? null,
       limit: limit ?? null,
+      orderBy: orderBy ?? null,
+      orderDir: orderDir ?? null,
     }),
   getTrashCount: () => invoke<TrashCount>('get_trash_count'),
   emptyTrash: () => invoke<void>('empty_trash'),
   cancelActions: (cancelIds: string[]) => invoke<void>('cancel_actions', { cancelIds }),
+  getVideoOrientations: (fileIds: number[], inTrash = false) =>
+    invoke<Record<number, 'landscape' | 'portrait' | 'square'>>('get_video_orientations', {
+      fileIds,
+      inTrash,
+    }),
   searchFiles: (
     query: string,
     scope?: string | null,
     cursor?: string | null,
     limit?: number | null,
+    types?: string[] | null,
   ) =>
     invoke<PagedFiles>('search_files', {
       query,
       scope: scope ?? null,
       cursor: cursor ?? null,
       limit: limit ?? null,
+      types: types ?? null,
     }),
   pickRandomMedia: (
     view: string,

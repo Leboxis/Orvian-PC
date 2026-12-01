@@ -255,10 +255,21 @@ impl KDriveClient {
         endpoint: &str,
         cursor: Option<&str>,
         limit: u32,
+        order_by: Option<&str>,
+        order_dir: Option<&str>,
     ) -> Result<PagedFiles, AppError> {
         let mut req = self
             .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/{endpoint}"))?
             .query(&[("with", FILE_WITH_FIELDS), ("limit", &limit.to_string())]);
+        if let Some(ob) = order_by {
+            if !ob.is_empty() && ob != "default" {
+                let od = order_dir.unwrap_or("desc");
+                req = req.query(&[
+                    ("order_by[]", ob),
+                    (&format!("order_for[{ob}]"), od),
+                ]);
+            }
+        }
         if let Some(c) = cursor {
             req = req.query(&[("cursor", c)]);
         }
@@ -458,9 +469,17 @@ impl KDriveClient {
         cat_id: u64,
         cursor: Option<&str>,
         limit: u32,
+        order_by: Option<&str>,
+        order_dir: Option<&str>,
     ) -> Result<PagedFiles, AppError> {
-        self.list_special(&format!("categories/{cat_id}/files"), cursor, limit)
-            .await
+        self.list_special(
+            &format!("categories/{cat_id}/files"),
+            cursor,
+            limit,
+            order_by,
+            order_dir,
+        )
+        .await
     }
 
     pub async fn list_cross_category_files(
@@ -468,6 +487,7 @@ impl KDriveClient {
         category_ids: &[u64],
         cursor: Option<&str>,
         limit: u32,
+        types: Option<&[String]>,
     ) -> Result<PagedFiles, AppError> {
         if category_ids.is_empty() {
             return Ok(PagedFiles {
@@ -476,8 +496,10 @@ impl KDriveClient {
                 has_more: false,
             });
         }
-        if category_ids.len() == 1 {
-            return self.list_category_files(category_ids[0], cursor, limit).await;
+        if category_ids.len() == 1 && types.map(|t| t.is_empty()).unwrap_or(true) {
+            return self
+                .list_category_files(category_ids[0], cursor, limit, None, None)
+                .await;
         }
         let pattern = category_ids
             .iter()
@@ -491,6 +513,11 @@ impl KDriveClient {
                 ("with", FILE_WITH_FIELDS),
                 ("limit", &limit.to_string()),
             ]);
+        if let Some(ts) = types {
+            for t in ts {
+                req = req.query(&[("types[]", t.as_str())]);
+            }
+        }
         if let Some(c) = cursor {
             req = req.query(&[("cursor", c)]);
         }
@@ -527,6 +554,8 @@ impl KDriveClient {
         dir_id: u64,
         cursor: Option<&str>,
         limit: u32,
+        order_by: Option<&str>,
+        order_dir: Option<&str>,
     ) -> Result<PagedFiles, AppError> {
         let mut req = self
             .authed(
@@ -534,6 +563,15 @@ impl KDriveClient {
                 &format!("/3/drive/{DRIVE_ID}/trash/{dir_id}/files"),
             )?
             .query(&[("with", FILE_WITH_FIELDS), ("limit", &limit.to_string())]);
+        if let Some(ob) = order_by {
+            if !ob.is_empty() && ob != "default" {
+                let od = order_dir.unwrap_or("desc");
+                req = req.query(&[
+                    ("order_by[]", ob),
+                    (&format!("order_for[{ob}]"), od),
+                ]);
+            }
+        }
         if let Some(c) = cursor {
             req = req.query(&[("cursor", c)]);
         }
@@ -607,6 +645,7 @@ impl KDriveClient {
         scope: Option<&str>,
         cursor: Option<&str>,
         limit: u32,
+        types: Option<&[String]>,
     ) -> Result<PagedFiles, AppError> {
         let path = match scope {
             Some("favorites") => format!("/3/drive/{DRIVE_ID}/files/search/favorites"),
@@ -619,6 +658,11 @@ impl KDriveClient {
             ("with", FILE_WITH_FIELDS),
             ("limit", &limit.to_string()),
         ]);
+        if let Some(ts) = types {
+            for t in ts {
+                req = req.query(&[("types[]", t.as_str())]);
+            }
+        }
         if let Some(c) = cursor {
             req = req.query(&[("cursor", c)]);
         }
@@ -1104,21 +1148,26 @@ impl KDriveClient {
                 }
                 "recents" => self.list_recent_files(cursor.as_deref(), 100).await?,
                 "favorites" => {
-                    self.list_special("files/favorites", cursor.as_deref(), 200)
+                    self.list_special("files/favorites", cursor.as_deref(), 200, None, None)
                         .await?
                 }
-                "trash" => self.list_special("trash", cursor.as_deref(), 200).await?,
+                "trash" => {
+                    self.list_special("trash", cursor.as_deref(), 200, None, None)
+                        .await?
+                }
                 "category" => {
                     let cid = category_id
                         .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
-                    self.list_category_files(cid, cursor.as_deref(), 200).await?
+                    self.list_category_files(cid, cursor.as_deref(), 200, None, None)
+                        .await?
                 }
                 "search" => {
                     let q = query.unwrap_or("");
                     if q.trim().is_empty() {
                         break;
                     }
-                    self.search_files(q, None, cursor.as_deref(), 200).await?
+                    self.search_files(q, None, cursor.as_deref(), 200, None)
+                        .await?
                 }
                 _ => break,
             };

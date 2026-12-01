@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { classifyPreview } from '../lib/format';
 import {
   api,
   type Category,
@@ -11,6 +12,30 @@ import {
 
 export type NavView = 'drive' | 'recents' | 'favorites' | 'categories' | 'trash' | 'search';
 export type SortField = 'default' | 'added_at' | 'last_modified_at' | 'name' | 'size' | 'type';
+export type FileTypeFilter = 'all' | 'video' | 'image' | 'dir' | 'other';
+export type VideoOrientation = 'landscape' | 'portrait' | 'square';
+export type VideoOrientationFilter = 'all' | VideoOrientation;
+
+export function classifyFileFilterType(item: FileItem): Exclude<FileTypeFilter, 'all'> {
+  if (item.type === 'dir' || item.extension_type === 'dir') return 'dir';
+  if (item.extension_type === 'video') return 'video';
+  if (item.extension_type === 'image') return 'image';
+  const kind = classifyPreview(item.name, item.mime_type);
+  if (kind === 'video') return 'video';
+  if (kind === 'image') return 'image';
+  return 'other';
+}
+
+function apiTypesForFilter(
+  fileType: FileTypeFilter,
+  orientation: VideoOrientationFilter,
+): string[] | null {
+  if (orientation !== 'all') return ['video'];
+  if (fileType === 'video') return ['video'];
+  if (fileType === 'image') return ['image'];
+  if (fileType === 'dir') return ['dir'];
+  return null;
+}
 
 export interface BreadcrumbNode {
   id: number;
@@ -55,6 +80,9 @@ interface DriveState {
   error: string | null;
   sortBy: SortField;
   sortDir: 'asc' | 'desc';
+  fileTypeFilter: FileTypeFilter;
+  videoOrientationFilter: VideoOrientationFilter;
+  videoOrientations: Record<number, VideoOrientation>;
   viewMode: 'grid' | 'list';
   selectedIds: Set<number>;
   focusedId: number | null;
@@ -103,6 +131,10 @@ interface DriveState {
   applyCachedSpecialView: (key: string, page: PagedFiles) => void;
   failTransfer: (id: string, error: string) => void;
   setSort: (field: SortField, dir?: 'asc' | 'desc') => Promise<void>;
+  setFileTypeFilter: (filter: FileTypeFilter) => Promise<void>;
+  setVideoOrientationFilter: (orientation: VideoOrientationFilter) => Promise<void>;
+  recordVideoOrientation: (fileId: number, width: number, height: number) => void;
+  resolveVisibleVideoOrientations: () => Promise<void>;
   setViewMode: (mode: 'grid' | 'list') => void;
   setLocalFilter: (filter: string) => void;
   selectOnly: (id: number) => void;
@@ -210,6 +242,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   error: null,
   sortBy: 'default',
   sortDir: 'desc',
+  fileTypeFilter: 'all',
+  videoOrientationFilter: 'all',
+  videoOrientations: {},
   viewMode: 'grid',
   selectedIds: new Set(),
   focusedId: null,
@@ -415,10 +450,18 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     try {
       const apiView = view === 'categories' ? 'category' : view;
       const limit = view === 'recents' ? 24 : null;
-      const page = await api.listSpecialView(apiView, categoryId, null, limit, forceRefresh);
-      const raw = view === 'recents' ? (page?.files ?? []).slice(0, 24) : (page?.files ?? []);
       const { sortBy, sortDir } = get();
-      const files = sortItems(raw, sortBy, sortDir);
+      const page = await api.listSpecialView(
+        apiView,
+        categoryId,
+        null,
+        limit,
+        forceRefresh,
+        sortBy !== 'default' ? sortBy : null,
+        sortBy !== 'default' ? sortDir : null,
+      );
+      const raw = view === 'recents' ? (page?.files ?? []).slice(0, 24) : (page?.files ?? []);
+      const files = view === 'recents' ? sortItems(raw, sortBy, sortDir) : raw;
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
       cacheView(cacheKey, { files, cursor: nextCursor, hasMore });
@@ -469,8 +512,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       localFilter: '',
     });
     try {
-      const page = await api.listCrossCategoryFiles(unique, null, 200);
-      const { sortBy, sortDir } = get();
+      const { fileTypeFilter, videoOrientationFilter, sortBy, sortDir } = get();
+      const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
+      const page = await api.listCrossCategoryFiles(unique, null, 200, types);
       const files = sortItems(page?.files ?? [], sortBy, sortDir);
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
@@ -520,8 +564,14 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       localFilter: '',
     });
     try {
-      const page = await api.listTrashFolder(dirId, null, 200);
-      const files = sortItems(page?.files ?? [], sortBy, sortDir);
+      const page = await api.listTrashFolder(
+        dirId,
+        null,
+        200,
+        sortBy !== 'default' ? sortBy : null,
+        sortBy !== 'default' ? sortDir : null,
+      );
+      const files = page?.files ?? [];
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
       cacheView(cacheKey, { files, cursor: nextCursor, hasMore });
@@ -644,25 +694,29 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     if (view === 'drive' || loading || loadingMore || !hasMore || !nextCursor) return;
     set({ loadingMore: true });
     try {
+      const { fileTypeFilter, videoOrientationFilter } = get();
+      const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
+      const ob = sortBy !== 'default' ? sortBy : null;
+      const od = sortBy !== 'default' ? sortDir : null;
       let page: PagedFiles | null = null;
       if (view === 'recents') {
         page = await api.listSpecialView('recents', null, nextCursor, 24);
       } else if (view === 'favorites') {
-        page = await api.listSpecialView('favorites', null, nextCursor, 200);
+        page = await api.listSpecialView('favorites', null, nextCursor, 200, false, ob, od);
       } else if (view === 'trash') {
         const curTrashId = trashBreadcrumbs.at(-1)?.id ?? 0;
         page =
           curTrashId > 0
-            ? await api.listTrashFolder(curTrashId, nextCursor, 200)
-            : await api.listSpecialView('trash', null, nextCursor, 200);
+            ? await api.listTrashFolder(curTrashId, nextCursor, 200, ob, od)
+            : await api.listSpecialView('trash', null, nextCursor, 200, false, ob, od);
       } else if (view === 'categories') {
         if (activeCategoryIds.length > 1) {
-          page = await api.listCrossCategoryFiles(activeCategoryIds, nextCursor, 200);
+          page = await api.listCrossCategoryFiles(activeCategoryIds, nextCursor, 200, types);
         } else if (activeCategoryId != null) {
-          page = await api.listSpecialView('category', activeCategoryId, nextCursor, 200);
+          page = await api.listSpecialView('category', activeCategoryId, nextCursor, 200, false, ob, od);
         }
       } else if (view === 'search' && searchQuery.trim()) {
-        page = await api.searchFiles(searchQuery.trim(), null, nextCursor, 100);
+        page = await api.searchFiles(searchQuery.trim(), null, nextCursor, 100, types);
       }
       if (!page) {
         set({ loadingMore: false });
@@ -700,7 +754,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       selectedIds: new Set(),
     });
     try {
-      const page = await api.searchFiles(trimmed, null, null, 100);
+      const { fileTypeFilter, videoOrientationFilter } = get();
+      const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
+      const page = await api.searchFiles(trimmed, null, null, 100, types);
       set({
         items: page?.files ?? [],
         hasMore: Boolean(page?.has_more && page?.cursor),
@@ -872,15 +928,85 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         ? 'desc'
         : (dir ?? (get().sortBy === field && get().sortDir === 'desc' ? 'asc' : 'desc'));
     set({ sortBy: field, sortDir: nextDir });
-    if (get().view === 'drive') {
-      const cur = get().breadcrumbs[get().breadcrumbs.length - 1] ?? { id: 1, name: 'Mon Drive' };
+    const { view, breadcrumbs, trashBreadcrumbs, activeCategoryId, activeCategoryIds } = get();
+    if (view === 'drive') {
+      const cur = breadcrumbs[breadcrumbs.length - 1] ?? { id: 1, name: 'Mon Drive' };
       await get().openFolder(cur.id, undefined, false);
+    } else if (
+      view === 'favorites' ||
+      view === 'trash' ||
+      (view === 'categories' && activeCategoryIds.length <= 1 && activeCategoryId != null)
+    ) {
+      // Native server-side sort supported by kDrive v3 for favorites, trash, and single category.
+      if (view === 'trash' && (trashBreadcrumbs.at(-1)?.id ?? 0) > 0) {
+        await get().openTrashFolder(trashBreadcrumbs.at(-1)!.id, undefined, true);
+      } else {
+        await get().openSpecialView(view, activeCategoryId, true);
+      }
     } else if (field === 'default') {
       await get().refreshCurrent();
     } else {
-      // Favorites / Recents / Trash / Category views are paginated server-side with a
-      // fixed order: sort the currently loaded rows locally so the control is honest.
       set((s) => ({ items: sortItems(s.items, field, nextDir) }));
+    }
+  },
+
+  setFileTypeFilter: async (filter) => {
+    const prevOrient = get().videoOrientationFilter;
+    const nextOrient = filter !== 'all' && filter !== 'video' ? 'all' : prevOrient;
+    set({ fileTypeFilter: filter, videoOrientationFilter: nextOrient });
+    const { view, searchQuery, activeCategoryIds } = get();
+    if (view === 'search' && searchQuery.trim()) {
+      await get().runRemoteSearch(searchQuery);
+    } else if (view === 'categories' && activeCategoryIds.length > 1) {
+      await get().openCrossCategories(activeCategoryIds, true);
+    }
+  },
+
+  setVideoOrientationFilter: async (orientation) => {
+    set((s) => ({
+      videoOrientationFilter: orientation,
+      fileTypeFilter:
+        orientation !== 'all' && s.fileTypeFilter !== 'all' && s.fileTypeFilter !== 'video'
+          ? 'video'
+          : s.fileTypeFilter,
+    }));
+    const { view, searchQuery, activeCategoryIds } = get();
+    if (view === 'search' && searchQuery.trim()) {
+      await get().runRemoteSearch(searchQuery);
+    } else if (view === 'categories' && activeCategoryIds.length > 1) {
+      await get().openCrossCategories(activeCategoryIds, true);
+    }
+    if (orientation !== 'all') {
+      await get().resolveVisibleVideoOrientations();
+    }
+  },
+
+  recordVideoOrientation: (fileId, width, height) => {
+    if (width <= 0 || height <= 0) return;
+    const ratio = width / height;
+    const orient: VideoOrientation =
+      ratio > 1.08 ? 'landscape' : ratio < 1 / 1.08 ? 'portrait' : 'square';
+    if (get().videoOrientations[fileId] === orient) return;
+    set((s) => ({
+      videoOrientations: { ...s.videoOrientations, [fileId]: orient },
+    }));
+  },
+
+  resolveVisibleVideoOrientations: async () => {
+    const { items, videoOrientations, view } = get();
+    const missing = items
+      .filter((i) => classifyFileFilterType(i) === 'video' && !videoOrientations[i.id])
+      .map((i) => i.id);
+    if (missing.length === 0) return;
+    try {
+      const resolved = await api.getVideoOrientations(missing, view === 'trash');
+      if (resolved && Object.keys(resolved).length > 0) {
+        set((s) => ({
+          videoOrientations: { ...s.videoOrientations, ...resolved },
+        }));
+      }
+    } catch {
+      // ignore transient thumbnail errors
     }
   },
 

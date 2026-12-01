@@ -283,24 +283,26 @@ async fn fetch_special_view_page(
     category_id: Option<u64>,
     cursor: Option<&str>,
     limit: Option<u32>,
+    order_by: Option<&str>,
+    order_dir: Option<&str>,
 ) -> Result<PagedFiles, AppError> {
     match view {
         "recents" => client.list_recent_files(cursor, limit.unwrap_or(24)).await,
         "favorites" => {
             client
-                .list_special("files/favorites", cursor, limit.unwrap_or(200))
+                .list_special("files/favorites", cursor, limit.unwrap_or(200), order_by, order_dir)
                 .await
         }
         "trash" => {
             client
-                .list_special("trash", cursor, limit.unwrap_or(200))
+                .list_special("trash", cursor, limit.unwrap_or(200), order_by, order_dir)
                 .await
         }
         "category" => {
             let cid = category_id
                 .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
             client
-                .list_category_files(cid, cursor, limit.unwrap_or(200))
+                .list_category_files(cid, cursor, limit.unwrap_or(200), order_by, order_dir)
                 .await
         }
         _ => Err(AppError::InvalidInput(format!("Vue inconnue: {view}"))),
@@ -316,14 +318,20 @@ pub async fn list_special_view(
     cursor: Option<String>,
     limit: Option<u32>,
     force_refresh: Option<bool>,
+    order_by: Option<String>,
+    order_dir: Option<String>,
 ) -> Result<PagedFiles, AppError> {
     let force = force_refresh.unwrap_or(false);
+    let has_custom_sort = order_by
+        .as_deref()
+        .map(|s| !s.is_empty() && s != "default")
+        .unwrap_or(false);
     let cache_key = match (view.as_str(), category_id) {
         ("category", Some(cid)) => format!("category:{cid}"),
         (v, _) => v.to_string(),
     };
 
-    if cursor.is_none() && !force {
+    if cursor.is_none() && !force && !has_custom_sort {
         if let Ok(Some(cached)) = state.db.get_cached_special_view(&cache_key) {
             if !cached.files.is_empty() {
                 let client = state.client.clone();
@@ -333,7 +341,7 @@ pub async fn list_special_view(
                 let key_bg = cache_key.clone();
                 let cached_snapshot = cached.files.clone();
                 tokio::spawn(async move {
-                    match fetch_special_view_page(&client, &view_bg, category_id, None, limit).await {
+                    match fetch_special_view_page(&client, &view_bg, category_id, None, limit, None, None).await {
                         Ok(fresh) => {
                             let _ = db.set_cached_special_view(&key_bg, &fresh);
                             if fresh.files != cached_snapshot {
@@ -353,9 +361,18 @@ pub async fn list_special_view(
 
     let fresh = handle_auth_err(
         &app,
-        fetch_special_view_page(&state.client, &view, category_id, cursor.as_deref(), limit).await,
+        fetch_special_view_page(
+            &state.client,
+            &view,
+            category_id,
+            cursor.as_deref(),
+            limit,
+            order_by.as_deref(),
+            order_dir.as_deref(),
+        )
+        .await,
     )?;
-    if cursor.is_none() {
+    if cursor.is_none() && !has_custom_sort {
         let _ = state.db.set_cached_special_view(&cache_key, &fresh);
     }
     Ok(fresh)
@@ -368,12 +385,18 @@ pub async fn list_cross_category_files(
     category_ids: Vec<u64>,
     cursor: Option<String>,
     limit: Option<u32>,
+    types: Option<Vec<String>>,
 ) -> Result<PagedFiles, AppError> {
     handle_auth_err(
         &app,
         state
             .client
-            .list_cross_category_files(&category_ids, cursor.as_deref(), limit.unwrap_or(200))
+            .list_cross_category_files(
+                &category_ids,
+                cursor.as_deref(),
+                limit.unwrap_or(200),
+                types.as_deref(),
+            )
             .await,
     )
 }
@@ -385,12 +408,20 @@ pub async fn list_trash_folder(
     dir_id: u64,
     cursor: Option<String>,
     limit: Option<u32>,
+    order_by: Option<String>,
+    order_dir: Option<String>,
 ) -> Result<PagedFiles, AppError> {
     handle_auth_err(
         &app,
         state
             .client
-            .list_trash_directory(dir_id, cursor.as_deref(), limit.unwrap_or(200))
+            .list_trash_directory(
+                dir_id,
+                cursor.as_deref(),
+                limit.unwrap_or(200),
+                order_by.as_deref(),
+                order_dir.as_deref(),
+            )
             .await,
     )
 }
@@ -435,14 +466,48 @@ pub async fn search_files(
     scope: Option<String>,
     cursor: Option<String>,
     limit: Option<u32>,
+    types: Option<Vec<String>>,
 ) -> Result<PagedFiles, AppError> {
     handle_auth_err(
         &app,
         state
             .client
-            .search_files(&query, scope.as_deref(), cursor.as_deref(), limit.unwrap_or(100))
+            .search_files(
+                &query,
+                scope.as_deref(),
+                cursor.as_deref(),
+                limit.unwrap_or(100),
+                types.as_deref(),
+            )
             .await,
     )
+}
+
+#[tauri::command]
+pub async fn get_video_orientations(
+    state: State<'_, AppState>,
+    file_ids: Vec<u64>,
+    in_trash: Option<bool>,
+) -> Result<std::collections::HashMap<u64, String>, AppError> {
+    let trash = in_trash.unwrap_or(false);
+    let sem = Arc::new(Semaphore::new(8));
+    let mut handles = Vec::with_capacity(file_ids.len());
+    for id in file_ids {
+        let thumbs = state.thumbs.clone();
+        let sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let _p = sem.acquire().await.ok()?;
+            let orient = thumbs.get_orientation(id, trash).await?;
+            Some((id, orient.to_string()))
+        }));
+    }
+    let mut out = std::collections::HashMap::new();
+    for h in handles {
+        if let Ok(Some((id, orient))) = h.await {
+            out.insert(id, orient);
+        }
+    }
+    Ok(out)
 }
 
 #[tauri::command]

@@ -1,12 +1,26 @@
 import { Menu } from '@base-ui/react/menu';
 import {
+  IconApps,
   IconArrowsShuffle,
   IconArrowsSort,
   IconCheck,
   IconChevronDown,
+  IconFile,
+  IconFilter,
+  IconFolder,
+  IconMovie,
+  IconPhoto,
+  IconRectangle,
+  IconRectangleVertical,
+  IconSquare,
   IconTrashX,
 } from '@tabler/icons-react';
-import { useDriveStore, type SortField } from '../stores/driveStore';
+import {
+  useDriveStore,
+  type FileTypeFilter,
+  type SortField,
+  type VideoOrientationFilter,
+} from '../stores/driveStore';
 
 interface SubHeaderBarProps {
   onEmptyTrash?: () => void;
@@ -21,12 +35,34 @@ const SORT_OPTIONS: { field: SortField; label: string }[] = [
   { field: 'type', label: 'Type' },
 ];
 
+const TYPE_OPTIONS: { value: FileTypeFilter; title: string; icon: typeof IconApps }[] = [
+  { value: 'all', title: 'Tous les types', icon: IconApps },
+  { value: 'video', title: 'Vidéos uniquement', icon: IconMovie },
+  { value: 'image', title: 'Images uniquement', icon: IconPhoto },
+  { value: 'dir', title: 'Dossiers uniquement', icon: IconFolder },
+  { value: 'other', title: 'Autres fichiers', icon: IconFile },
+];
+
+const ORIENTATION_OPTIONS: {
+  value: Exclude<VideoOrientationFilter, 'all'>;
+  title: string;
+  icon: typeof IconRectangle;
+}[] = [
+  { value: 'landscape', title: 'Vidéos paysage', icon: IconRectangle },
+  { value: 'portrait', title: 'Vidéos verticales', icon: IconRectangleVertical },
+  { value: 'square', title: 'Vidéos carrées', icon: IconSquare },
+];
+
 export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
   const view = useDriveStore((s) => s.view);
   const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
   const sortBy = useDriveStore((s) => s.sortBy);
   const sortDir = useDriveStore((s) => s.sortDir);
   const setSort = useDriveStore((s) => s.setSort);
+  const fileTypeFilter = useDriveStore((s) => s.fileTypeFilter);
+  const videoOrientationFilter = useDriveStore((s) => s.videoOrientationFilter);
+  const setFileTypeFilter = useDriveStore((s) => s.setFileTypeFilter);
+  const setVideoOrientationFilter = useDriveStore((s) => s.setVideoOrientationFilter);
   const itemsCount = useDriveStore((s) => s.items.length);
   const trashCount = useDriveStore((s) => s.trashCount);
   const selectedCount = useDriveStore((s) => s.selectedIds.size);
@@ -38,9 +74,14 @@ export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
   }
 
   const currentLabel = SORT_OPTIONS.find((o) => o.field === sortBy)?.label ?? 'Par défaut';
+  const filterActive = fileTypeFilter !== 'all' || videoOrientationFilter !== 'all';
+  const ActiveTypeIcon = TYPE_OPTIONS.find((o) => o.value === fileTypeFilter)?.icon ?? IconFilter;
+  const ActiveOrientIcon = ORIENTATION_OPTIONS.find(
+    (o) => o.value === videoOrientationFilter,
+  )?.icon;
 
   return (
-    <div className="px-6 pt-3 pb-2 flex items-center gap-3 shrink-0">
+    <div className="px-6 pt-3 pb-2 flex items-center gap-2 shrink-0">
       <Menu.Root>
         <Menu.Trigger className="h-7 px-2.5 rounded-[8px] bg-surface border border-border-subtle hover:border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1.5 transition-colors cursor-pointer">
           <IconArrowsSort size={13} stroke={1.75} />
@@ -63,6 +104,110 @@ export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
                   {sortBy === opt.field && <IconCheck size={14} stroke={1.75} className="text-ink" />}
                 </Menu.Item>
               ))}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+
+      {/* Filter dropdown matching Sort button style, icon-only choices */}
+      <Menu.Root>
+        <Menu.Trigger
+          aria-label="Filtrer les fichiers"
+          title="Filtrer par type et orientation vidéo"
+          style={
+            filterActive
+              ? {
+                  backgroundColor: 'color-mix(in srgb, var(--user-accent) 14%, var(--surface))',
+                  borderColor: 'color-mix(in srgb, var(--user-accent) 42%, transparent)',
+                  color: 'var(--user-accent)',
+                }
+              : undefined
+          }
+          className={`h-7 px-2.5 rounded-[8px] border text-[12px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+            filterActive
+              ? ''
+              : 'bg-surface border-border-subtle hover:border-border-default text-ink-secondary hover:text-ink'
+          }`}
+        >
+          <IconFilter size={13} stroke={1.75} />
+          {fileTypeFilter !== 'all' && <ActiveTypeIcon size={13} stroke={1.75} />}
+          {ActiveOrientIcon && <ActiveOrientIcon size={13} stroke={1.75} />}
+          <IconChevronDown size={13} stroke={1.75} className={filterActive ? 'opacity-75' : 'text-ink-muted'} />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner sideOffset={6} align="start">
+            <Menu.Popup className="z-40 rounded-[12px] bg-surface border border-border-default p-2 shadow-xl flex flex-col gap-2">
+              <div className="flex items-center gap-1" role="group" aria-label="Type de fichier">
+                {TYPE_OPTIONS.map(({ value, title, icon: Icon }) => {
+                  const active = fileTypeFilter === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-label={title}
+                      aria-pressed={active}
+                      title={title}
+                      onClick={() => void setFileTypeFilter(value)}
+                      style={
+                        active
+                          ? {
+                              backgroundColor:
+                                'color-mix(in srgb, var(--user-accent) 16%, transparent)',
+                              borderColor:
+                                'color-mix(in srgb, var(--user-accent) 45%, transparent)',
+                              color: 'var(--user-accent)',
+                            }
+                          : undefined
+                      }
+                      className={`w-8 h-8 rounded-[8px] border flex items-center justify-center transition-colors active:scale-[0.94] cursor-pointer ${
+                        active
+                          ? ''
+                          : 'bg-tray border-border-subtle text-ink-secondary hover:text-ink hover:border-border-default'
+                      }`}
+                    >
+                      <Icon size={16} stroke={1.75} />
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="h-px bg-border-subtle" />
+
+              <div className="flex items-center justify-center gap-1" role="group" aria-label="Orientation vidéo">
+                {ORIENTATION_OPTIONS.map(({ value, title, icon: Icon }) => {
+                  const active = videoOrientationFilter === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-label={title}
+                      aria-pressed={active}
+                      title={title}
+                      onClick={() =>
+                        void setVideoOrientationFilter(active ? 'all' : value)
+                      }
+                      style={
+                        active
+                          ? {
+                              backgroundColor:
+                                'color-mix(in srgb, var(--user-accent) 16%, transparent)',
+                              borderColor:
+                                'color-mix(in srgb, var(--user-accent) 45%, transparent)',
+                              color: 'var(--user-accent)',
+                            }
+                          : undefined
+                      }
+                      className={`w-8 h-8 rounded-[8px] border flex items-center justify-center transition-colors active:scale-[0.94] cursor-pointer ${
+                        active
+                          ? ''
+                          : 'bg-tray border-border-subtle text-ink-secondary hover:text-ink hover:border-border-default'
+                      }`}
+                    >
+                      <Icon size={16} stroke={1.75} />
+                    </button>
+                  );
+                })}
+              </div>
             </Menu.Popup>
           </Menu.Positioner>
         </Menu.Portal>

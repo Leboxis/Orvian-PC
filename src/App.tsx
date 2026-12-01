@@ -20,7 +20,7 @@ import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
 import { TransferPill } from './components/TransferPill';
 import { api, type FileItem } from './lib/tauri';
-import { useDriveStore } from './stores/driveStore';
+import { classifyFileFilterType, useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
 
 function toErrorMessage(err: unknown): string {
@@ -37,6 +37,10 @@ export default function App() {
   const categories = useDriveStore((s) => s.categories);
   const viewMode = useDriveStore((s) => s.viewMode);
   const localFilter = useDriveStore((s) => s.localFilter);
+  const fileTypeFilter = useDriveStore((s) => s.fileTypeFilter);
+  const videoOrientationFilter = useDriveStore((s) => s.videoOrientationFilter);
+  const videoOrientations = useDriveStore((s) => s.videoOrientations);
+  const resolveVisibleVideoOrientations = useDriveStore((s) => s.resolveVisibleVideoOrientations);
   const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
   const trashBreadcrumbs = useDriveStore((s) => s.trashBreadcrumbs);
   const error = useDriveStore((s) => s.error);
@@ -93,11 +97,28 @@ export default function App() {
     paths: [],
   });
 
+  useEffect(() => {
+    if (videoOrientationFilter !== 'all') {
+      void resolveVisibleVideoOrientations();
+    }
+  }, [items, videoOrientationFilter, resolveVisibleVideoOrientations]);
+
   const visibleItems = useMemo(() => {
     const q = localFilter.trim().toLowerCase();
-    if (!q) return items;
-    return items.filter((i) => i.name.toLowerCase().includes(q));
-  }, [items, localFilter]);
+    const hasType = fileTypeFilter !== 'all';
+    const hasOrient = videoOrientationFilter !== 'all';
+    if (!q && !hasType && !hasOrient) return items;
+    return items.filter((item) => {
+      if (q && !item.name.toLowerCase().includes(q)) return false;
+      const itemType = classifyFileFilterType(item);
+      if (hasOrient) {
+        if (itemType !== 'video') return false;
+        return videoOrientations[item.id] === videoOrientationFilter;
+      }
+      if (hasType && itemType !== fileTypeFilter) return false;
+      return true;
+    });
+  }, [items, localFilter, fileTypeFilter, videoOrientationFilter, videoOrientations]);
 
   useEffect(() => {
     void loadPrefs();
