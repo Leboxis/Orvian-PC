@@ -6,6 +6,7 @@ import { api, thumbUrl } from '../lib/tauri';
 import { useDriveStore, type ActiveTransfer } from '../stores/driveStore';
 
 const localThumbCache = new Map<string, string | null>();
+const MAX_CONCURRENT_UPLOAD_CARDS = 3;
 
 function resolveLocalPath(tx: ActiveTransfer): string | null {
   const paths = tx.localPaths;
@@ -158,6 +159,7 @@ const TransferAttachmentCard = memo(function TransferAttachmentCard({
 
   return (
     <motion.div
+      layout
       data-testid="transfer-toast"
       title={tx.error ? `${tx.name} — ${tx.error}` : tx.name}
       initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96 }}
@@ -266,13 +268,23 @@ export const TransferPill = memo(function TransferPill() {
   const transfers = useDriveStore((s) => s.transfers);
   const dismissTransfer = useDriveStore((s) => s.dismissTransfer);
 
-  const list = Object.values(transfers);
+  const all = Object.values(transfers);
+  const runningUploads = all.filter((tx) => tx.kind === 'upload' && tx.status === 'running');
+  const finishedUploads = all.filter((tx) => tx.kind === 'upload' && tx.status !== 'running');
+  const downloads = all.filter((tx) => tx.kind !== 'upload');
+
+  const visibleUploads = [...runningUploads, ...finishedUploads].slice(
+    0,
+    MAX_CONCURRENT_UPLOAD_CARDS,
+  );
+  const list = [...downloads, ...visibleUploads];
 
   useEffect(() => {
     const timers: number[] = [];
-    for (const tx of list) {
+    for (const tx of all) {
       if (tx.status === 'completed' || tx.status === 'cancelled') {
-        timers.push(window.setTimeout(() => dismissTransfer(tx.id), 3000));
+        const delay = runningUploads.length > 0 ? 1200 : 3000;
+        timers.push(window.setTimeout(() => dismissTransfer(tx.id), delay));
       } else if (tx.status === 'failed') {
         timers.push(window.setTimeout(() => dismissTransfer(tx.id), 8000));
       }
@@ -280,13 +292,13 @@ export const TransferPill = memo(function TransferPill() {
     return () => {
       for (const t of timers) window.clearTimeout(t);
     };
-  }, [dismissTransfer, list]);
+  }, [all, dismissTransfer, runningUploads.length]);
 
   if (list.length === 0) return null;
 
   return (
     <div className="fixed bottom-5 right-20 z-[70] flex flex-col items-end gap-2 pointer-events-auto">
-      <AnimatePresence initial={false}>
+      <AnimatePresence initial={false} mode="popLayout">
         {list.map((tx) => (
           <TransferAttachmentCard key={tx.id} tx={tx} onDismiss={dismissTransfer} />
         ))}

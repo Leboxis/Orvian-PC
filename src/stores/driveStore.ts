@@ -269,6 +269,8 @@ function flushPendingOrientations() {
   }));
 }
 
+const batchUploadPaths = new Map<string, string[]>();
+
 export const useDriveStore = create<DriveState>((set, get) => ({
   authenticated: false,
   authChecked: false,
@@ -1227,6 +1229,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   startOptimisticTransfer: (id, name, kind, opts) =>
     set((s) => {
       const now = Date.now();
+      if (opts?.localPaths?.length) {
+        batchUploadPaths.set(id, opts.localPaths);
+      }
       return {
         transfers: {
           ...s.transfers,
@@ -1253,7 +1258,11 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     set((s) => {
       const next = { ...s.transfers };
       const now = Date.now();
+      const baseId = ev.data.id.includes('#') ? ev.data.id.split('#')[0] : ev.data.id;
       if (ev.event === 'Started') {
+        if (baseId !== ev.data.id) {
+          delete next[baseId];
+        }
         const prev = next[ev.data.id];
         next[ev.data.id] = {
           id: ev.data.id,
@@ -1262,7 +1271,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           loaded: 0,
           total: ev.data.total,
           status: 'running',
-          localPaths: prev?.localPaths,
+          localPaths: prev?.localPaths ?? batchUploadPaths.get(baseId),
           fileId: prev?.fileId,
           inTrash: prev?.inTrash,
           startedAt: now,
