@@ -9,10 +9,42 @@ import { useDriveStore } from '../stores/driveStore';
  */
 export function SearchBar() {
   const inputRef = useRef<HTMLInputElement>(null);
+  const timerRef = useRef<number | null>(null);
+  const draftRef = useRef('');
   const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState('');
   const localFilter = useDriveStore((s) => s.localFilter);
   const setLocalFilter = useDriveStore((s) => s.setLocalFilter);
   const runRemoteSearch = useDriveStore((s) => s.runRemoteSearch);
+
+  const setDraftValue = (value: string) => {
+    draftRef.current = value;
+    setDraft(value);
+  };
+
+  const commitFilter = (value: string) => {
+    if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setLocalFilter(value);
+    }, 150);
+  };
+
+  useEffect(() => {
+    if (localFilter === draftRef.current) return;
+    if (timerRef.current != null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setDraftValue(localFilter);
+  }, [localFilter]);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current != null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -29,7 +61,7 @@ export function SearchBar() {
   return (
     <motion.div
       data-tauri-drag-region="false"
-      animate={{ width: focused || localFilter ? 390 : 310 }}
+      animate={{ width: focused || draft ? 390 : 310 }}
       transition={{ type: 'spring', stiffness: 440, damping: 34 }}
       className={`h-8 max-w-full rounded-full px-3.5 flex items-center gap-2 border transition-colors duration-120 ${
         focused
@@ -45,14 +77,21 @@ export function SearchBar() {
       <input
         ref={inputRef}
         type="text"
-        value={localFilter}
+        value={draft}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
-        onChange={(e) => setLocalFilter(e.target.value)}
+        onChange={(e) => {
+          setDraftValue(e.target.value);
+          commitFilter(e.target.value);
+        }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && localFilter.trim()) {
-            void runRemoteSearch(localFilter.trim());
+          if (e.key === 'Enter' && draftRef.current.trim()) {
+            if (timerRef.current != null) window.clearTimeout(timerRef.current);
+            setLocalFilter(draftRef.current);
+            void runRemoteSearch(draftRef.current.trim());
           } else if (e.key === 'Escape') {
+            if (timerRef.current != null) window.clearTimeout(timerRef.current);
+            setDraftValue('');
             setLocalFilter('');
             inputRef.current?.blur();
           }
@@ -60,11 +99,15 @@ export function SearchBar() {
         placeholder="Rechercher dans Orvian..."
         className="w-full min-w-0 bg-transparent text-[12.5px] text-ink placeholder:text-ink-muted focus:outline-none"
       />
-      {localFilter ? (
+      {draft ? (
         <button
           type="button"
           aria-label="Effacer la recherche"
-          onClick={() => setLocalFilter('')}
+          onClick={() => {
+            if (timerRef.current != null) window.clearTimeout(timerRef.current);
+            setDraftValue('');
+            setLocalFilter('');
+          }}
           className="text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
         >
           <IconX size={13} stroke={1.75} />

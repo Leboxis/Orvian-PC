@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 
 const invokeMock = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({
@@ -82,17 +82,28 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     expect(useDriveStore.getState().quickLookId).toBe(102);
   });
 
-  it('SearchBar in Topbar updates local filter live and triggers remote search on Enter', () => {
-    const runSearch = vi.fn();
-    useDriveStore.setState({ runRemoteSearch: runSearch as never });
+  it('SearchBar in Topbar debounces the local filter and triggers remote search on Enter', () => {
+    vi.useFakeTimers();
+    try {
+      const runSearch = vi.fn();
+      useDriveStore.setState({ runRemoteSearch: runSearch as never });
 
-    render(<SearchBar />);
-    const input = screen.getByPlaceholderText(/Rechercher dans Orvian/i);
-    fireEvent.change(input, { target: { value: 'facture' } });
-    expect(useDriveStore.getState().localFilter).toBe('facture');
+      render(<SearchBar />);
+      const input = screen.getByPlaceholderText(/Rechercher dans Orvian/i);
+      fireEvent.change(input, { target: { value: 'facture' } });
+      expect(useDriveStore.getState().localFilter).toBe('');
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(useDriveStore.getState().localFilter).toBe('facture');
 
-    fireEvent.keyDown(input, { key: 'Enter' });
-    expect(runSearch).toHaveBeenCalledWith('facture');
+      fireEvent.change(input, { target: { value: 'factures 2026' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(useDriveStore.getState().localFilter).toBe('factures 2026');
+      expect(runSearch).toHaveBeenCalledWith('factures 2026');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('TransferPill renders minimal progress bar without text and calls cancel_transfer on click', () => {

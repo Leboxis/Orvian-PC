@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -12,7 +12,10 @@ import { FileList } from './components/FileList';
 import { FileUploadOverlay } from './components/FileUploadOverlay';
 import { PersonalizeDrawer } from './components/PersonalizeDrawer';
 import { PromptModal } from './components/PromptModal';
-import { QuickLookModal } from './components/QuickLookModal';
+
+const QuickLookModal = lazy(() =>
+  import('./components/QuickLookModal').then((m) => ({ default: m.QuickLookModal })),
+);
 import { Sidebar } from './components/Sidebar';
 import { SortableCategoryStack } from './components/SortableCategoryStack';
 import { SubHeaderBar } from './components/SubHeaderBar';
@@ -616,16 +619,18 @@ export default function App() {
         }}
       />
 
-      <QuickLookModal
-        items={visibleItems}
-        onDownload={(item) => {
-          const txId = `dl-${Date.now()}`;
-          startOptimisticTransfer(txId, item.name, 'download');
-          void api
-            .downloadItems(txId, [[item.id, item.name, item.type === 'dir']], handleTransferEvent)
-            .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
-        }}
-      />
+      <Suspense fallback={null}>
+        <QuickLookModal
+          items={visibleItems}
+          onDownload={(item) => {
+            const txId = `dl-${Date.now()}`;
+            startOptimisticTransfer(txId, item.name, 'download');
+            void api
+              .downloadItems(txId, [[item.id, item.name, item.type === 'dir']], handleTransferEvent)
+              .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
+          }}
+        />
+      </Suspense>
       <TransferPill />
       <PersonalizeDrawer />
       <ConfirmTrashModal

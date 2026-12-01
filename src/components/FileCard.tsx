@@ -39,6 +39,7 @@ export interface FileCardProps {
   onContextMenu: (id: number, e: MouseEvent) => void;
   onDropMove?: (destDirId: number, draggedId: number | null) => void;
   onHoverDir?: (dirId: number) => void;
+  onHoverMedia?: (kind: 'video' | 'image') => void;
 }
 
 function FileGlyph({ name }: { name: string }) {
@@ -90,6 +91,7 @@ export const FileCard = memo(function FileCard({
   onContextMenu,
   onDropMove,
   onHoverDir,
+  onHoverMedia,
 }: FileCardProps) {
   const [imgErr, setImgErr] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
@@ -151,7 +153,13 @@ export const FileCard = memo(function FileCard({
       }
       onClick={(e) => onClick(id, e)}
       onDoubleClick={() => onDoubleClick(id)}
-      onMouseEnter={isDir && onHoverDir ? () => onHoverDir(id) : undefined}
+      onMouseEnter={
+        isDir && onHoverDir
+          ? () => onHoverDir(id)
+          : previewKind === 'video' || previewKind === 'image'
+            ? () => onHoverMedia?.(previewKind)
+            : undefined
+      }
       onContextMenu={(e) => {
         e.preventDefault();
         onContextMenu(id, e);

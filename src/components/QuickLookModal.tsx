@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import {
   IconAlertTriangle,
   IconChevronLeft,
@@ -13,8 +13,13 @@ import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/f
 import { api, type FileItem, type QuickLookInfo } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { CopyButton } from './CopyButton';
-import { ImageViewer } from './ImageViewer';
-import { VideoPlayer } from './VideoPlayer';
+
+const ImageViewer = lazy(() =>
+  import('./ImageViewer').then((m) => ({ default: m.ImageViewer })),
+);
+const VideoPlayer = lazy(() =>
+  import('./VideoPlayer').then((m) => ({ default: m.VideoPlayer })),
+);
 
 interface QuickLookModalProps {
   items: FileItem[];
@@ -138,6 +143,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
             </div>
           </div>
         ) : info ? (
+          <Suspense fallback={<IconLoader2 size={28} stroke={1.75} className="animate-spin text-white/70" />}>
           <VideoPlayer
             src={needsTranscode ? info.transcode_url : info.media_url}
             fallbackSrc={needsTranscode ? undefined : info.transcode_url}
@@ -155,6 +161,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
             hasPrev={currentIdx > 0}
             hasNext={currentIdx < previewable.length - 1}
           />
+          </Suspense>
         ) : null}
       </div>
     );
@@ -190,6 +197,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
             </div>
           </div>
         ) : info ? (
+          <Suspense fallback={<IconLoader2 size={28} stroke={1.75} className="animate-spin text-white/70" />}>
           <ImageViewer
             src={info.media_url}
             fallbackSrc={info.preview_url}
@@ -207,6 +215,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
             hasPrev={currentIdx > 0}
             hasNext={currentIdx < previewable.length - 1}
           />
+          </Suspense>
         ) : null}
       </div>
     );

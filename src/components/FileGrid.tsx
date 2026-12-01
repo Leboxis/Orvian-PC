@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFolderOpen } from '@tabler/icons-react';
+import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
 import type { Category, FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
@@ -60,6 +61,11 @@ export function FileGrid({
     },
     [prefetchFolder],
   );
+
+  const handleHoverMedia = useCallback((kind: 'video' | 'image') => {
+    if (kind === 'video') preloadVideoPlayer();
+    else preloadImageViewer();
+  }, []);
 
   const prefs = usePrefsStore((s) => s.prefs);
 
@@ -282,6 +288,7 @@ export function FileGrid({
                     onContextMenu={handleCardContextMenu}
                     onDropMove={onDropMove}
                     onHoverDir={handleHoverDir}
+                    onHoverMedia={handleHoverMedia}
                   />
                 ))}
               </div>
