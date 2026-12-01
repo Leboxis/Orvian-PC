@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { Menu } from '@base-ui/react/menu';
 import {
   IconCheck,
@@ -13,10 +14,10 @@ import {
 } from '@tabler/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
 import type { Category, FileItem } from '../lib/tauri';
+import { useDriveStore } from '../stores/driveStore';
 
 interface BulkActionBarProps {
-  selectedItems: FileItem[];
-  totalCount: number;
+  visibleItems: FileItem[];
   categories: Category[];
   inTrash: boolean;
   onSelectAll: () => void;
@@ -29,8 +30,7 @@ interface BulkActionBarProps {
 }
 
 export function BulkActionBar({
-  selectedItems,
-  totalCount,
+  visibleItems,
   categories,
   inTrash,
   onSelectAll,
@@ -41,6 +41,12 @@ export function BulkActionBar({
   onRestore,
   onPermanentDelete,
 }: BulkActionBarProps) {
+  const selectedIds = useDriveStore((s) => s.selectedIds);
+  const selectedItems = useMemo(
+    () => (selectedIds.size >= 2 ? visibleItems.filter((i) => selectedIds.has(i.id)) : []),
+    [visibleItems, selectedIds],
+  );
+  const totalCount = visibleItems.length;
   const count = selectedItems.length;
   const allFavorites = count > 0 && selectedItems.every((i) => i.is_favorite);
 

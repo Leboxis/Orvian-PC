@@ -33,6 +33,7 @@ export function Sidebar({ onNewFolder }: SidebarProps) {
   const driveInfo = useDriveStore((s) => s.driveInfo);
   const loading = useDriveStore((s) => s.loading);
   const viewMode = useDriveStore((s) => s.viewMode);
+  const trashCount = useDriveStore((s) => s.trashCount);
   const openFolder = useDriveStore((s) => s.openFolder);
   const openSpecialView = useDriveStore((s) => s.openSpecialView);
   const setViewMode = useDriveStore((s) => s.setViewMode);
@@ -76,19 +77,37 @@ export function Sidebar({ onNewFolder }: SidebarProps) {
       }
     };
 
+    const showTrashBadge = id === 'trash' && trashCount > 0;
+
     return (
       <button
         key={id}
         type="button"
-        title={collapsed ? label : undefined}
+        title={collapsed ? (showTrashBadge ? `${label} (${trashCount})` : label) : undefined}
         onClick={() => {
           if (id === 'drive') void openFolder(rootFolder.id, rootFolder.name);
           else if (id !== 'search') void openSpecialView(id);
         }}
-        className={navItemClass(active)}
+        className={`${navItemClass(active)} relative`}
       >
-        <span className="shrink-0 flex items-center justify-center">{icon()}</span>
-        {!collapsed && <span className="truncate">{label}</span>}
+        <span className="shrink-0 flex items-center justify-center relative">
+          {icon()}
+          {collapsed && showTrashBadge && (
+            <span
+              aria-hidden="true"
+              className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-rose-500"
+            />
+          )}
+        </span>
+        {!collapsed && <span className="truncate flex-1 text-left">{label}</span>}
+        {!collapsed && showTrashBadge && (
+          <span
+            data-testid="trash-count-badge"
+            className="px-1.5 py-0.5 rounded-full bg-surface-active text-[10.5px] font-semibold text-ink-secondary tabular-data shrink-0"
+          >
+            {trashCount > 999 ? '999+' : trashCount}
+          </span>
+        )}
       </button>
     );
   };

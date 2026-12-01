@@ -1,6 +1,5 @@
 import { memo, useState, type MouseEvent } from 'react';
 import {
-  IconCheck,
   IconFile,
   IconFileCode,
   IconFileMusic,
@@ -24,17 +23,17 @@ export interface FileCardProps {
   isFavorite: boolean;
   color: string | null;
   categoryIds: number[];
-  categories: Category[];
+  categories?: Category[];
+  categoryMap?: Map<number, Category>;
+  inTrash?: boolean;
   aspect: string;
   showSize: boolean;
   showDate: boolean;
   showCategories: boolean;
   showExtension: boolean;
   selected: boolean;
-  selectionActive?: boolean;
   focused: boolean;
   onClick: (id: number, e: MouseEvent) => void;
-  onToggleSelect?: (id: number, e: MouseEvent) => void;
   onDoubleClick: (id: number) => void;
   onContextMenu: (id: number, e: MouseEvent) => void;
   onDropMove?: (destDirId: number, draggedId: number | null) => void;
@@ -76,16 +75,16 @@ export const FileCard = memo(function FileCard({
   color,
   categoryIds,
   categories,
+  categoryMap,
+  inTrash = false,
   aspect,
   showSize,
   showDate,
   showCategories,
   showExtension,
   selected,
-  selectionActive = false,
   focused,
   onClick,
-  onToggleSelect,
   onDoubleClick,
   onContextMenu,
   onDropMove,
@@ -101,10 +100,25 @@ export const FileCard = memo(function FileCard({
   const isImage = previewKind === 'image';
   const shouldAttemptThumb =
     !isDir && (hasThumbnail || isImage || previewKind === 'video' || previewKind === 'pdf');
-  const resolvedCats =
-    showCategories && categoryIds.length > 0
-      ? categories.filter((c) => categoryIds.includes(c.id)).slice(0, 2)
-      : [];
+  const resolvedCats: Category[] = [];
+  if (showCategories && categoryIds.length > 0) {
+    if (categoryMap) {
+      for (const cid of categoryIds) {
+        const cat = categoryMap.get(cid);
+        if (cat) {
+          resolvedCats.push(cat);
+          if (resolvedCats.length >= 2) break;
+        }
+      }
+    } else if (categories) {
+      for (const cat of categories) {
+        if (categoryIds.includes(cat.id)) {
+          resolvedCats.push(cat);
+          if (resolvedCats.length >= 2) break;
+        }
+      }
+    }
+  }
 
   return (
     <div
@@ -168,7 +182,7 @@ export const FileCard = memo(function FileCard({
           />
         ) : shouldAttemptThumb && !imgErr ? (
           <img
-            src={thumbUrl(id, isImage)}
+            src={thumbUrl(id, isImage, inTrash)}
             alt={name}
             loading="lazy"
             decoding="async"
@@ -180,32 +194,6 @@ export const FileCard = memo(function FileCard({
           />
         ) : (
           <FileGlyph name={name} />
-        )}
-
-        {onToggleSelect && (
-          <button
-            type="button"
-            aria-label={selected ? 'Désélectionner' : 'Sélectionner'}
-            aria-pressed={selected}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleSelect(id, e);
-            }}
-            style={
-              selected
-                ? { backgroundColor: 'var(--user-accent)', borderColor: 'var(--user-accent)' }
-                : undefined
-            }
-            className={`absolute top-2 left-2 z-10 w-5 h-5 rounded-[6px] border flex items-center justify-center transition-opacity cursor-pointer ${
-              selected
-                ? 'opacity-100 text-white shadow-sm'
-                : selectionActive
-                  ? 'opacity-85 bg-canvas/75 border-white/35 text-transparent hover:border-white'
-                  : 'opacity-0 group-hover:opacity-100 bg-canvas/75 border-white/35 text-transparent hover:border-white'
-            }`}
-          >
-            <IconCheck size={12} stroke={2.8} />
-          </button>
         )}
 
         {isFavorite && (

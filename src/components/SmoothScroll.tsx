@@ -29,6 +29,7 @@ const savedScrollByKey = new Map<string, number>();
  */
 export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }: SmoothScrollProps) {
   const lenisRef = useRef<Lenis | null>(null);
+  const startRafRef = useRef<() => void>(() => {});
   const currentKeyRef = useRef<string | undefined>(scrollKey);
   const restoringRef = useRef(false);
 
@@ -106,14 +107,43 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
     }
 
     let rafId = 0;
-    const raf = (time: number) => {
+    let running = false;
+    let idleFrames = 0;
+
+    const tick = (time: number) => {
       lenis?.raf(time);
-      rafId = requestAnimationFrame(raf);
+      const active = Boolean(lenis && (lenis.isScrolling || Math.abs(lenis.velocity) > 0.01));
+      if (active) {
+        idleFrames = 0;
+        rafId = requestAnimationFrame(tick);
+      } else if (idleFrames < 2) {
+        idleFrames += 1;
+        rafId = requestAnimationFrame(tick);
+      } else {
+        running = false;
+        rafId = 0;
+      }
     };
-    rafId = requestAnimationFrame(raf);
+
+    const wake = () => {
+      idleFrames = 0;
+      if (!running) {
+        running = true;
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    startRafRef.current = wake;
+    wrapper.addEventListener('wheel', wake, { passive: true });
+    wrapper.addEventListener('touchstart', wake, { passive: true });
+    wrapper.addEventListener('touchmove', wake, { passive: true });
 
     return () => {
-      cancelAnimationFrame(rafId);
+      startRafRef.current = () => {};
+      wrapper.removeEventListener('wheel', wake);
+      wrapper.removeEventListener('touchstart', wake);
+      wrapper.removeEventListener('touchmove', wake);
+      if (rafId) cancelAnimationFrame(rafId);
       lenis?.destroy();
       lenisRef.current = null;
     };
@@ -121,6 +151,7 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
 
   const scrollTo = (target: number | string | HTMLElement, opts?: { immediate?: boolean }) => {
     lenisRef.current?.scrollTo(target, opts);
+    if (!opts?.immediate) startRafRef.current();
   };
 
   // Provider value is intentionally stable: only imperative `scrollTo` is exposed.

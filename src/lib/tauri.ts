@@ -109,6 +109,13 @@ export interface TextPreviewResult {
 export interface BulkResult {
   succeeded: number[];
   failed: [number, string][];
+  cancel_ids?: string[];
+}
+
+export interface TrashCount {
+  count: number;
+  files: number;
+  directories: number;
 }
 
 export type TransferEvent =
@@ -147,8 +154,37 @@ export const api = {
       limit: limit ?? null,
       forceRefresh,
     }),
-  searchFiles: (query: string, scope?: string | null) =>
-    invoke<PagedFiles>('search_files', { query, scope: scope ?? null }),
+  listCrossCategoryFiles: (
+    categoryIds: number[],
+    cursor?: string | null,
+    limit?: number | null,
+  ) =>
+    invoke<PagedFiles>('list_cross_category_files', {
+      categoryIds,
+      cursor: cursor ?? null,
+      limit: limit ?? null,
+    }),
+  listTrashFolder: (dirId: number, cursor?: string | null, limit?: number | null) =>
+    invoke<PagedFiles>('list_trash_folder', {
+      dirId,
+      cursor: cursor ?? null,
+      limit: limit ?? null,
+    }),
+  getTrashCount: () => invoke<TrashCount>('get_trash_count'),
+  emptyTrash: () => invoke<void>('empty_trash'),
+  cancelActions: (cancelIds: string[]) => invoke<void>('cancel_actions', { cancelIds }),
+  searchFiles: (
+    query: string,
+    scope?: string | null,
+    cursor?: string | null,
+    limit?: number | null,
+  ) =>
+    invoke<PagedFiles>('search_files', {
+      query,
+      scope: scope ?? null,
+      cursor: cursor ?? null,
+      limit: limit ?? null,
+    }),
   pickRandomMedia: (
     view: string,
     dirId?: number | null,
@@ -172,7 +208,8 @@ export const api = {
     invoke<TextPreviewResult>('read_text_preview', { fileId, size }),
   createFolder: (parentId: number, name: string) =>
     invoke<FileItem>('create_folder', { parentId, name }),
-  renameItem: (fileId: number, name: string) => invoke<void>('rename_item', { fileId, name }),
+  renameItem: (fileId: number, name: string) =>
+    invoke<string | null>('rename_item', { fileId, name }),
   moveItems: (fileIds: number[], destDirId: number) =>
     invoke<BulkResult>('move_items', { fileIds, destDirId }),
   copyItems: (fileIds: number[], destDirId: number) =>
@@ -230,9 +267,12 @@ export const api = {
   clearThumbCache: () => invoke<number>('clear_thumb_cache'),
 };
 
-export function thumbUrl(fileId: number, isImage = false): string {
+export function thumbUrl(fileId: number, isImage = false, inTrash = false): string {
   // Windows WebView2 intercepts Tauri v2 custom URI schemes via http://<scheme>.localhost/
   // 400px covers 200px cards on 2x displays without downloading oversized previews.
+  if (inTrash) {
+    return `http://kdrive-thumb.localhost/${fileId}?w=400&h=400&trash=1`;
+  }
   return isImage
     ? `http://kdrive-thumb.localhost/${fileId}?w=400&h=400&hd=1`
     : `http://kdrive-thumb.localhost/${fileId}?w=400&h=400`;

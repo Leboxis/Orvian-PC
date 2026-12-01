@@ -5,6 +5,7 @@ import {
   IconCheck,
   IconChevronRight,
   IconDragDrop,
+  IconFilter,
   IconGrid3x3,
   IconGripVertical,
   IconList,
@@ -47,6 +48,7 @@ function writeJson(key: string, value: unknown) {
 interface SortableCategoryStackProps {
   categories: Category[];
   onOpenCategory: (categoryId: number) => void;
+  onOpenCrossCategories?: (categoryIds: number[]) => void;
   onCreateCategory?: (name: string, color: string) => Promise<void>;
   onUpdateCategory?: (categoryId: number, name: string, color: string) => Promise<void>;
   onDeleteCategory?: (categoryId: number) => Promise<void>;
@@ -65,11 +67,14 @@ interface ActiveDrag {
 export function SortableCategoryStack({
   categories,
   onOpenCategory,
+  onOpenCrossCategories,
   onCreateCategory,
   onUpdateCategory,
   onDeleteCategory,
 }: SortableCategoryStackProps) {
   const [rearranging, setRearranging] = useState(false);
+  const [crossMode, setCrossMode] = useState(false);
+  const [selectedCrossIds, setSelectedCrossIds] = useState<number[]>([]);
   const [layoutMode, setLayoutMode] = useState<CategoryLayoutMode>(() => {
     const saved = readJson<string>(LAYOUT_STORAGE_KEY, 'stack');
     return saved === 'square' ? 'square' : 'stack';
@@ -159,7 +164,10 @@ export function SortableCategoryStack({
       if (ctxMenu) setCtxMenu(null);
       else if (pendingDelete && !deleting) setPendingDelete(null);
       else if (editorModal && !submitting) setEditorModal(null);
-      else if (rearranging) {
+      else if (crossMode) {
+        setCrossMode(false);
+        setSelectedCrossIds([]);
+      } else if (rearranging) {
         setDrag(null);
         dragIdRef.current = null;
         setRearranging(false);
@@ -169,6 +177,7 @@ export function SortableCategoryStack({
     return () => window.removeEventListener('keydown', onKey);
   }, [
     confirmDeleteCategory,
+    crossMode,
     ctxMenu,
     deleting,
     editorModal,
@@ -271,10 +280,26 @@ export function SortableCategoryStack({
     setEditorModal({ mode: 'edit', category: cat });
   };
 
+  const toggleCrossSelect = (catId: number) => {
+    setSelectedCrossIds((prev) =>
+      prev.includes(catId) ? prev.filter((id) => id !== catId) : [...prev, catId],
+    );
+  };
+
   const renderCardContent = (cat: Category, index: number) => {
+    const isCrossSelected = crossMode && selectedCrossIds.includes(cat.id);
     if (layoutMode === 'square') {
       return (
         <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-center relative">
+          {crossMode && isCrossSelected && (
+            <span
+              aria-hidden="true"
+              style={{ backgroundColor: 'var(--user-accent)' }}
+              className="absolute top-0 right-0 w-5 h-5 rounded-full text-white flex items-center justify-center shadow-sm"
+            >
+              <IconCheck size={12} stroke={2.5} />
+            </span>
+          )}
           {rearranging && (
             <span
               aria-hidden="true"
@@ -319,7 +344,23 @@ export function SortableCategoryStack({
           {String(index + 1).padStart(2, '0')}
         </span>
 
-        {rearranging ? (
+        {crossMode ? (
+          <span
+            aria-hidden="true"
+            style={
+              isCrossSelected
+                ? { backgroundColor: 'var(--user-accent)', borderColor: 'var(--user-accent)' }
+                : undefined
+            }
+            className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+              isCrossSelected
+                ? 'text-white'
+                : 'border-border-default bg-tray text-transparent'
+            }`}
+          >
+            <IconCheck size={12} stroke={2.5} />
+          </span>
+        ) : rearranging ? (
           <span
             aria-hidden="true"
             className="w-7 h-7 rounded-[8px] flex items-center justify-center text-ink-muted group-hover:text-ink transition-colors shrink-0"
@@ -358,11 +399,80 @@ export function SortableCategoryStack({
       <div className="max-w-4xl mx-auto flex flex-col gap-3">
         <div className="flex items-center justify-between px-1">
           <span className="text-[12px] text-ink-muted tabular-data">
-            {orderedCategories.length}{' '}
-            {orderedCategories.length > 1 ? 'catégories' : 'catégorie'}
+            {crossMode
+              ? `${selectedCrossIds.length} sélectionnée${selectedCrossIds.length > 1 ? 's' : ''}`
+              : `${orderedCategories.length} ${orderedCategories.length > 1 ? 'catégories' : 'catégorie'}`}
           </span>
 
           <div className="flex items-center gap-1.5">
+            {/* Cross-category filter toggle & icon-only confirm button */}
+            {onOpenCrossCategories && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Affichage croisé des catégories"
+                  aria-pressed={crossMode}
+                  title={
+                    crossMode
+                      ? 'Annuler la sélection croisée'
+                      : 'Affichage croisé de plusieurs catégories'
+                  }
+                  onClick={() => {
+                    setRearranging(false);
+                    setDrag(null);
+                    dragIdRef.current = null;
+                    setCrossMode((v) => {
+                      if (v) setSelectedCrossIds([]);
+                      return !v;
+                    });
+                  }}
+                  style={
+                    crossMode
+                      ? {
+                          backgroundColor: 'color-mix(in srgb, var(--user-accent) 14%, transparent)',
+                          borderColor: 'color-mix(in srgb, var(--user-accent) 40%, transparent)',
+                          color: 'var(--user-accent)',
+                        }
+                      : undefined
+                  }
+                  className={`w-8 h-8 rounded-[9px] border flex items-center justify-center transition-colors active:scale-[0.94] cursor-pointer ${
+                    crossMode
+                      ? ''
+                      : 'bg-tray border-border-subtle text-ink-secondary hover:text-ink hover:border-border-default'
+                  }`}
+                >
+                  <IconFilter size={15} stroke={1.75} />
+                </button>
+                {crossMode && (
+                  <button
+                    type="button"
+                    aria-label="Valider l'affichage croisé"
+                    title="Lancer l'affichage croisé"
+                    disabled={selectedCrossIds.length === 0}
+                    onClick={() => {
+                      if (selectedCrossIds.length === 0) return;
+                      const ids = [...selectedCrossIds];
+                      setCrossMode(false);
+                      setSelectedCrossIds([]);
+                      onOpenCrossCategories(ids);
+                    }}
+                    style={
+                      selectedCrossIds.length > 0
+                        ? { backgroundColor: 'var(--user-accent)' }
+                        : undefined
+                    }
+                    className={`w-8 h-8 rounded-[9px] flex items-center justify-center transition-all active:scale-[0.94] cursor-pointer ${
+                      selectedCrossIds.length > 0
+                        ? 'text-white shadow-sm hover:brightness-110'
+                        : 'bg-tray border border-border-subtle text-ink-muted opacity-45 cursor-not-allowed'
+                    }`}
+                  >
+                    <IconCheck size={15} stroke={2.4} />
+                  </button>
+                )}
+              </>
+            )}
+
             {/* Sort dropdown */}
             <Menu.Root>
               <Menu.Trigger
@@ -434,6 +544,8 @@ export function SortableCategoryStack({
                   : 'Réarranger les catégories'
               }
               onClick={() => {
+                setCrossMode(false);
+                setSelectedCrossIds([]);
                 setDrag(null);
                 dragIdRef.current = null;
                 setRearranging((v) => !v);
@@ -539,19 +651,35 @@ export function SortableCategoryStack({
               );
             }
 
+            const isCrossSelected = crossMode && selectedCrossIds.includes(cat.id);
             return (
               <motion.button
                 key={cat.id}
                 layout
                 type="button"
+                aria-pressed={crossMode ? isCrossSelected : undefined}
                 transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                onClick={() => handleOpenCategory(cat.id)}
+                onClick={() =>
+                  crossMode ? toggleCrossSelect(cat.id) : handleOpenCategory(cat.id)
+                }
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   setCtxMenu({ cat, x: e.clientX, y: e.clientY });
                 }}
-                className={`group w-full rounded-[14px] bg-surface border border-border-subtle hover:border-border-default hover:bg-surface-hover/50 transition-colors active:scale-[0.99] cursor-pointer ${cardBase}`}
+                style={
+                  isCrossSelected
+                    ? {
+                        borderColor: 'var(--user-accent)',
+                        backgroundColor: 'color-mix(in srgb, var(--user-accent) 10%, var(--surface))',
+                      }
+                    : undefined
+                }
+                className={`group w-full rounded-[14px] border transition-colors active:scale-[0.99] cursor-pointer ${cardBase} ${
+                  isCrossSelected
+                    ? ''
+                    : 'bg-surface border-border-subtle hover:border-border-default hover:bg-surface-hover/50'
+                }`}
               >
                 {renderCardContent(cat, index)}
               </motion.button>

@@ -1,18 +1,23 @@
 use crate::api::client::KDriveClient;
 use crate::error::AppError;
 use crate::DRIVE_ID;
+use bytes::Bytes;
 use futures_util::StreamExt;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use walkdir::WalkDir;
 
 pub const DIRECT_UPLOAD_THRESHOLD: u64 = 95 * 1024 * 1024;
 pub const CHUNK_SIZE: usize = 8 * 1024 * 1024;
 const CHUNK_MAX_ATTEMPTS: u32 = 3;
+const MAX_CONCURRENT_FILES: usize = 3;
+const MAX_CONCURRENT_CHUNKS: usize = 4;
 
 fn file_last_modified_secs(path: &Path) -> i64 {
     std::fs::metadata(path)
@@ -243,7 +248,7 @@ impl TransferManager {
 
         let mut dir_map: HashMap<PathBuf, u64> = HashMap::new();
         dir_map.insert(PathBuf::new(), dest_dir_id);
-        let mut loaded = 0u64;
+        let mut planned_files = Vec::new();
 
         for entry in plan {
             if cancel.is_cancelled() {
@@ -270,80 +275,119 @@ impl TransferManager {
                     size,
                 } => {
                     let parent_id = *dir_map.get(&rel_parent).unwrap_or(&dest_dir_id);
-                    let last_modified_at = file_last_modified_secs(&abs_path);
-                    let mut use_session = should_use_session_upload(size);
+                    planned_files.push((abs_path, parent_id, name, size));
+                }
+            }
+        }
 
-                    if !use_session {
-                        let progress_emit = emit.clone();
-                        let progress_id = transfer_id.to_string();
-                        let progress_name = name.clone();
-                        let loaded_base = loaded;
-                        let direct_res = tokio::select! {
-                            _ = cancel.cancelled() => return Err(AppError::Cancelled),
-                            r = self.client.upload_direct_stream(
-                                parent_id,
-                                &name,
-                                conflict,
-                                last_modified_at,
-                                &abs_path,
-                                size,
-                                move |sent| {
-                                    (progress_emit.as_ref())(TransferEvent::Progress {
-                                        id: progress_id.clone(),
-                                        name: progress_name.clone(),
-                                        kind: "upload".into(),
-                                        loaded: (loaded_base + sent).min(total.saturating_sub(1)),
-                                        total,
-                                    });
-                                },
-                            ) => r,
-                        };
-                        match direct_res {
-                            Ok(_) => {
-                                loaded += size;
-                                (emit.as_ref())(TransferEvent::Progress {
-                                    id: transfer_id.into(),
-                                    name: name.clone(),
+        let loaded = Arc::new(AtomicU64::new(0));
+        let file_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_FILES));
+        let mut file_tasks = tokio::task::JoinSet::new();
+
+        for (abs_path, parent_id, name, size) in planned_files {
+            let client = self.client.clone();
+            let cancel = cancel.clone();
+            let emit = emit.clone();
+            let loaded = loaded.clone();
+            let file_sem = file_sem.clone();
+            let transfer_id = transfer_id.to_string();
+            let conflict = conflict.to_string();
+
+            file_tasks.spawn(async move {
+                let _permit = tokio::select! {
+                    _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                    p = file_sem.acquire_owned() => p.map_err(|e| AppError::Network(e.to_string()))?,
+                };
+                if cancel.is_cancelled() {
+                    return Err(AppError::Cancelled);
+                }
+
+                let last_modified_at = file_last_modified_secs(&abs_path);
+                let mut use_session = should_use_session_upload(size);
+
+                if !use_session {
+                    let progress_emit = emit.clone();
+                    let progress_id = transfer_id.clone();
+                    let progress_name = name.clone();
+                    let loaded_ref = loaded.clone();
+                    let last_sent = Arc::new(AtomicU64::new(0));
+                    let direct_res = tokio::select! {
+                        _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                        r = client.upload_direct_stream(
+                            parent_id,
+                            &name,
+                            &conflict,
+                            last_modified_at,
+                            &abs_path,
+                            size,
+                            move |sent| {
+                                let prev = last_sent.swap(sent, Ordering::Relaxed);
+                                let delta = sent.saturating_sub(prev);
+                                let cur = loaded_ref.fetch_add(delta, Ordering::Relaxed) + delta;
+                                (progress_emit.as_ref())(TransferEvent::Progress {
+                                    id: progress_id.clone(),
+                                    name: progress_name.clone(),
                                     kind: "upload".into(),
-                                    loaded,
+                                    loaded: cur.min(total.saturating_sub(1)),
                                     total,
                                 });
-                            }
-                            Err(AppError::Api { status: 413, .. }) => {
-                                use_session = true;
-                            }
-                            Err(e) => return Err(e),
-                        }
-                    }
-
-                    if use_session {
-                        let total_chunks = ((size as usize + CHUNK_SIZE - 1) / CHUNK_SIZE).max(1) as u32;
-                        let session = tokio::select! {
-                            _ = cancel.cancelled() => return Err(AppError::Cancelled),
-                            r = self.client.start_upload_session(parent_id, &name, size, total_chunks, conflict, last_modified_at) => r?,
-                        };
-                        if session.result == Some(false) {
-                            return Err(AppError::Api {
-                                code: "upload_session_rejected".into(),
-                                description: session.message.unwrap_or_else(|| "Upload session rejected".into()),
-                                status: 409,
+                            },
+                        ) => r,
+                    };
+                    match direct_res {
+                        Ok(_) => {
+                            let cur = loaded.load(Ordering::Relaxed);
+                            (emit.as_ref())(TransferEvent::Progress {
+                                id: transfer_id.clone(),
+                                name: name.clone(),
+                                kind: "upload".into(),
+                                loaded: cur.min(total),
+                                total,
                             });
+                            return Ok(());
                         }
-                        let session_token = session.resolved_token().ok_or_else(|| AppError::Api {
-                            code: "upload_session_rejected".into(),
-                            description: session.message.clone().unwrap_or_else(|| "Missing upload session token".into()),
-                            status: 409,
-                        })?;
-                        let upload_origin = session.upload_origin();
+                        Err(AppError::Api { status: 413, .. }) => {
+                            use_session = true;
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
 
-                        let mut file = tokio::fs::File::open(&abs_path).await?;
-                        let mut buf = vec![0u8; CHUNK_SIZE];
-                        let mut chunk_num = 1u32;
+                if use_session {
+                    let total_chunks = ((size as usize + CHUNK_SIZE - 1) / CHUNK_SIZE).max(1) as u32;
+                    let session = tokio::select! {
+                        _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                        r = client.start_upload_session(parent_id, &name, size, total_chunks, &conflict, last_modified_at) => r?,
+                    };
+                    if session.result == Some(false) {
+                        return Err(AppError::Api {
+                            code: "upload_session_rejected".into(),
+                            description: session.message.unwrap_or_else(|| "Upload session rejected".into()),
+                            status: 409,
+                        });
+                    }
+                    let session_token = session.resolved_token().ok_or_else(|| AppError::Api {
+                        code: "upload_session_rejected".into(),
+                        description: session.message.clone().unwrap_or_else(|| "Missing upload session token".into()),
+                        status: 409,
+                    })?;
+                    let upload_origin = session.upload_origin();
+
+                    let mut file = tokio::fs::File::open(&abs_path).await?;
+                    let chunk_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CHUNKS));
+                    let mut chunk_tasks = tokio::task::JoinSet::new();
+                    let mut chunk_num = 1u32;
+
+                    let upload_res: Result<(), AppError> = async {
                         loop {
                             if cancel.is_cancelled() {
-                                let _ = self.client.cancel_upload_session(&session_token).await;
                                 return Err(AppError::Cancelled);
                             }
+                            let permit = tokio::select! {
+                                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                                p = chunk_sem.clone().acquire_owned() => p.map_err(|e| AppError::Network(e.to_string()))?,
+                            };
+                            let mut buf = vec![0u8; CHUNK_SIZE];
                             let mut filled = 0usize;
                             while filled < CHUNK_SIZE {
                                 let n = file.read(&mut buf[filled..]).await?;
@@ -353,59 +397,112 @@ impl TransferManager {
                                 filled += n;
                             }
                             if filled == 0 {
+                                drop(permit);
                                 break;
                             }
-                            let chunk_vec = buf[..filled].to_vec();
-                            let mut attempt = 1u32;
-                            loop {
-                                let res = tokio::select! {
-                                    _ = cancel.cancelled() => {
-                                        let _ = self.client.cancel_upload_session(&session_token).await;
-                                        return Err(AppError::Cancelled);
-                                    }
-                                    r = self.client.upload_session_chunk(upload_origin.as_deref(), &session_token, chunk_num, chunk_vec.clone()) => r,
-                                };
-                                match res {
-                                    Ok(()) => break,
-                                    Err(e) if attempt < CHUNK_MAX_ATTEMPTS && is_transient_upload_err(&e) => {
-                                        let delay = std::time::Duration::from_millis(700 * u64::from(attempt));
-                                        attempt += 1;
-                                        tokio::select! {
-                                            _ = cancel.cancelled() => {
-                                                let _ = self.client.cancel_upload_session(&session_token).await;
-                                                return Err(AppError::Cancelled);
-                                            }
-                                            _ = tokio::time::sleep(delay) => {}
+                            buf.truncate(filled);
+                            // Bytes::from is zero-copy; cloning Bytes on retry only bumps refcount.
+                            let chunk_bytes = Bytes::from(buf);
+                            let c_num = chunk_num;
+                            chunk_num += 1;
+
+                            let client = client.clone();
+                            let cancel = cancel.clone();
+                            let emit = emit.clone();
+                            let loaded = loaded.clone();
+                            let upload_origin = upload_origin.clone();
+                            let session_token = session_token.clone();
+                            let transfer_id = transfer_id.clone();
+                            let name = name.clone();
+
+                            chunk_tasks.spawn(async move {
+                                let _permit = permit;
+                                let mut attempt = 1u32;
+                                loop {
+                                    let res = tokio::select! {
+                                        _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                                        r = client.upload_session_chunk(upload_origin.as_deref(), &session_token, c_num, chunk_bytes.clone()) => r,
+                                    };
+                                    match res {
+                                        Ok(()) => {
+                                            let cur = loaded.fetch_add(filled as u64, Ordering::Relaxed) + filled as u64;
+                                            (emit.as_ref())(TransferEvent::Progress {
+                                                id: transfer_id,
+                                                name,
+                                                kind: "upload".into(),
+                                                loaded: cur.min(total.saturating_sub(1)),
+                                                total,
+                                            });
+                                            return Ok(());
                                         }
-                                    }
-                                    Err(e) => {
-                                        let _ = self.client.cancel_upload_session(&session_token).await;
-                                        return Err(e);
+                                        Err(e) if attempt < CHUNK_MAX_ATTEMPTS && is_transient_upload_err(&e) => {
+                                            let delay = std::time::Duration::from_millis(700 * u64::from(attempt));
+                                            attempt += 1;
+                                            tokio::select! {
+                                                _ = cancel.cancelled() => return Err(AppError::Cancelled),
+                                                _ = tokio::time::sleep(delay) => {}
+                                            }
+                                        }
+                                        Err(e) => return Err(e),
                                     }
                                 }
-                            }
-                            loaded += filled as u64;
-                            chunk_num += 1;
-                            (emit.as_ref())(TransferEvent::Progress {
-                                id: transfer_id.into(),
-                                name: name.clone(),
-                                kind: "upload".into(),
-                                loaded: loaded.min(total.saturating_sub(1)),
-                                total,
                             });
                         }
-                        tokio::select! {
-                            _ = cancel.cancelled() => return Err(AppError::Cancelled),
-                            r = self.client.finish_upload_session(upload_origin.as_deref(), &session_token, last_modified_at) => { r?; }
+
+                        while let Some(joined) = chunk_tasks.join_next().await {
+                            match joined {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => {
+                                    chunk_tasks.abort_all();
+                                    return Err(e);
+                                }
+                                Err(e) => {
+                                    chunk_tasks.abort_all();
+                                    return Err(AppError::Network(e.to_string()));
+                                }
+                            }
                         }
-                        (emit.as_ref())(TransferEvent::Progress {
-                            id: transfer_id.into(),
-                            name: name.clone(),
-                            kind: "upload".into(),
-                            loaded,
-                            total,
-                        });
+                        Ok(())
                     }
+                    .await;
+
+                    if let Err(e) = upload_res {
+                        let _ = client.cancel_upload_session(&session_token).await;
+                        return Err(e);
+                    }
+
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            let _ = client.cancel_upload_session(&session_token).await;
+                            return Err(AppError::Cancelled);
+                        }
+                        r = client.finish_upload_session(upload_origin.as_deref(), &session_token, last_modified_at) => { r?; }
+                    }
+                    let cur = loaded.load(Ordering::Relaxed);
+                    (emit.as_ref())(TransferEvent::Progress {
+                        id: transfer_id,
+                        name,
+                        kind: "upload".into(),
+                        loaded: cur.min(total),
+                        total,
+                    });
+                }
+                Ok(())
+            });
+        }
+
+        while let Some(joined) = file_tasks.join_next().await {
+            match joined {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    cancel.cancel();
+                    file_tasks.abort_all();
+                    return Err(e);
+                }
+                Err(e) => {
+                    cancel.cancel();
+                    file_tasks.abort_all();
+                    return Err(AppError::Network(e.to_string()));
                 }
             }
         }

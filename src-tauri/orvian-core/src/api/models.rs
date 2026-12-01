@@ -94,6 +94,23 @@ pub struct ArchiveRef {
     pub uuid: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TrashCount {
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub files: u64,
+    #[serde(default)]
+    pub directories: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CancelResource {
+    pub cancel_id: String,
+    #[serde(default)]
+    pub valid_until: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UploadSession {
     #[serde(default)]

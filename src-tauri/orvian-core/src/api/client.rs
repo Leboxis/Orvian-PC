@@ -463,6 +463,144 @@ impl KDriveClient {
             .await
     }
 
+    pub async fn list_cross_category_files(
+        &self,
+        category_ids: &[u64],
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<PagedFiles, AppError> {
+        if category_ids.is_empty() {
+            return Ok(PagedFiles {
+                files: Vec::new(),
+                cursor: None,
+                has_more: false,
+            });
+        }
+        if category_ids.len() == 1 {
+            return self.list_category_files(category_ids[0], cursor, limit).await;
+        }
+        let pattern = category_ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join("&");
+        let mut req = self
+            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/search"))?
+            .query(&[
+                ("category", pattern.as_str()),
+                ("with", FILE_WITH_FIELDS),
+                ("limit", &limit.to_string()),
+            ]);
+        if let Some(c) = cursor {
+            req = req.query(&[("cursor", c)]);
+        }
+        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
+            self.parse_envelope(req.send().await?).await?;
+        normalize_items(&mut files);
+        Ok(PagedFiles {
+            files,
+            cursor: next_cursor,
+            has_more,
+        })
+    }
+
+    pub async fn empty_trash(&self) -> Result<bool, AppError> {
+        let resp = self
+            .authed(Method::DELETE, &format!("/2/drive/{DRIVE_ID}/trash"))?
+            .send()
+            .await?;
+        let (ok, _, _) = self.parse_envelope(resp).await?;
+        Ok(ok)
+    }
+
+    pub async fn get_trash_count(&self) -> Result<TrashCount, AppError> {
+        let resp = self
+            .authed(Method::GET, &format!("/2/drive/{DRIVE_ID}/trash/count"))?
+            .send()
+            .await?;
+        let (count, _, _) = self.parse_envelope(resp).await?;
+        Ok(count)
+    }
+
+    pub async fn list_trash_directory(
+        &self,
+        dir_id: u64,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<PagedFiles, AppError> {
+        let mut req = self
+            .authed(
+                Method::GET,
+                &format!("/3/drive/{DRIVE_ID}/trash/{dir_id}/files"),
+            )?
+            .query(&[("with", FILE_WITH_FIELDS), ("limit", &limit.to_string())]);
+        if let Some(c) = cursor {
+            req = req.query(&[("cursor", c)]);
+        }
+        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
+            self.parse_envelope(req.send().await?).await?;
+        normalize_items(&mut files);
+        Ok(PagedFiles {
+            files,
+            cursor: next_cursor,
+            has_more,
+        })
+    }
+
+    pub async fn fetch_trash_thumbnail(
+        &self,
+        file_id: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<(Vec<u8>, String), AppError> {
+        let w = width.clamp(10, 400);
+        let h = height.clamp(10, 400);
+        let resp = self
+            .authed(
+                Method::GET,
+                &format!("/2/drive/{DRIVE_ID}/trash/{file_id}/thumbnail"),
+            )?
+            .query(&[("width", w.to_string()), ("height", h.to_string())])
+            .send()
+            .await?;
+        if resp.status().as_u16() == 401 {
+            return Err(AppError::AuthRequired);
+        }
+        if !resp.status().is_success() {
+            return Err(AppError::Api {
+                code: "thumbnail_error".into(),
+                description: format!("HTTP {}", resp.status()),
+                status: resp.status().as_u16(),
+            });
+        }
+        let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("image/jpeg")
+            .to_string();
+        let bytes = resp.bytes().await?.to_vec();
+        Ok((bytes, ct))
+    }
+
+    pub async fn cancel_actions(&self, cancel_ids: &[String]) -> Result<Value, AppError> {
+        if cancel_ids.is_empty() {
+            return Ok(Value::Null);
+        }
+        let body = if cancel_ids.len() == 1 {
+            json!({ "cancel_id": cancel_ids[0] })
+        } else {
+            json!({ "cancel_ids": cancel_ids })
+        };
+        let resp = self
+            .authed(Method::POST, &format!("/2/drive/{DRIVE_ID}/cancel"))?
+            .json(&body)
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
     pub async fn search_files(
         &self,
         query: &str,
@@ -879,7 +1017,7 @@ impl KDriveClient {
         upload_origin: Option<&str>,
         session_token: &str,
         chunk_number: u32,
-        chunk_bytes: Vec<u8>,
+        chunk_bytes: bytes::Bytes,
     ) -> Result<(), AppError> {
         let resp = self
             .authed_at(
@@ -938,7 +1076,7 @@ impl KDriveClient {
         let _ = self
             .authed(
                 Method::DELETE,
-                &format!("/2/drive/{DRIVE_ID}/upload/session/{session_token}"),
+                &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}"),
             )?
             .send()
             .await;

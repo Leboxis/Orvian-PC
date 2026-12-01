@@ -12,6 +12,7 @@ const EMPTY_CAT_IDS: number[] = [];
 interface FileGridProps {
   items: FileItem[];
   categories: Category[];
+  inTrash?: boolean;
   scrollKey?: string;
   error?: string | null;
   onRetry?: () => void;
@@ -26,6 +27,7 @@ interface FileGridProps {
 export function FileGrid({
   items,
   categories,
+  inTrash = false,
   scrollKey,
   error,
   onRetry,
@@ -77,6 +79,12 @@ export function FileGrid({
       ro.disconnect();
     };
   }, []);
+
+  const categoryMap = useMemo(() => {
+    const map = new Map<number, Category>();
+    for (const c of categories) map.set(c.id, c);
+    return map;
+  }, [categories]);
 
   // Stable per-item arrays keep React.memo effective: selecting one card no longer
   // recreates every card's props (category id arrays included).
@@ -150,20 +158,6 @@ export function FileGrid({
       if (item) onOpenItem(item);
     },
     [items, onOpenItem, selectOnly, selectRange, toggleSelect],
-  );
-
-  const handleToggleSelect = useCallback(
-    (id: number, e: MouseEvent) => {
-      if (e.shiftKey) {
-        selectRange(
-          id,
-          items.map((i) => i.id),
-        );
-      } else {
-        toggleSelect(id);
-      }
-    },
-    [items, selectRange, toggleSelect],
   );
 
   const handleCardDoubleClick = useCallback(() => {
@@ -274,17 +268,16 @@ export function FileGrid({
                     isFavorite={item.is_favorite}
                     color={item.color ?? null}
                     categoryIds={catIdsById.get(item.id) ?? EMPTY_CAT_IDS}
-                    categories={categories}
+                    categoryMap={categoryMap}
+                    inTrash={inTrash}
                     aspect={prefs.card_aspect}
                     showSize={prefs.show_size}
                     showDate={prefs.show_date}
                     showCategories={prefs.show_categories}
                     showExtension={prefs.show_extension}
                     selected={selectedIds.has(item.id)}
-                    selectionActive={selectedIds.size > 0}
                     focused={focusedId === item.id}
                     onClick={handleCardClick}
-                    onToggleSelect={handleToggleSelect}
                     onDoubleClick={handleCardDoubleClick}
                     onContextMenu={handleCardContextMenu}
                     onDropMove={onDropMove}

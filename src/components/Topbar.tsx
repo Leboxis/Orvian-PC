@@ -7,16 +7,28 @@ import { SearchBar } from './SearchBar';
 export function Topbar() {
   const view = useDriveStore((s) => s.view);
   const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
+  const trashBreadcrumbs = useDriveStore((s) => s.trashBreadcrumbs);
+  const categories = useDriveStore((s) => s.categories);
+  const activeCategoryIds = useDriveStore((s) => s.activeCategoryIds);
   const searchQuery = useDriveStore((s) => s.searchQuery);
   const navigateBreadcrumb = useDriveStore((s) => s.navigateBreadcrumb);
+  const navigateTrashBreadcrumb = useDriveStore((s) => s.navigateTrashBreadcrumb);
   const goUp = useDriveStore((s) => s.goUp);
   const openFolder = useDriveStore((s) => s.openFolder);
+  const openSpecialView = useDriveStore((s) => s.openSpecialView);
   const rootFolder = useDriveStore((s) => s.rootFolder);
+
+  const activeCategoryNames = activeCategoryIds
+    .map((id) => categories.find((c) => c.id === id)?.name)
+    .filter((n): n is string => Boolean(n));
 
   const viewLabels: Record<string, string> = {
     recents: 'Récents',
     favorites: 'Favoris',
-    categories: 'Catégories',
+    categories:
+      activeCategoryNames.length > 0
+        ? `Catégories · ${activeCategoryNames.join(' + ')}`
+        : 'Catégories',
     trash: 'Corbeille',
     search: `Recherche : ${searchQuery}`,
   };
@@ -32,7 +44,11 @@ export function Topbar() {
   const canGoBack = view !== 'drive' || breadcrumbs.length > 1;
 
   const handleBack = () => {
-    if (view !== 'drive') {
+    if (view === 'trash' && trashBreadcrumbs.length > 1) {
+      void navigateTrashBreadcrumb(trashBreadcrumbs.length - 2);
+    } else if (view === 'categories' && activeCategoryIds.length > 0) {
+      void openSpecialView('categories', null);
+    } else if (view !== 'drive') {
       void openFolder(rootFolder.id, rootFolder.name);
     } else if (breadcrumbs.length > 1) {
       void goUp();
@@ -63,6 +79,11 @@ export function Topbar() {
           <Breadcrumb
             items={breadcrumbs}
             onNavigate={(idx) => void navigateBreadcrumb(idx)}
+          />
+        ) : view === 'trash' && trashBreadcrumbs.length > 1 ? (
+          <Breadcrumb
+            items={trashBreadcrumbs}
+            onNavigate={(idx) => void navigateTrashBreadcrumb(idx)}
           />
         ) : (
           <span className="font-medium text-ink truncate">{viewLabels[view] ?? 'Orvian'}</span>

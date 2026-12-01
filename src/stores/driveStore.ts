@@ -27,6 +27,11 @@ export interface ActiveTransfer {
   error?: string;
 }
 
+export interface UndoEntry {
+  label: string;
+  cancelIds: string[];
+}
+
 interface DriveState {
   authenticated: boolean;
   authChecked: boolean;
@@ -35,8 +40,13 @@ interface DriveState {
   categories: Category[];
   view: NavView;
   activeCategoryId: number | null;
+  activeCategoryIds: number[];
   rootFolder: BreadcrumbNode;
   breadcrumbs: BreadcrumbNode[];
+  trashBreadcrumbs: BreadcrumbNode[];
+  trashCount: number;
+  lastUndo: UndoEntry | null;
+  undoToast: string | null;
   items: FileItem[];
   loading: boolean;
   loadingMore: boolean;
@@ -69,13 +79,26 @@ interface DriveState {
     categoryId?: number | null,
     forceRefresh?: boolean,
   ) => Promise<void>;
+  openCrossCategories: (categoryIds: number[], forceRefresh?: boolean) => Promise<void>;
+  openTrashFolder: (dirId: number, name?: string, forceRefresh?: boolean) => Promise<void>;
+  navigateTrashBreadcrumb: (index: number) => Promise<void>;
+  refreshTrashCount: () => Promise<void>;
+  emptyTrash: () => Promise<void>;
+  recordUndo: (label: string, cancelIds: string[]) => void;
+  undoLastAction: () => Promise<void>;
+  dismissUndoToast: () => void;
   createCategory: (name: string, color: string) => Promise<Category>;
   updateCategory: (categoryId: number, name: string, color?: string | null) => Promise<Category>;
   deleteCategory: (categoryId: number) => Promise<void>;
+  loadMore: () => Promise<void>;
   loadMoreRecents: () => Promise<void>;
   runRemoteSearch: (query: string) => Promise<void>;
   refreshCurrent: () => Promise<void>;
-  refreshAfterMutation: () => Promise<void>;
+  refreshAfterMutation: (opts?: { invalidateFolderId?: number | null; fullReset?: boolean }) => Promise<void>;
+  optimisticRename: (fileId: number, newName: string) => void;
+  optimisticFavorite: (fileIds: number[], favorite: boolean) => void;
+  optimisticCategory: (fileIds: number[], categoryId: number, assign: boolean) => void;
+  optimisticRemove: (fileIds: number[], opts?: { affectsTrash?: boolean; invalidateDestId?: number }) => void;
   applyCachedFolder: (dirId: number, files: FileItem[]) => void;
   applyCachedSpecialView: (key: string, page: PagedFiles) => void;
   failTransfer: (id: string, error: string) => void;
@@ -143,9 +166,26 @@ function sortItems(files: FileItem[], field: SortField, dir: 'asc' | 'desc'): Fi
   });
 }
 
+function invalidateMemoryKeys(predicate: (key: string) => boolean) {
+  for (const key of Array.from(memoryViewCache.keys())) {
+    if (predicate(key)) memoryViewCache.delete(key);
+  }
+  for (const key of Array.from(inflightPrefetches)) {
+    if (predicate(key)) inflightPrefetches.delete(key);
+  }
+}
+
+function patchMemoryCacheFiles(updater: (files: FileItem[]) => FileItem[]) {
+  for (const [key, entry] of memoryViewCache.entries()) {
+    memoryViewCache.set(key, { ...entry, files: updater(entry.files) });
+  }
+}
+
 function activeCacheKey(view: NavView, categoryId: number | null): string {
   return view === 'categories' && categoryId != null ? `category:${categoryId}` : view;
 }
+
+let undoToastTimer: number | null = null;
 
 export const useDriveStore = create<DriveState>((set, get) => ({
   authenticated: false,
@@ -155,8 +195,13 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   categories: [],
   view: 'drive',
   activeCategoryId: null,
+  activeCategoryIds: [],
   rootFolder: { id: 1, name: 'Mon Drive' },
   breadcrumbs: [{ id: 1, name: 'Mon Drive' }],
+  trashBreadcrumbs: [{ id: 0, name: 'Corbeille' }],
+  trashCount: 0,
+  lastUndo: null,
+  undoToast: null,
   items: [],
   loading: false,
   loadingMore: false,
@@ -187,10 +232,11 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         set({ authenticated: false, authChecked: true });
         return;
       }
-      const [profile, driveInfo, categories] = await Promise.all([
+      const [profile, driveInfo, categories, trashCount] = await Promise.all([
         api.getProfile(),
         api.getDriveInfo(),
         api.listCategories().catch(() => []),
+        api.getTrashCount().catch(() => null),
       ]);
       set({
         authenticated: true,
@@ -198,6 +244,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         profile,
         driveInfo,
         categories: categories ?? [],
+        trashCount: trashCount?.count ?? 0,
       });
       await get().resolveDefaultRoot();
     } catch {
@@ -296,6 +343,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     set({
       view: 'drive',
       activeCategoryId: null,
+      activeCategoryIds: [],
       breadcrumbs: nextCrumbs,
       items: cached ? cached.files : [],
       hasMore: false,
@@ -348,6 +396,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     set({
       view,
       activeCategoryId: categoryId,
+      activeCategoryIds: categoryId != null ? [categoryId] : [],
+      trashBreadcrumbs: view === 'trash' ? [{ id: 0, name: 'Corbeille' }] : get().trashBreadcrumbs,
       items: cached ? cached.files : [],
       loading: !cached,
       loadingMore: false,
@@ -382,11 +432,172 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           error: null,
         });
       }
+      if (view === 'trash') {
+        void get().refreshTrashCount();
+      }
     } catch (e) {
       const latest = get();
       if (latest.view === view && latest.activeCategoryId === categoryId) {
         set({ loading: false, error: String(e) });
       }
+    }
+  },
+
+  openCrossCategories: async (categoryIds, forceRefresh = false) => {
+    const unique = Array.from(new Set(categoryIds)).sort((a, b) => a - b);
+    if (unique.length === 0) {
+      await get().openSpecialView('categories', null);
+      return;
+    }
+    if (unique.length === 1) {
+      await get().openSpecialView('categories', unique[0], forceRefresh);
+      return;
+    }
+    const cacheKey = `categories-cross:${unique.join('&')}`;
+    const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
+    set({
+      view: 'categories',
+      activeCategoryId: unique[0],
+      activeCategoryIds: unique,
+      items: cached ? cached.files : [],
+      loading: !cached,
+      loadingMore: false,
+      hasMore: cached ? cached.hasMore : false,
+      nextCursor: cached ? cached.cursor : null,
+      error: null,
+      selectedIds: new Set(),
+      localFilter: '',
+    });
+    try {
+      const page = await api.listCrossCategoryFiles(unique, null, 200);
+      const { sortBy, sortDir } = get();
+      const files = sortItems(page?.files ?? [], sortBy, sortDir);
+      const hasMore = Boolean(page?.has_more && page?.cursor);
+      const nextCursor = page?.cursor ?? null;
+      cacheView(cacheKey, { files, cursor: nextCursor, hasMore });
+      const latest = get();
+      if (
+        latest.view === 'categories' &&
+        latest.activeCategoryIds.join('&') === unique.join('&')
+      ) {
+        set({ items: files, hasMore, nextCursor, loading: false, error: null });
+      }
+    } catch (e) {
+      const latest = get();
+      if (
+        latest.view === 'categories' &&
+        latest.activeCategoryIds.join('&') === unique.join('&')
+      ) {
+        set({ loading: false, error: String(e) });
+      }
+    }
+  },
+
+  openTrashFolder: async (dirId, name, forceRefresh = false) => {
+    const { trashBreadcrumbs, sortBy, sortDir } = get();
+    let nextCrumbs = trashBreadcrumbs;
+    if (dirId === 0) {
+      await get().openSpecialView('trash', null, forceRefresh);
+      return;
+    }
+    if (name) {
+      const idx = trashBreadcrumbs.findIndex((b) => b.id === dirId);
+      nextCrumbs =
+        idx >= 0 ? trashBreadcrumbs.slice(0, idx + 1) : [...trashBreadcrumbs, { id: dirId, name }];
+    }
+    const cacheKey = `trash-dir:${dirId}`;
+    const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
+    set({
+      view: 'trash',
+      trashBreadcrumbs: nextCrumbs,
+      items: cached ? cached.files : [],
+      loading: !cached,
+      loadingMore: false,
+      hasMore: cached ? cached.hasMore : false,
+      nextCursor: cached ? cached.cursor : null,
+      error: null,
+      selectedIds: new Set(),
+      localFilter: '',
+    });
+    try {
+      const page = await api.listTrashFolder(dirId, null, 200);
+      const files = sortItems(page?.files ?? [], sortBy, sortDir);
+      const hasMore = Boolean(page?.has_more && page?.cursor);
+      const nextCursor = page?.cursor ?? null;
+      cacheView(cacheKey, { files, cursor: nextCursor, hasMore });
+      const latest = get();
+      if (latest.view === 'trash' && latest.trashBreadcrumbs.at(-1)?.id === dirId) {
+        set({ items: files, hasMore, nextCursor, loading: false, error: null });
+      }
+    } catch (e) {
+      const latest = get();
+      if (latest.view === 'trash' && latest.trashBreadcrumbs.at(-1)?.id === dirId) {
+        set({ loading: false, error: String(e) });
+      }
+    }
+  },
+
+  navigateTrashBreadcrumb: async (index) => {
+    const target = get().trashBreadcrumbs[index];
+    if (!target) return;
+    if (index === 0 || target.id === 0) {
+      await get().openSpecialView('trash');
+      return;
+    }
+    set({ trashBreadcrumbs: get().trashBreadcrumbs.slice(0, index + 1) });
+    await get().openTrashFolder(target.id);
+  },
+
+  refreshTrashCount: async () => {
+    try {
+      const res = await api.getTrashCount();
+      if (res && typeof res.count === 'number') {
+        set({ trashCount: res.count });
+      }
+    } catch {
+      // ignore transient trash count errors
+    }
+  },
+
+  emptyTrash: async () => {
+    await api.emptyTrash();
+    invalidateMemoryKeys((k) => k === 'trash' || k.startsWith('trash-dir:'));
+    set((s) => ({
+      trashCount: 0,
+      trashBreadcrumbs: [{ id: 0, name: 'Corbeille' }],
+      ...(s.view === 'trash'
+        ? { items: [], selectedIds: new Set<number>(), hasMore: false, nextCursor: null }
+        : {}),
+    }));
+  },
+
+  recordUndo: (label, cancelIds) => {
+    const valid = cancelIds.filter(Boolean);
+    if (valid.length === 0) return;
+    set({ lastUndo: { label, cancelIds: valid } });
+  },
+
+  dismissUndoToast: () => set({ undoToast: null }),
+
+  undoLastAction: async () => {
+    const entry = get().lastUndo;
+    if (!entry || entry.cancelIds.length === 0) return;
+    set({ lastUndo: null });
+    try {
+      await api.cancelActions(entry.cancelIds);
+      invalidateMemoryKeys(() => true);
+      if (undoToastTimer != null) window.clearTimeout(undoToastTimer);
+      set({ undoToast: `Action annulée : ${entry.label}` });
+      undoToastTimer = window.setTimeout(() => {
+        set({ undoToast: null });
+      }, 3200);
+      await Promise.all([get().refreshCurrent(), get().refreshTrashCount()]);
+    } catch {
+      if (undoToastTimer != null) window.clearTimeout(undoToastTimer);
+      set({ undoToast: "Impossible d'annuler cette action" });
+      undoToastTimer = window.setTimeout(() => {
+        set({ undoToast: null });
+      }, 3200);
     }
   },
 
@@ -415,19 +626,55 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }));
   },
 
-  loadMoreRecents: async () => {
-    const { view, loading, loadingMore, hasMore, nextCursor, items } = get();
-    if (view !== 'recents' || loading || loadingMore || !hasMore || !nextCursor) return;
+  loadMore: async () => {
+    const {
+      view,
+      activeCategoryId,
+      activeCategoryIds,
+      trashBreadcrumbs,
+      searchQuery,
+      loading,
+      loadingMore,
+      hasMore,
+      nextCursor,
+      items,
+      sortBy,
+      sortDir,
+    } = get();
+    if (view === 'drive' || loading || loadingMore || !hasMore || !nextCursor) return;
     set({ loadingMore: true });
     try {
-      const page = await api.listSpecialView('recents', null, nextCursor, 24);
+      let page: PagedFiles | null = null;
+      if (view === 'recents') {
+        page = await api.listSpecialView('recents', null, nextCursor, 24);
+      } else if (view === 'favorites') {
+        page = await api.listSpecialView('favorites', null, nextCursor, 200);
+      } else if (view === 'trash') {
+        const curTrashId = trashBreadcrumbs.at(-1)?.id ?? 0;
+        page =
+          curTrashId > 0
+            ? await api.listTrashFolder(curTrashId, nextCursor, 200)
+            : await api.listSpecialView('trash', null, nextCursor, 200);
+      } else if (view === 'categories') {
+        if (activeCategoryIds.length > 1) {
+          page = await api.listCrossCategoryFiles(activeCategoryIds, nextCursor, 200);
+        } else if (activeCategoryId != null) {
+          page = await api.listSpecialView('category', activeCategoryId, nextCursor, 200);
+        }
+      } else if (view === 'search' && searchQuery.trim()) {
+        page = await api.searchFiles(searchQuery.trim(), null, nextCursor, 100);
+      }
+      if (!page) {
+        set({ loadingMore: false });
+        return;
+      }
       const existingIds = new Set(items.map((i) => i.id));
-      const fresh = (page?.files ?? []).filter((f) => !existingIds.has(f.id)).slice(0, 24);
-      const { sortBy, sortDir } = get();
+      const rawFresh = (page.files ?? []).filter((f) => !existingIds.has(f.id));
+      const fresh = view === 'recents' ? rawFresh.slice(0, 24) : rawFresh;
       set({
         items: sortItems([...items, ...fresh], sortBy, sortDir),
-        hasMore: Boolean(page?.has_more && page?.cursor && fresh.length > 0),
-        nextCursor: page?.cursor ?? null,
+        hasMore: Boolean(page.has_more && page.cursor && fresh.length > 0),
+        nextCursor: page.cursor ?? null,
         loadingMore: false,
       });
     } catch {
@@ -435,36 +682,137 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
   },
 
+  loadMoreRecents: async () => {
+    await get().loadMore();
+  },
+
   runRemoteSearch: async (query) => {
     const trimmed = query.trim();
     if (!trimmed) return;
-    set({ view: 'search', searchQuery: trimmed, loading: true, error: null, selectedIds: new Set() });
+    set({
+      view: 'search',
+      searchQuery: trimmed,
+      loading: true,
+      loadingMore: false,
+      hasMore: false,
+      nextCursor: null,
+      error: null,
+      selectedIds: new Set(),
+    });
     try {
-      const page = await api.searchFiles(trimmed);
-      set({ items: page?.files ?? [], loading: false });
+      const page = await api.searchFiles(trimmed, null, null, 100);
+      set({
+        items: page?.files ?? [],
+        hasMore: Boolean(page?.has_more && page?.cursor),
+        nextCursor: page?.cursor ?? null,
+        loading: false,
+      });
     } catch (e) {
       set({ loading: false, error: String(e) });
     }
   },
 
   refreshCurrent: async () => {
-    const { view, breadcrumbs, activeCategoryId, searchQuery } = get();
+    const { view, breadcrumbs, trashBreadcrumbs, activeCategoryId, activeCategoryIds, searchQuery } =
+      get();
     if (view === 'drive') {
       const cur = breadcrumbs[breadcrumbs.length - 1] ?? { id: 1, name: 'Mon Drive' };
       await get().openFolder(cur.id, undefined, true);
     } else if (view === 'search') {
       await get().runRemoteSearch(searchQuery);
+    } else if (view === 'categories' && activeCategoryIds.length > 1) {
+      await get().openCrossCategories(activeCategoryIds, true);
+    } else if (view === 'trash' && (trashBreadcrumbs.at(-1)?.id ?? 0) > 0) {
+      await get().openTrashFolder(trashBreadcrumbs.at(-1)!.id, undefined, true);
     } else {
       await get().openSpecialView(view, activeCategoryId, true);
     }
   },
 
-  refreshAfterMutation: async () => {
-    // Any rename/move/trash/favorite can change other views (favorites, trash,
-    // recents, destination folder), so drop every in-memory listing first.
-    memoryViewCache.clear();
-    inflightPrefetches.clear();
+  refreshAfterMutation: async (opts) => {
+    if (opts?.fullReset) {
+      memoryViewCache.clear();
+      inflightPrefetches.clear();
+    } else {
+      const curDir = get().breadcrumbs.at(-1)?.id;
+      const destId = opts?.invalidateFolderId;
+      invalidateMemoryKeys(
+        (k) =>
+          !k.startsWith('folder:') ||
+          (curDir != null && k.startsWith(`folder:${curDir}:`)) ||
+          (destId != null && k.startsWith(`folder:${destId}:`)),
+      );
+    }
     await get().refreshCurrent();
+  },
+
+  optimisticRename: (fileId, newName) => {
+    const patch = (list: FileItem[]) =>
+      list.map((f) =>
+        f.id === fileId ? { ...f, name: newName, sorted_name: newName.toLowerCase() } : f,
+      );
+    patchMemoryCacheFiles(patch);
+    set((s) => ({ items: patch(s.items) }));
+  },
+
+  optimisticFavorite: (fileIds, favorite) => {
+    const idSet = new Set(fileIds);
+    const patch = (list: FileItem[]) =>
+      list.map((f) => (idSet.has(f.id) ? { ...f, is_favorite: favorite } : f));
+    patchMemoryCacheFiles(patch);
+    invalidateMemoryKeys((k) => k === 'favorites');
+    set((s) => ({
+      items:
+        s.view === 'favorites' && !favorite
+          ? s.items.filter((f) => !idSet.has(f.id))
+          : patch(s.items),
+    }));
+  },
+
+  optimisticCategory: (fileIds, categoryId, assign) => {
+    const idSet = new Set(fileIds);
+    const patch = (list: FileItem[]) =>
+      list.map((f) => {
+        if (!idSet.has(f.id)) return f;
+        const nextCats = assign
+          ? f.categories.some((c) => (c.category_id ?? c.id) === categoryId)
+            ? f.categories
+            : [...f.categories, { category_id: categoryId, id: categoryId }]
+          : f.categories.filter((c) => (c.category_id ?? c.id) !== categoryId);
+        return { ...f, categories: nextCats };
+      });
+    patchMemoryCacheFiles(patch);
+    invalidateMemoryKeys((k) => k.startsWith('category:') || k.startsWith('categories-cross:'));
+    set((s) => ({
+      items:
+        s.view === 'categories' && !assign && s.activeCategoryIds.includes(categoryId)
+          ? s.items.filter((f) => !idSet.has(f.id))
+          : patch(s.items),
+    }));
+  },
+
+  optimisticRemove: (fileIds, opts) => {
+    const idSet = new Set(fileIds);
+    const filterOut = (list: FileItem[]) => list.filter((f) => !idSet.has(f.id));
+    patchMemoryCacheFiles(filterOut);
+    invalidateMemoryKeys(
+      (k) =>
+        k === 'recents' ||
+        k === 'favorites' ||
+        k === 'trash' ||
+        k.startsWith('trash-dir:') ||
+        k.startsWith('category:') ||
+        k.startsWith('categories-cross:') ||
+        (opts?.invalidateDestId != null && k.startsWith(`folder:${opts.invalidateDestId}:`)),
+    );
+    set((s) => {
+      const nextSel = new Set(s.selectedIds);
+      for (const id of fileIds) nextSel.delete(id);
+      return { items: filterOut(s.items), selectedIds: nextSel };
+    });
+    if (opts?.affectsTrash) {
+      void get().refreshTrashCount();
+    }
   },
 
   applyCachedFolder: (dirId, files) => {

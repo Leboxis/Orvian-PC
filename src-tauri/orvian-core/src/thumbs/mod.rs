@@ -18,6 +18,7 @@ struct ThumbKey {
     width: u32,
     height: u32,
     hd_image: bool,
+    trash: bool,
 }
 
 struct RamCache {
@@ -88,7 +89,11 @@ impl ThumbCache {
     }
 
     fn disk_path(&self, key: ThumbKey) -> PathBuf {
-        let suffix = if key.hd_image { "_hd" } else { "" };
+        let suffix = match (key.hd_image, key.trash) {
+            (_, true) => "_trash",
+            (true, false) => "_hd",
+            (false, false) => "",
+        };
         self.disk_dir.join(format!(
             "{}_{}x{}{}.bin",
             key.file_id, key.width, key.height, suffix
@@ -122,11 +127,24 @@ impl ThumbCache {
         height: u32,
         hd_image: bool,
     ) -> Result<(Vec<u8>, String), AppError> {
+        self.get_or_fetch_ex(file_id, width, height, hd_image, false)
+            .await
+    }
+
+    pub async fn get_or_fetch_ex(
+        &self,
+        file_id: u64,
+        width: u32,
+        height: u32,
+        hd_image: bool,
+        trash: bool,
+    ) -> Result<(Vec<u8>, String), AppError> {
         let key = ThumbKey {
             file_id,
             width,
             height,
             hd_image,
+            trash,
         };
 
         if let Some(hit) = self.ram.lock().unwrap().get(&key) {
@@ -197,7 +215,20 @@ impl ThumbCache {
             .acquire()
             .await
             .map_err(|e| AppError::Network(e.to_string()))?;
-        let fetched = if hd_image {
+        let fetched = if trash {
+            match self
+                .client
+                .fetch_trash_thumbnail(file_id, width.min(400), height.min(400))
+                .await
+            {
+                Ok(v) => v,
+                Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
+                Err(e) => {
+                    self.missing.lock().unwrap().put(key, ());
+                    return Err(e);
+                }
+            }
+        } else if hd_image {
             match self
                 .client
                 .fetch_hd_preview_image(file_id, width.max(400), height.max(400), 85)

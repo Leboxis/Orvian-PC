@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { IconUpload } from '@tabler/icons-react';
+import { IconArrowBackUp, IconTrashX, IconUpload } from '@tabler/icons-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { BulkActionBar } from './components/BulkActionBar';
 import { ConfirmTrashModal } from './components/ConfirmTrashModal';
 import { ContextMenu } from './components/ContextMenu';
@@ -10,6 +11,7 @@ import { FileGrid } from './components/FileGrid';
 import { FileList } from './components/FileList';
 import { FileUploadOverlay } from './components/FileUploadOverlay';
 import { PersonalizeDrawer } from './components/PersonalizeDrawer';
+import { PromptModal } from './components/PromptModal';
 import { QuickLookModal } from './components/QuickLookModal';
 import { Sidebar } from './components/Sidebar';
 import { SortableCategoryStack } from './components/SortableCategoryStack';
@@ -30,20 +32,24 @@ export default function App() {
   const authChecked = useDriveStore((s) => s.authChecked);
   const view = useDriveStore((s) => s.view);
   const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
+  const activeCategoryIds = useDriveStore((s) => s.activeCategoryIds);
   const items = useDriveStore((s) => s.items);
   const categories = useDriveStore((s) => s.categories);
   const viewMode = useDriveStore((s) => s.viewMode);
   const localFilter = useDriveStore((s) => s.localFilter);
-  const selectedIds = useDriveStore((s) => s.selectedIds);
-  const focusedId = useDriveStore((s) => s.focusedId);
   const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
+  const trashBreadcrumbs = useDriveStore((s) => s.trashBreadcrumbs);
   const error = useDriveStore((s) => s.error);
   const quickLookId = useDriveStore((s) => s.quickLookId);
+  const undoToast = useDriveStore((s) => s.undoToast);
 
   const bootstrap = useDriveStore((s) => s.bootstrap);
   const setAuthenticated = useDriveStore((s) => s.setAuthenticated);
   const openFolder = useDriveStore((s) => s.openFolder);
   const openSpecialView = useDriveStore((s) => s.openSpecialView);
+  const openCrossCategories = useDriveStore((s) => s.openCrossCategories);
+  const openTrashFolder = useDriveStore((s) => s.openTrashFolder);
+  const emptyTrash = useDriveStore((s) => s.emptyTrash);
   const createCategory = useDriveStore((s) => s.createCategory);
   const updateCategory = useDriveStore((s) => s.updateCategory);
   const deleteCategory = useDriveStore((s) => s.deleteCategory);
@@ -56,6 +62,17 @@ export default function App() {
   const rootFolder = useDriveStore((s) => s.rootFolder);
   const startOptimisticTransfer = useDriveStore((s) => s.startOptimisticTransfer);
   const handleTransferEvent = useDriveStore((s) => s.handleTransferEvent);
+
+  const reducedMotion = useReducedMotion();
+  const [uploadHovered, setUploadHovered] = useState(false);
+  const [uploadPulse, setUploadPulse] = useState(0);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
+  const [promptModal, setPromptModal] = useState<
+    | { mode: 'new-folder' }
+    | { mode: 'rename'; item: { id: number; name: string } }
+    | null
+  >(null);
 
   const prefs = usePrefsStore((s) => s.prefs);
   const pinnedSpaces = usePrefsStore((s) => s.pinnedSpaces);
@@ -216,7 +233,11 @@ export default function App() {
   const handleOpenItem = useCallback(
     (item: FileItem) => {
       if (item.type === 'dir') {
-        void openFolder(item.id, item.name);
+        if (useDriveStore.getState().view === 'trash') {
+          void openTrashFolder(item.id, item.name);
+        } else {
+          void openFolder(item.id, item.name);
+        }
         return;
       }
       if (prefs.double_click_action === 'download_open') {
@@ -229,16 +250,18 @@ export default function App() {
         openQuickLook(item.id);
       }
     },
-    [handleTransferEvent, openFolder, openQuickLook, prefs.double_click_action, startOptimisticTransfer],
+    [
+      handleTransferEvent,
+      openFolder,
+      openQuickLook,
+      openTrashFolder,
+      prefs.double_click_action,
+      startOptimisticTransfer,
+    ],
   );
 
-  const handleNewFolder = useCallback(async () => {
-    const name = window.prompt('Nom du nouveau dossier :');
-    if (!name?.trim()) return;
-    // Read the live breadcrumb so a shortcut never targets a stale folder.
-    const parentId = useDriveStore.getState().breadcrumbs.at(-1)?.id ?? 1;
-    await api.createFolder(parentId, name.trim());
-    await useDriveStore.getState().refreshAfterMutation();
+  const handleNewFolder = useCallback(() => {
+    setPromptModal({ mode: 'new-folder' });
   }, []);
 
   const handleImport = useCallback(async () => {
@@ -268,8 +291,18 @@ export default function App() {
       draggedId != null && !st.selectedIds.has(draggedId) ? [draggedId] : Array.from(st.selectedIds);
     const ids = base.filter((id) => id !== destDirId);
     if (ids.length === 0) return;
-    await api.moveItems(ids, destDirId);
-    await useDriveStore.getState().refreshAfterMutation();
+    st.optimisticRemove(ids, { invalidateDestId: destDirId });
+    try {
+      const res = await api.moveItems(ids, destDirId);
+      if (res?.cancel_ids?.length) {
+        useDriveStore.getState().recordUndo('Déplacement', res.cancel_ids);
+      }
+      if (res?.failed?.length) {
+        await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
+      }
+    } catch {
+      await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
+    }
   }, []);
 
   const handleContextMenu = useCallback((item: FileItem, pos: { x: number; y: number }) => {
@@ -277,12 +310,14 @@ export default function App() {
   }, []);
 
   const handleEndReached = useCallback(() => {
-    void useDriveStore.getState().loadMoreRecents();
+    void useDriveStore.getState().loadMore();
   }, []);
 
   const modalOpen =
     quickLookId != null ||
     pendingTrash.items.length > 0 ||
+    confirmEmptyTrash ||
+    promptModal !== null ||
     ctxMenu !== null ||
     personalizeOpen ||
     (authChecked && !authenticated);
@@ -290,62 +325,66 @@ export default function App() {
   const keyStateRef = useRef({
     modalOpen,
     view,
-    focusedId,
-    selectedIds,
     visibleItems,
   });
-  keyStateRef.current = { modalOpen, view, focusedId, selectedIds, visibleItems };
+  keyStateRef.current = { modalOpen, view, visibleItems };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = keyStateRef.current;
+      const store = useDriveStore.getState();
       if (e.defaultPrevented) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.target instanceof HTMLElement && e.target.isContentEditable) return;
       // A modal owns the keyboard while open: grid shortcuts must stay inert behind it.
       if (st.modalOpen) return;
 
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        void store.undoLastAction();
+        return;
+      }
+
       if (e.key === 'Backspace') {
         e.preventDefault();
-        void goUp();
-      } else if (e.key === ' ' && st.focusedId != null) {
+        if (st.view === 'trash' && store.trashBreadcrumbs.length > 1) {
+          void store.navigateTrashBreadcrumb(store.trashBreadcrumbs.length - 2);
+        } else {
+          void goUp();
+        }
+      } else if (e.key === ' ' && store.focusedId != null) {
         e.preventDefault();
-        const item = st.visibleItems.find((i) => i.id === st.focusedId);
+        const item = st.visibleItems.find((i) => i.id === store.focusedId);
         if (item && item.type !== 'dir') openQuickLook(item.id);
-      } else if (e.key === 'Enter' && st.focusedId != null) {
-        const item = st.visibleItems.find((i) => i.id === st.focusedId);
+      } else if (e.key === 'Enter' && store.focusedId != null) {
+        const item = st.visibleItems.find((i) => i.id === store.focusedId);
         if (item) handleOpenItem(item);
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
         e.preventDefault();
-        const idx = st.visibleItems.findIndex((i) => i.id === st.focusedId);
+        const idx = st.visibleItems.findIndex((i) => i.id === store.focusedId);
         const next = st.visibleItems[Math.min(st.visibleItems.length - 1, idx + 1)];
         if (next) selectOnly(next.id);
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
         e.preventDefault();
-        const idx = st.visibleItems.findIndex((i) => i.id === st.focusedId);
+        const idx = st.visibleItems.findIndex((i) => i.id === store.focusedId);
         const prev = st.visibleItems[Math.max(0, idx - 1)];
         if (prev) selectOnly(prev.id);
-      } else if (e.key === 'F2' && st.focusedId != null) {
+      } else if (e.key === 'F2' && store.focusedId != null) {
         e.preventDefault();
-        const item = st.visibleItems.find((i) => i.id === st.focusedId);
+        const item = st.visibleItems.find((i) => i.id === store.focusedId);
         if (!item) return;
-        const next = window.prompt('Nouveau nom :', item.name);
-        if (next?.trim() && next.trim() !== item.name) {
-          void api
-            .renameItem(item.id, next.trim())
-            .then(() => useDriveStore.getState().refreshAfterMutation());
-        }
+        setPromptModal({ mode: 'rename', item: { id: item.id, name: item.name } });
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
-        void handleNewFolder();
+        handleNewFolder();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        useDriveStore.getState().setSelection(st.visibleItems.map((i) => i.id));
-      } else if (e.key === 'Escape' && st.selectedIds.size > 0) {
-        useDriveStore.getState().clearSelection();
-      } else if (e.key === 'Delete' && st.selectedIds.size > 0) {
+        store.setSelection(st.visibleItems.map((i) => i.id));
+      } else if (e.key === 'Escape' && store.selectedIds.size > 0) {
+        store.clearSelection();
+      } else if (e.key === 'Delete' && store.selectedIds.size > 0) {
         const targets = st.visibleItems
-          .filter((i) => st.selectedIds.has(i.id))
+          .filter((i) => store.selectedIds.has(i.id))
           .map((i) => ({ id: i.id, name: i.name }));
         if (targets.length > 0) {
           setPendingTrash({ items: targets, permanent: st.view === 'trash' });
@@ -364,9 +403,13 @@ export default function App() {
   const activeScrollKey =
     view === 'drive'
       ? `drive:${breadcrumbs[breadcrumbs.length - 1]?.id ?? rootFolder.id}`
-      : view === 'categories' && activeCategoryId != null
-        ? `category:${activeCategoryId}`
-        : view;
+      : view === 'trash'
+        ? `trash:${trashBreadcrumbs[trashBreadcrumbs.length - 1]?.id ?? 0}`
+        : view === 'categories' && activeCategoryIds.length > 1
+          ? `categories-cross:${activeCategoryIds.join('&')}`
+          : view === 'categories' && activeCategoryId != null
+            ? `category:${activeCategoryId}`
+            : view;
 
   return (
     <div
@@ -381,12 +424,13 @@ export default function App() {
         <Sidebar onNewFolder={() => void handleNewFolder()} />
         <div className="flex-1 flex flex-col min-w-0 bg-canvas relative">
           <Topbar />
-          <SubHeaderBar />
+          <SubHeaderBar onEmptyTrash={() => setConfirmEmptyTrash(true)} />
           <main className="flex-1 min-h-0 overflow-hidden px-6 pb-4">
-            {view === 'categories' && activeCategoryId == null ? (
+            {view === 'categories' && activeCategoryId == null && activeCategoryIds.length === 0 ? (
               <SortableCategoryStack
                 categories={categories}
                 onOpenCategory={(id) => void openSpecialView('categories', id)}
+                onOpenCrossCategories={(ids) => void openCrossCategories(ids)}
                 onCreateCategory={async (name, color) => {
                   await createCategory(name, color);
                 }}
@@ -401,15 +445,16 @@ export default function App() {
               <FileGrid
                 items={visibleItems}
                 categories={categories}
+                inTrash={view === 'trash'}
                 scrollKey={activeScrollKey}
                 error={error}
                 onRetry={() => void refreshCurrent()}
                 onOpenItem={handleOpenItem}
                 onContextMenu={handleContextMenu}
                 onDropMove={handleDropMove}
-                onEndReached={view === 'recents' ? handleEndReached : undefined}
-                hasMore={view === 'recents' ? hasMore : false}
-                loadingMore={view === 'recents' ? loadingMore : false}
+                onEndReached={view !== 'drive' ? handleEndReached : undefined}
+                hasMore={view !== 'drive' ? hasMore : false}
+                loadingMore={view !== 'drive' ? loadingMore : false}
               />
             ) : (
               <FileList
@@ -420,9 +465,9 @@ export default function App() {
                 onOpenItem={handleOpenItem}
                 onContextMenu={handleContextMenu}
                 onDropMove={handleDropMove}
-                onEndReached={view === 'recents' ? handleEndReached : undefined}
-                hasMore={view === 'recents' ? hasMore : false}
-                loadingMore={view === 'recents' ? loadingMore : false}
+                onEndReached={view !== 'drive' ? handleEndReached : undefined}
+                hasMore={view !== 'drive' ? hasMore : false}
+                loadingMore={view !== 'drive' ? loadingMore : false}
               />
             )}
           </main>
@@ -430,57 +475,121 @@ export default function App() {
       </div>
 
       {authenticated && (
-        <button
+        <motion.button
           type="button"
           aria-label="Importer"
           title="Importer des fichiers"
-          onClick={() => void handleImport()}
+          onHoverStart={() => setUploadHovered(true)}
+          onHoverEnd={() => setUploadHovered(false)}
+          onClick={() => {
+            setUploadPulse((n) => n + 1);
+            void handleImport();
+          }}
+          whileHover={reducedMotion ? undefined : { scale: 1.08, y: -2 }}
+          whileTap={reducedMotion ? { opacity: 0.85 } : { scale: 0.91, y: 1 }}
+          transition={{ type: 'spring', stiffness: 460, damping: 22, mass: 0.65 }}
           style={{ backgroundColor: 'var(--user-accent)' }}
-          className="fixed bottom-5 right-5 z-40 w-11 h-11 rounded-full text-white shadow-lg flex items-center justify-center hover:brightness-110 transition-all active:scale-[0.94] cursor-pointer"
+          className="fixed bottom-5 right-5 z-40 w-11 h-11 rounded-full text-white shadow-lg flex items-center justify-center cursor-pointer overflow-visible gpu-layer"
         >
-          <IconUpload size={18} stroke={2} />
-        </button>
+          {!reducedMotion && uploadPulse > 0 && (
+            <motion.span
+              key={uploadPulse}
+              aria-hidden="true"
+              initial={{ scale: 0.95, opacity: 0.45 }}
+              animate={{ scale: 1.65, opacity: 0 }}
+              transition={{ duration: 0.28, ease: [0.23, 1, 0.32, 1] }}
+              style={{ borderColor: 'var(--user-accent)' }}
+              className="pointer-events-none absolute inset-0 rounded-full border-2"
+            />
+          )}
+          <motion.span
+            key={uploadPulse}
+            animate={
+              reducedMotion
+                ? undefined
+                : uploadHovered
+                  ? { y: -2.5, rotate: -6, scale: 1.06 }
+                  : { y: 0, rotate: 0, scale: 1 }
+            }
+            initial={
+              !reducedMotion && uploadPulse > 0 ? { y: -6, opacity: 0.4, scale: 0.85 } : false
+            }
+            transition={{ type: 'spring', stiffness: 520, damping: 20, mass: 0.55 }}
+            className="flex items-center justify-center"
+          >
+            <IconUpload size={18} stroke={2} />
+          </motion.span>
+        </motion.button>
       )}
 
+      <AnimatePresence>
+        {undoToast && (
+          <motion.div
+            role="status"
+            initial={{ opacity: 0, y: 12, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.95 }}
+            transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+            className="fixed bottom-5 left-5 z-50 px-3.5 py-2 rounded-full bg-surface/95 backdrop-blur-md border border-border-default shadow-xl flex items-center gap-2 text-[12.5px] font-medium text-ink"
+          >
+            <IconArrowBackUp size={15} stroke={1.9} className="text-ink-secondary shrink-0" />
+            <span>{undoToast}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       <BulkActionBar
-        selectedItems={visibleItems.filter((i) => selectedIds.has(i.id))}
-        totalCount={visibleItems.length}
+        visibleItems={visibleItems}
         categories={categories}
         inTrash={view === 'trash'}
         onSelectAll={() => useDriveStore.getState().setSelection(visibleItems.map((i) => i.id))}
         onClear={() => useDriveStore.getState().clearSelection()}
         onToggleCategory={(catId, assign) => {
-          const ids = visibleItems.filter((i) => selectedIds.has(i.id)).map((i) => i.id);
+          const sel = useDriveStore.getState().selectedIds;
+          const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
           if (ids.length === 0) return;
+          useDriveStore.getState().optimisticCategory(ids, catId, assign);
           void api
             .setItemsCategory(ids, catId, assign)
-            .then(() => useDriveStore.getState().refreshAfterMutation());
+            .catch(() => useDriveStore.getState().refreshCurrent());
         }}
         onToggleFavorite={(favorite) => {
-          const ids = visibleItems.filter((i) => selectedIds.has(i.id)).map((i) => i.id);
+          const sel = useDriveStore.getState().selectedIds;
+          const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
           if (ids.length === 0) return;
+          useDriveStore.getState().optimisticFavorite(ids, favorite);
           void api
             .setItemsFavorite(ids, favorite)
-            .then(() => useDriveStore.getState().refreshAfterMutation());
+            .catch(() => useDriveStore.getState().refreshCurrent());
         }}
         onTrash={() => {
+          const sel = useDriveStore.getState().selectedIds;
           const targets = visibleItems
-            .filter((i) => selectedIds.has(i.id))
+            .filter((i) => sel.has(i.id))
             .map((i) => ({ id: i.id, name: i.name }));
           if (targets.length > 0) setPendingTrash({ items: targets, permanent: false });
         }}
         onRestore={() => {
+          const sel = useDriveStore.getState().selectedIds;
           const targets = visibleItems
-            .filter((i) => selectedIds.has(i.id))
+            .filter((i) => sel.has(i.id))
             .map((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id]);
           if (targets.length === 0) return;
+          useDriveStore
+            .getState()
+            .optimisticRemove(
+              targets.map(([id]) => id),
+              { affectsTrash: true },
+            );
           void api
             .restoreTrashItems(targets)
-            .then(() => useDriveStore.getState().refreshAfterMutation());
+            .then(() => useDriveStore.getState().refreshTrashCount())
+            .catch(() => useDriveStore.getState().refreshCurrent());
         }}
         onPermanentDelete={() => {
+          const sel = useDriveStore.getState().selectedIds;
           const targets = visibleItems
-            .filter((i) => selectedIds.has(i.id))
+            .filter((i) => sel.has(i.id))
             .map((i) => ({ id: i.id, name: i.name }));
           if (targets.length > 0) setPendingTrash({ items: targets, permanent: true });
         }}
@@ -506,14 +615,76 @@ export default function App() {
           const ids = pendingTrash.items.map((i) => i.id);
           const isPermanent = pendingTrash.permanent;
           setPendingTrash({ items: [], permanent: false });
+          useDriveStore.getState().optimisticRemove(ids, { affectsTrash: true });
           const req = isPermanent
             ? api.permanentlyDeleteTrashItems(ids)
             : api.trashItems(ids);
           void req
-            .then(() => useDriveStore.getState().refreshAfterMutation())
+            .then((res) => {
+              if (!isPermanent && res?.cancel_ids?.length) {
+                useDriveStore.getState().recordUndo('Mise à la corbeille', res.cancel_ids);
+              }
+              void useDriveStore.getState().refreshTrashCount();
+            })
             .catch(() => useDriveStore.getState().refreshCurrent());
         }}
       />
+
+      {confirmEmptyTrash && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Vider la corbeille"
+          onClick={() => !emptyingTrash && setConfirmEmptyTrash(false)}
+          className="fixed inset-0 z-[65] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <motion.div
+            initial={{ opacity: 0, scale: 0.94, y: 6 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            transition={{ type: 'spring', stiffness: 440, damping: 32 }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-[16px] bg-surface border border-red-500/40 p-5 shadow-2xl flex flex-col items-center text-center gap-3"
+          >
+            <div className="w-11 h-11 rounded-[12px] bg-red-500/15 border border-red-500/35 text-red-500 flex items-center justify-center">
+              <IconTrashX size={20} stroke={1.75} />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-ink">
+                Vider la corbeille ?
+              </h2>
+              <p className="text-[12.5px] text-ink-secondary leading-relaxed">
+                Tous les éléments de la corbeille seront définitivement supprimés de kDrive. Cette
+                action est irréversible.
+              </p>
+            </div>
+            <div className="w-full grid grid-cols-2 gap-2 pt-2">
+              <button
+                type="button"
+                disabled={emptyingTrash}
+                onClick={() => setConfirmEmptyTrash(false)}
+                className="h-9 rounded-[10px] bg-tray border border-border-default text-[13px] font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={emptyingTrash}
+                onClick={() => {
+                  setEmptyingTrash(true);
+                  void emptyTrash()
+                    .finally(() => {
+                      setEmptyingTrash(false);
+                      setConfirmEmptyTrash(false);
+                    });
+                }}
+                className="h-9 rounded-[10px] bg-red-600 hover:bg-red-700 text-white text-[13px] font-medium transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                {emptyingTrash ? 'Vidage…' : 'Vider'}
+              </button>
+            </div>
+          </motion.div>
+        </div>
+      )}
 
       {ctxMenu && (
         <ContextMenu
@@ -525,10 +696,11 @@ export default function App() {
           onClose={() => setCtxMenu(null)}
           onQuickLook={() => openQuickLook(ctxMenu.item.id)}
           onDownload={() => {
+            const sel = useDriveStore.getState().selectedIds;
             const targets =
-              selectedIds.size > 1
+              sel.size > 1
                 ? visibleItems
-                    .filter((i) => selectedIds.has(i.id))
+                    .filter((i) => sel.has(i.id))
                     .map((i): [number, string, boolean] => [i.id, i.name, i.type === 'dir'])
                 : ([[ctxMenu.item.id, ctxMenu.item.name, ctxMenu.item.type === 'dir']] as [
                     number,
@@ -542,11 +714,10 @@ export default function App() {
               .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
           }}
           onRename={() => {
-            const next = window.prompt('Nouveau nom :', ctxMenu.item.name);
-            if (!next?.trim() || next.trim() === ctxMenu.item.name) return;
-            void api
-              .renameItem(ctxMenu.item.id, next.trim())
-              .then(() => useDriveStore.getState().refreshAfterMutation());
+            setPromptModal({
+              mode: 'rename',
+              item: { id: ctxMenu.item.id, name: ctxMenu.item.name },
+            });
           }}
           onDuplicate={() => {
             void api
@@ -554,27 +725,34 @@ export default function App() {
               .then(() => useDriveStore.getState().refreshAfterMutation());
           }}
           onToggleFavorite={() => {
-            if (selectedIds.size > 1) {
-              const ids = visibleItems.filter((i) => selectedIds.has(i.id)).map((i) => i.id);
+            const sel = useDriveStore.getState().selectedIds;
+            const nextFav = !ctxMenu.item.is_favorite;
+            if (sel.size > 1) {
+              const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
+              useDriveStore.getState().optimisticFavorite(ids, nextFav);
               void api
-                .setItemsFavorite(ids, !ctxMenu.item.is_favorite)
-                .then(() => useDriveStore.getState().refreshAfterMutation());
+                .setItemsFavorite(ids, nextFav)
+                .catch(() => useDriveStore.getState().refreshCurrent());
             } else {
+              useDriveStore.getState().optimisticFavorite([ctxMenu.item.id], nextFav);
               void api
-                .toggleFavorite(ctxMenu.item.id, !ctxMenu.item.is_favorite)
-                .then(() => useDriveStore.getState().refreshAfterMutation());
+                .toggleFavorite(ctxMenu.item.id, nextFav)
+                .catch(() => useDriveStore.getState().refreshCurrent());
             }
           }}
           onToggleCategory={(catId, assign) => {
-            if (selectedIds.size > 1) {
-              const ids = visibleItems.filter((i) => selectedIds.has(i.id)).map((i) => i.id);
+            const sel = useDriveStore.getState().selectedIds;
+            if (sel.size > 1) {
+              const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
+              useDriveStore.getState().optimisticCategory(ids, catId, assign);
               void api
                 .setItemsCategory(ids, catId, assign)
-                .then(() => useDriveStore.getState().refreshAfterMutation());
+                .catch(() => useDriveStore.getState().refreshCurrent());
             } else {
+              useDriveStore.getState().optimisticCategory([ctxMenu.item.id], catId, assign);
               void api
                 .setItemCategory(ctxMenu.item.id, catId, assign)
-                .then(() => useDriveStore.getState().refreshAfterMutation());
+                .catch(() => useDriveStore.getState().refreshCurrent());
             }
           }}
           onTogglePin={() => {
@@ -585,39 +763,83 @@ export default function App() {
             }
           }}
           onRestore={() => {
+            const sel = useDriveStore.getState().selectedIds;
             const targets =
-              selectedIds.size > 1
+              sel.size > 1
                 ? visibleItems
-                    .filter((i) => selectedIds.has(i.id))
+                    .filter((i) => sel.has(i.id))
                     .map((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id])
                 : ([[ctxMenu.item.id, ctxMenu.item.parent_id ?? rootFolder.id]] as [
                     number,
                     number,
                   ][]);
+            useDriveStore
+              .getState()
+              .optimisticRemove(
+                targets.map(([id]) => id),
+                { affectsTrash: true },
+              );
             void api
               .restoreTrashItems(targets)
-              .then(() => useDriveStore.getState().refreshAfterMutation());
+              .then(() => useDriveStore.getState().refreshTrashCount())
+              .catch(() => useDriveStore.getState().refreshCurrent());
           }}
           onPermanentDelete={() => {
+            const sel = useDriveStore.getState().selectedIds;
             const targets =
-              selectedIds.size > 1
+              sel.size > 1
                 ? visibleItems
-                    .filter((i) => selectedIds.has(i.id))
+                    .filter((i) => sel.has(i.id))
                     .map((i) => ({ id: i.id, name: i.name }))
                 : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
             setPendingTrash({ items: targets, permanent: true });
           }}
           onTrash={() => {
+            const sel = useDriveStore.getState().selectedIds;
             const targets =
-              selectedIds.size > 1
+              sel.size > 1
                 ? visibleItems
-                    .filter((i) => selectedIds.has(i.id))
+                    .filter((i) => sel.has(i.id))
                     .map((i) => ({ id: i.id, name: i.name }))
                 : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
             setPendingTrash({ items: targets, permanent: false });
           }}
         />
       )}
+
+      <PromptModal
+        open={promptModal !== null}
+        mode={promptModal?.mode ?? 'new-folder'}
+        title={promptModal?.mode === 'rename' ? 'Renommer' : 'Nouveau dossier'}
+        placeholder={promptModal?.mode === 'rename' ? 'Nouveau nom' : 'Nom du dossier'}
+        initialValue={promptModal?.mode === 'rename' ? promptModal.item.name : ''}
+        submitLabel={promptModal?.mode === 'rename' ? 'Renommer' : 'Créer'}
+        onCancel={() => setPromptModal(null)}
+        onSubmit={async (value) => {
+          if (!promptModal) return;
+          if (promptModal.mode === 'new-folder') {
+            const st = useDriveStore.getState();
+            const parentId =
+              st.view === 'drive'
+                ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id)
+                : st.rootFolder.id;
+            await api.createFolder(parentId, value);
+            setPromptModal(null);
+            await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: parentId });
+          } else {
+            const target = promptModal.item;
+            setPromptModal(null);
+            if (value === target.name) return;
+            useDriveStore.getState().optimisticRename(target.id, value);
+            try {
+              const cancelId = await api.renameItem(target.id, value);
+              if (cancelId) useDriveStore.getState().recordUndo('Renommage', [cancelId]);
+            } catch {
+              await useDriveStore.getState().refreshCurrent();
+            }
+          }
+        }}
+      />
 
       <FileUploadOverlay
         active={dragOverlay.active}

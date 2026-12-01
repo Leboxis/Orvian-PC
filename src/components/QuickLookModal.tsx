@@ -13,6 +13,7 @@ import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/f
 import { api, type FileItem, type QuickLookInfo } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { CopyButton } from './CopyButton';
+import { ImageViewer } from './ImageViewer';
 import { VideoPlayer } from './VideoPlayer';
 
 interface QuickLookModalProps {
@@ -105,8 +106,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
   const kind = classifyPreview(item.name, item.mime_type);
   const isVideo = kind === 'video';
   const ext = getExtension(item.name);
-  const needsTranscode =
-    isVideo && !['mp4', 'webm', 'm4v', 'mov'].includes(ext);
+  const needsTranscode = isVideo && !['mp4', 'webm', 'm4v', 'mov'].includes(ext);
 
   if (isVideo) {
     return (
@@ -141,6 +141,58 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
           <VideoPlayer
             src={needsTranscode ? info.transcode_url : info.media_url}
             fallbackSrc={needsTranscode ? undefined : info.transcode_url}
+            title={item.name}
+            onClose={() => openQuickLook(null)}
+            onDownload={() => onDownload(item)}
+            onPrev={
+              currentIdx > 0 ? () => openQuickLook(previewable[currentIdx - 1].id) : undefined
+            }
+            onNext={
+              currentIdx < previewable.length - 1
+                ? () => openQuickLook(previewable[currentIdx + 1].id)
+                : undefined
+            }
+            hasPrev={currentIdx > 0}
+            hasNext={currentIdx < previewable.length - 1}
+          />
+        ) : null}
+      </div>
+    );
+  }
+
+  if (kind === 'image') {
+    return (
+      <div className="fixed inset-0 z-50 bg-black flex items-center justify-center">
+        {loading && !info ? (
+          <IconLoader2 size={28} stroke={1.75} className="animate-spin text-white/70" />
+        ) : loadError && !info ? (
+          <div className="flex flex-col items-center gap-3 text-center px-6 max-w-md">
+            <IconAlertTriangle size={30} stroke={1.6} className="text-rose-400" />
+            <p className="text-[13.5px] text-white/90">Impossible de charger cette image.</p>
+            <p className="text-[11.5px] text-white/50 break-words [overflow-wrap:anywhere]">
+              {loadError}
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setReloadTick((n) => n + 1)}
+                className="h-8 px-3.5 rounded-[9px] bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium cursor-pointer"
+              >
+                Réessayer
+              </button>
+              <button
+                type="button"
+                onClick={() => onDownload(item)}
+                className="h-8 px-3.5 rounded-[9px] bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium cursor-pointer"
+              >
+                Télécharger
+              </button>
+            </div>
+          </div>
+        ) : info ? (
+          <ImageViewer
+            src={info.media_url}
+            fallbackSrc={info.preview_url}
             title={item.name}
             onClose={() => openQuickLook(null)}
             onDownload={() => onDownload(item)}
@@ -249,12 +301,6 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
                 </button>
               </div>
             </div>
-          ) : kind === 'image' && info ? (
-            <img
-              src={info.preview_url}
-              alt={item.name}
-              className="max-w-full max-h-full object-contain rounded-[10px]"
-            />
           ) : kind === 'audio' && info ? (
             <audio src={info.media_url} controls autoPlay className="w-full max-w-md" />
           ) : kind === 'pdf' && info ? (

@@ -27,7 +27,7 @@ pub fn run() {
                 let file_id = parsed
                     .as_ref()
                     .and_then(|u| u.path().trim_start_matches('/').parse::<u64>().ok());
-                let (mut w, mut h, mut hd) = (400u32, 400u32, false);
+                let (mut w, mut h, mut hd, mut trash) = (400u32, 400u32, false, false);
                 if let Some(u) = &parsed {
                     for (k, v) in u.query_pairs() {
                         if k == "w" {
@@ -40,6 +40,8 @@ pub fn run() {
                             }
                         } else if k == "hd" {
                             hd = v == "1" || v == "true";
+                        } else if k == "trash" {
+                            trash = v == "1" || v == "true";
                         }
                     }
                 }
@@ -52,7 +54,7 @@ pub fn run() {
                     return;
                 };
                 let state = app.state::<AppState>();
-                match state.thumbs.get_or_fetch_with_mode(fid, w, h, hd).await {
+                match state.thumbs.get_or_fetch_ex(fid, w, h, hd, trash).await {
                     Ok((bytes, ct)) => {
                         let resp = tauri::http::Response::builder()
                             .status(200)
@@ -125,6 +127,11 @@ pub fn run() {
             commands::get_cached_folder,
             commands::get_cached_special_view,
             commands::list_special_view,
+            commands::list_cross_category_files,
+            commands::list_trash_folder,
+            commands::get_trash_count,
+            commands::empty_trash,
+            commands::cancel_actions,
             commands::search_files,
             commands::pick_random_media,
             commands::list_categories,

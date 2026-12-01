@@ -4,8 +4,13 @@ import {
   IconArrowsSort,
   IconCheck,
   IconChevronDown,
+  IconTrashX,
 } from '@tabler/icons-react';
 import { useDriveStore, type SortField } from '../stores/driveStore';
+
+interface SubHeaderBarProps {
+  onEmptyTrash?: () => void;
+}
 
 const SORT_OPTIONS: { field: SortField; label: string }[] = [
   { field: 'default', label: 'Par défaut' },
@@ -16,13 +21,14 @@ const SORT_OPTIONS: { field: SortField; label: string }[] = [
   { field: 'type', label: 'Type' },
 ];
 
-export function SubHeaderBar() {
+export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
   const view = useDriveStore((s) => s.view);
   const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
   const sortBy = useDriveStore((s) => s.sortBy);
   const sortDir = useDriveStore((s) => s.sortDir);
   const setSort = useDriveStore((s) => s.setSort);
   const itemsCount = useDriveStore((s) => s.items.length);
+  const trashCount = useDriveStore((s) => s.trashCount);
   const selectedCount = useDriveStore((s) => s.selectedIds.size);
   const pickingRandom = useDriveStore((s) => s.pickingRandom);
   const openRandomMedia = useDriveStore((s) => s.openRandomMedia);
@@ -78,6 +84,17 @@ export function SubHeaderBar() {
       </button>
 
       <div className="h-px flex-1 bg-border-subtle" />
+
+      {view === 'trash' && onEmptyTrash && (itemsCount > 0 || trashCount > 0) && (
+        <button
+          type="button"
+          onClick={onEmptyTrash}
+          className="h-7 px-2.5 rounded-[8px] bg-rose-500/10 border border-rose-500/25 hover:bg-rose-500/20 text-[12px] font-medium text-rose-500 flex items-center gap-1.5 transition-colors active:scale-[0.96] cursor-pointer shrink-0"
+        >
+          <IconTrashX size={13.5} stroke={1.75} />
+          <span>Vider la corbeille</span>
+        </button>
+      )}
 
       <div className="text-[11.5px] text-ink-muted tabular-data">
         {selectedCount > 0 ? `${selectedCount} sélectionné(s) · ` : ''}

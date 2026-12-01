@@ -1,5 +1,5 @@
 use crate::state::AppState;
-use orvian_core::api::models::{Category, DriveInfo, FileItem, PagedFiles, UserProfile};
+use orvian_core::api::models::{Category, DriveInfo, FileItem, PagedFiles, TrashCount, UserProfile};
 use orvian_core::auth;
 use orvian_core::cache::db::{PinnedSpace, UserPreferences};
 use orvian_core::error::AppError;
@@ -51,6 +51,14 @@ pub struct TextPreviewResult {
 pub struct BulkResult {
     pub succeeded: Vec<u64>,
     pub failed: Vec<(u64, String)>,
+    pub cancel_ids: Vec<String>,
+}
+
+fn extract_cancel_id(val: &serde_json::Value) -> Option<String> {
+    val.get("cancel_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
 }
 
 #[tauri::command]
@@ -354,17 +362,85 @@ pub async fn list_special_view(
 }
 
 #[tauri::command]
-pub async fn search_files(
+pub async fn list_cross_category_files(
     app: AppHandle,
     state: State<'_, AppState>,
-    query: String,
-    scope: Option<String>,
+    category_ids: Vec<u64>,
+    cursor: Option<String>,
+    limit: Option<u32>,
 ) -> Result<PagedFiles, AppError> {
     handle_auth_err(
         &app,
         state
             .client
-            .search_files(&query, scope.as_deref(), None, 100)
+            .list_cross_category_files(&category_ids, cursor.as_deref(), limit.unwrap_or(200))
+            .await,
+    )
+}
+
+#[tauri::command]
+pub async fn list_trash_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dir_id: u64,
+    cursor: Option<String>,
+    limit: Option<u32>,
+) -> Result<PagedFiles, AppError> {
+    handle_auth_err(
+        &app,
+        state
+            .client
+            .list_trash_directory(dir_id, cursor.as_deref(), limit.unwrap_or(200))
+            .await,
+    )
+}
+
+#[tauri::command]
+pub async fn get_trash_count(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<TrashCount, AppError> {
+    handle_auth_err(&app, state.client.get_trash_count().await)
+}
+
+#[tauri::command]
+pub async fn empty_trash(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    handle_auth_err(&app, state.client.empty_trash().await)?;
+    let _ = state.db.invalidate_special_views();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cancel_actions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cancel_ids: Vec<String>,
+) -> Result<(), AppError> {
+    if cancel_ids.is_empty() {
+        return Ok(());
+    }
+    handle_auth_err(&app, state.client.cancel_actions(&cancel_ids).await)?;
+    let _ = state.db.invalidate_special_views();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn search_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    query: String,
+    scope: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+) -> Result<PagedFiles, AppError> {
+    handle_auth_err(
+        &app,
+        state
+            .client
+            .search_files(&query, scope.as_deref(), cursor.as_deref(), limit.unwrap_or(100))
             .await,
     )
 }
@@ -519,11 +595,11 @@ pub async fn rename_item(
     state: State<'_, AppState>,
     file_id: u64,
     name: String,
-) -> Result<(), AppError> {
-    handle_auth_err(&app, state.client.rename_file(file_id, &name).await)?;
+) -> Result<Option<String>, AppError> {
+    let val = handle_auth_err(&app, state.client.rename_file(file_id, &name).await)?;
     let _ = state.db.update_file_name(file_id, &name);
     let _ = state.db.invalidate_special_views();
-    Ok(())
+    Ok(extract_cancel_id(&val))
 }
 
 #[tauri::command]
@@ -552,10 +628,16 @@ pub async fn move_items(
     }
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
+    let mut cancel_ids = Vec::new();
     for h in handles {
         let (id, res) = h.await.map_err(|e| AppError::Network(e.to_string()))?;
         match res {
-            Ok(_) => succeeded.push(id),
+            Ok(val) => {
+                succeeded.push(id);
+                if let Some(cid) = extract_cancel_id(&val) {
+                    cancel_ids.push(cid);
+                }
+            }
             Err(AppError::AuthRequired) => {
                 let _ = app.emit("auth-required", ());
                 return Err(AppError::AuthRequired);
@@ -566,7 +648,11 @@ pub async fn move_items(
     let _ = state.db.remove_files(&succeeded);
     let _ = state.db.invalidate_directory_files(dest_dir_id);
     let _ = state.db.invalidate_special_views();
-    Ok(BulkResult { succeeded, failed })
+    Ok(BulkResult {
+        succeeded,
+        failed,
+        cancel_ids,
+    })
 }
 
 #[tauri::command]
@@ -601,7 +687,11 @@ pub async fn copy_items(
     }
     let _ = state.db.invalidate_directory_files(dest_dir_id);
     let _ = state.db.invalidate_special_views();
-    Ok(BulkResult { succeeded, failed })
+    Ok(BulkResult {
+        succeeded,
+        failed,
+        cancel_ids: Vec::new(),
+    })
 }
 
 #[tauri::command]
@@ -640,10 +730,16 @@ pub async fn trash_items(
     }
     let mut succeeded = Vec::new();
     let mut failed = Vec::new();
+    let mut cancel_ids = Vec::new();
     for h in handles {
         let (id, res) = h.await.map_err(|e| AppError::Network(e.to_string()))?;
         match res {
-            Ok(_) => succeeded.push(id),
+            Ok(val) => {
+                succeeded.push(id);
+                if let Some(cid) = extract_cancel_id(&val) {
+                    cancel_ids.push(cid);
+                }
+            }
             Err(AppError::AuthRequired) => {
                 let _ = app.emit("auth-required", ());
                 return Err(AppError::AuthRequired);
@@ -653,7 +749,11 @@ pub async fn trash_items(
     }
     let _ = state.db.remove_files(&succeeded);
     let _ = state.db.invalidate_special_views();
-    Ok(BulkResult { succeeded, failed })
+    Ok(BulkResult {
+        succeeded,
+        failed,
+        cancel_ids,
+    })
 }
 
 #[tauri::command]
@@ -690,7 +790,11 @@ pub async fn restore_trash_items(
         let _ = state.db.invalidate_directory_files(dest);
     }
     let _ = state.db.invalidate_special_views();
-    Ok(BulkResult { succeeded, failed })
+    Ok(BulkResult {
+        succeeded,
+        failed,
+        cancel_ids: Vec::new(),
+    })
 }
 
 #[tauri::command]
@@ -724,7 +828,11 @@ pub async fn permanently_delete_trash_items(
     }
     let _ = state.db.remove_files(&succeeded);
     let _ = state.db.invalidate_special_views();
-    Ok(BulkResult { succeeded, failed })
+    Ok(BulkResult {
+        succeeded,
+        failed,
+        cancel_ids: Vec::new(),
+    })
 }
 
 #[tauri::command]
@@ -774,7 +882,11 @@ pub async fn set_items_favorite(
         let _ = state.db.update_file_favorite(id, favorite);
     }
     let _ = state.db.invalidate_special_views();
-    Ok(BulkResult { succeeded, failed })
+    Ok(BulkResult {
+        succeeded,
+        failed,
+        cancel_ids: Vec::new(),
+    })
 }
 
 #[tauri::command]

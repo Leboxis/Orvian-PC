@@ -1,10 +1,94 @@
-import { useRef, useState, type DragEvent } from 'react';
+import { memo, useCallback, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFile, IconFolderFilled, IconFolderOpen, IconStarFilled } from '@tabler/icons-react';
 import { formatBytes, formatDate } from '../lib/format';
 import type { FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { SmoothScroll } from './SmoothScroll';
+
+interface FileListRowProps {
+  item: FileItem;
+  start: number;
+  selected: boolean;
+  dragOver: boolean;
+  canDrop: boolean;
+  onRowClick: (item: FileItem, e: MouseEvent) => void;
+  onRowContextMenu: (item: FileItem, e: MouseEvent) => void;
+  onDragOverDir: (dirId: number) => void;
+  onDragLeaveDir: () => void;
+  onDropOnDir: (destId: number, e: DragEvent) => void;
+}
+
+const FileListRow = memo(function FileListRow({
+  item,
+  start,
+  selected,
+  dragOver,
+  canDrop,
+  onRowClick,
+  onRowContextMenu,
+  onDragOverDir,
+  onDragLeaveDir,
+  onDropOnDir,
+}: FileListRowProps) {
+  const isDir = item.type === 'dir';
+  return (
+    <div
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('application/x-orvian-file-id', String(item.id));
+      }}
+      onDragOver={
+        isDir && canDrop
+          ? (e) => {
+              e.preventDefault();
+              onDragOverDir(item.id);
+            }
+          : undefined
+      }
+      onDragLeave={isDir ? onDragLeaveDir : undefined}
+      onDrop={isDir ? (e) => onDropOnDir(item.id, e) : undefined}
+      onClick={(e) => onRowClick(item, e)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onRowContextMenu(item, e);
+      }}
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: '100%',
+        height: '44px',
+        transform: `translateY(${start}px)`,
+      }}
+      className={`flex items-center gap-3 px-3 rounded-[10px] border-b border-border-subtle text-[13.5px] cursor-pointer transition-colors duration-100 ${
+        dragOver
+          ? 'bg-surface-active ring-1 ring-inset ring-[var(--user-accent)]'
+          : selected
+            ? 'bg-surface-active text-ink'
+            : 'hover:bg-surface-hover text-ink'
+      }`}
+    >
+      {isDir ? (
+        <IconFolderFilled
+          size={18}
+          style={{ color: item.color || 'var(--user-accent)' }}
+          className="shrink-0"
+        />
+      ) : (
+        <IconFile size={18} stroke={1.75} className="text-ink-muted shrink-0" />
+      )}
+      <span className="flex-1 truncate font-medium">{item.name}</span>
+      {item.is_favorite && <IconStarFilled size={13} className="text-amber-400 shrink-0" />}
+      <span className="w-24 text-right text-[12px] text-ink-secondary tabular-data shrink-0">
+        {isDir ? '—' : formatBytes(item.size)}
+      </span>
+      <span className="w-28 text-right text-[12px] text-ink-muted tabular-data shrink-0">
+        {formatDate(item.last_modified_at)}
+      </span>
+    </div>
+  );
+});
 
 interface FileListProps {
   items: FileItem[];
@@ -55,14 +139,47 @@ export function FileList({
     }
   };
 
-  const handleDrop = (destId: number, e: DragEvent) => {
-    e.preventDefault();
-    setDragOverId(null);
-    if (!onDropMove) return;
-    const raw = e.dataTransfer.getData('application/x-orvian-file-id');
-    const draggedId = raw ? Number(raw) : null;
-    onDropMove(destId, Number.isFinite(draggedId) ? draggedId : null);
-  };
+  const handleDrop = useCallback(
+    (destId: number, e: DragEvent) => {
+      e.preventDefault();
+      setDragOverId(null);
+      if (!onDropMove) return;
+      const raw = e.dataTransfer.getData('application/x-orvian-file-id');
+      const draggedId = raw ? Number(raw) : null;
+      onDropMove(destId, Number.isFinite(draggedId) ? draggedId : null);
+    },
+    [onDropMove],
+  );
+
+  const handleRowClick = useCallback(
+    (item: FileItem, e: MouseEvent) => {
+      if (e.shiftKey) {
+        selectRange(
+          item.id,
+          items.map((i) => i.id),
+        );
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        toggleSelect(item.id);
+        return;
+      }
+      selectOnly(item.id);
+      onOpenItem(item);
+    },
+    [items, onOpenItem, selectOnly, selectRange, toggleSelect],
+  );
+
+  const handleRowContextMenu = useCallback(
+    (item: FileItem, e: MouseEvent) => {
+      const live = useDriveStore.getState();
+      if (!live.selectedIds.has(item.id)) live.selectOnly(item.id);
+      onContextMenu(item, { x: e.clientX, y: e.clientY });
+    },
+    [onContextMenu],
+  );
+
+  const handleDragLeaveDir = useCallback(() => setDragOverId(null), []);
 
   if (error && items.length === 0) {
     return (
@@ -112,79 +229,20 @@ export function FileList({
         >
           {virtualizer.getVirtualItems().map((vRow) => {
             const item = items[vRow.index];
-            const selected = selectedIds.has(item.id);
-            const isDir = item.type === 'dir';
             return (
-              <div
+              <FileListRow
                 key={item.id}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData('application/x-orvian-file-id', String(item.id));
-                }}
-                onDragOver={
-                  isDir && onDropMove
-                    ? (e) => {
-                        e.preventDefault();
-                        setDragOverId(item.id);
-                      }
-                    : undefined
-                }
-                onDragLeave={isDir ? () => setDragOverId(null) : undefined}
-                onDrop={isDir ? (e) => handleDrop(item.id, e) : undefined}
-                onClick={(e) => {
-                  if (e.shiftKey) {
-                    selectRange(
-                      item.id,
-                      items.map((i) => i.id),
-                    );
-                    return;
-                  }
-                  if (e.ctrlKey || e.metaKey) {
-                    toggleSelect(item.id);
-                    return;
-                  }
-                  selectOnly(item.id);
-                  onOpenItem(item);
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  if (!selected) selectOnly(item.id);
-                  onContextMenu(item, { x: e.clientX, y: e.clientY });
-                }}
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  width: '100%',
-                  height: '44px',
-                  transform: `translateY(${vRow.start}px)`,
-                }}
-                className={`flex items-center gap-3 px-3 rounded-[10px] border-b border-border-subtle text-[13.5px] cursor-pointer transition-colors duration-100 ${
-                  dragOverId === item.id
-                    ? 'bg-surface-active ring-1 ring-inset ring-[var(--user-accent)]'
-                    : selected
-                      ? 'bg-surface-active text-ink'
-                      : 'hover:bg-surface-hover text-ink'
-                }`}
-              >
-                {isDir ? (
-                  <IconFolderFilled
-                    size={18}
-                    style={{ color: item.color || 'var(--user-accent)' }}
-                    className="shrink-0"
-                  />
-                ) : (
-                  <IconFile size={18} stroke={1.75} className="text-ink-muted shrink-0" />
-                )}
-                <span className="flex-1 truncate font-medium">{item.name}</span>
-                {item.is_favorite && <IconStarFilled size={13} className="text-amber-400 shrink-0" />}
-                <span className="w-24 text-right text-[12px] text-ink-secondary tabular-data shrink-0">
-                  {isDir ? '—' : formatBytes(item.size)}
-                </span>
-                <span className="w-28 text-right text-[12px] text-ink-muted tabular-data shrink-0">
-                  {formatDate(item.last_modified_at)}
-                </span>
-              </div>
+                item={item}
+                start={vRow.start}
+                selected={selectedIds.has(item.id)}
+                dragOver={dragOverId === item.id}
+                canDrop={Boolean(onDropMove)}
+                onRowClick={handleRowClick}
+                onRowContextMenu={handleRowContextMenu}
+                onDragOverDir={setDragOverId}
+                onDragLeaveDir={handleDragLeaveDir}
+                onDropOnDir={handleDrop}
+              />
             );
           })}
         </div>
