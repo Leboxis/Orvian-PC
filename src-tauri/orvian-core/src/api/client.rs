@@ -1164,6 +1164,60 @@ impl KDriveClient {
         Ok(())
     }
 
+    async fn fetch_shuffle_pages(
+        &self,
+        view: &str,
+        dir_id: Option<u64>,
+        category_id: Option<u64>,
+        query: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<FileItem>, AppError> {
+        let mut all: Vec<FileItem> = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        for _ in 0..10 {
+            let page = match view {
+                "drive" => {
+                    let did = dir_id.unwrap_or(1);
+                    self.list_directory(did, cursor.as_deref(), limit, "last_modified_at", "desc")
+                        .await?
+                }
+                "recents" => self.list_recent_files(cursor.as_deref(), 100).await?,
+                "favorites" => {
+                    self.list_special("files/favorites", cursor.as_deref(), limit, None, None)
+                        .await?
+                }
+                "trash" => {
+                    self.list_special("trash", cursor.as_deref(), limit, None, None)
+                        .await?
+                }
+                "category" => {
+                    let cid = category_id
+                        .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
+                    self.list_category_files(cid, cursor.as_deref(), limit, None, None)
+                        .await?
+                }
+                "search" => {
+                    let q = query.unwrap_or("");
+                    if q.trim().is_empty() {
+                        break;
+                    }
+                    self.search_files(q, None, cursor.as_deref(), limit, None)
+                        .await?
+                }
+                _ => break,
+            };
+
+            all.extend(page.files);
+            cursor = page.cursor;
+            if !page.has_more || cursor.is_none() || all.len() >= 10000 {
+                break;
+            }
+        }
+
+        Ok(all)
+    }
+
     pub async fn pick_random_media(
         &self,
         view: &str,
@@ -1187,48 +1241,24 @@ impl KDriveClient {
             return Ok(pick_random_from(items));
         }
 
-        let mut all: Vec<FileItem> = Vec::new();
-        let mut cursor: Option<String> = None;
-
-        for _ in 0..10 {
-            let page = match view {
-                "drive" => {
-                    let did = dir_id.unwrap_or(1);
-                    self.list_directory(did, cursor.as_deref(), 1000, "last_modified_at", "desc")
-                        .await?
-                }
-                "recents" => self.list_recent_files(cursor.as_deref(), 100).await?,
-                "favorites" => {
-                    self.list_special("files/favorites", cursor.as_deref(), 1000, None, None)
-                        .await?
-                }
-                "trash" => {
-                    self.list_special("trash", cursor.as_deref(), 1000, None, None)
-                        .await?
-                }
-                "category" => {
-                    let cid = category_id
-                        .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
-                    self.list_category_files(cid, cursor.as_deref(), 1000, None, None)
-                        .await?
-                }
-                "search" => {
-                    let q = query.unwrap_or("");
-                    if q.trim().is_empty() {
-                        break;
-                    }
-                    self.search_files(q, None, cursor.as_deref(), 1000, None)
-                        .await?
-                }
-                _ => break,
-            };
-
-            all.extend(page.files);
-            cursor = page.cursor;
-            if !page.has_more || cursor.is_none() || all.len() >= 10000 {
-                break;
+        let all = match self
+            .fetch_shuffle_pages(view, dir_id, category_id, query, 1000)
+            .await
+        {
+            Ok(files) => files,
+            Err(AppError::Api {
+                status: 400 | 422,
+                description,
+                code,
+            }) => {
+                eprintln!(
+                    "shuffle: limit=1000 rejected by API (code {code}: {description}), falling back to limit=200"
+                );
+                self.fetch_shuffle_pages(view, dir_id, category_id, query, 200)
+                    .await?
             }
-        }
+            Err(e) => return Err(e),
+        };
 
         let shared = Arc::new(all);
         if let Ok(mut guard) = self.shuffle_cache.lock() {
@@ -1520,5 +1550,43 @@ mod tests {
             "mutation must invalidate the shuffle cache so the next pick refetches"
         );
         assert!(third.id == 10 || third.id == 11);
+    }
+
+    #[tokio::test]
+    async fn test_shuffle_falls_back_to_200_when_limit_1000_rejected() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .and(query_param("limit", "1000"))
+            .and(header("authorization", "Bearer tok-123"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "result": "error",
+                "error": { "code": "invalid_limit", "description": "limit must be <= 200" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .and(query_param("limit", "200"))
+            .and(header("authorization", "Bearer tok-123"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [
+                    { "id": 12, "name": "Movie.mp4", "type": "file", "parent_id": 1, "size": 8192, "mime_type": "video/mp4" }
+                ],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok-123".into())).unwrap();
+        let picked = client
+            .pick_random_media("drive", Some(1), None, None)
+            .await
+            .unwrap()
+            .expect("expected a picked media despite rejected limit=1000");
+        assert_eq!(picked.id, 12);
     }
 }
