@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertTriangle,
   IconChevronLeft,
@@ -20,6 +20,25 @@ const ImageViewer = lazy(() =>
 const VideoPlayer = lazy(() =>
   import('./VideoPlayer').then((m) => ({ default: m.VideoPlayer })),
 );
+
+function SafeAudioPlayer({ src }: { src: string }) {
+  const ref = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !el.isConnected || !src) return;
+    el.src = src;
+    el.load();
+    void el.play()?.catch(() => {});
+    return () => {
+      el.muted = true;
+      el.volume = 0;
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    };
+  }, [src]);
+  return <audio ref={ref} controls className="w-full max-w-md" />;
+}
 
 interface QuickLookModalProps {
   items: FileItem[];
@@ -312,7 +331,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
               </div>
             </div>
           ) : kind === 'audio' && info ? (
-            <audio src={info.media_url} controls autoPlay className="w-full max-w-md" />
+            <SafeAudioPlayer key={item.id} src={info.media_url} />
           ) : kind === 'pdf' && info ? (
             <iframe
               src={info.media_url}

@@ -78,14 +78,16 @@ export function VideoPlayer({
   const isTranscodeStream = activeSrc.includes('mode=transcode');
 
   const prevSrcRef = useRef(src);
+  const mutedRef = useRef(muted);
+  const volumeRef = useRef(volume);
+  const speedRef = useRef(speed);
+  mutedRef.current = muted;
+  volumeRef.current = volume;
+  speedRef.current = speed;
 
   useEffect(() => {
     if (prevSrcRef.current === src) return;
     prevSrcRef.current = src;
-    const v = videoRef.current;
-    if (v) {
-      v.pause();
-    }
     setActiveSrc(src);
     setUsedFallback(false);
     setSeekOffset(0);
@@ -96,17 +98,26 @@ export function VideoPlayer({
     probedRef.current = null;
   }, [src]);
 
+  // Bind src and start playback strictly inside a committed effect on a connected
+  // DOM node so speculative/discarded React Suspense renders can never spawn a
+  // detached ghost <video> playing audio in the background.
   useEffect(() => {
     const v = videoRef.current;
+    if (!v || !v.isConnected || !activeSrc) return;
+    v.src = activeSrc;
+    v.muted = mutedRef.current;
+    v.volume = volumeRef.current;
+    v.playbackRate = speedRef.current;
+    v.load();
+    void v.play()?.catch(() => {});
     return () => {
-      if (!v) return;
       v.muted = true;
       v.volume = 0;
       v.pause();
       v.removeAttribute('src');
       v.load();
     };
-  }, []);
+  }, [activeSrc]);
 
   // Fragmented MP4 produced by ffmpeg has no duration in its header: ask the proxy
   // to probe the source once so seeking works on transcoded containers.
@@ -140,7 +151,7 @@ export function VideoPlayer({
     const v = videoRef.current;
     if (!v) return;
     v.load();
-    void v.play().catch(() => {});
+    void v.play()?.catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -280,9 +291,7 @@ export function VideoPlayer({
     >
       <video
         ref={videoRef}
-        src={activeSrc}
         title={title}
-        autoPlay
         preload="auto"
         onClick={togglePlay}
         onDoubleClick={() => void toggleFullscreen()}
