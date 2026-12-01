@@ -165,17 +165,15 @@ export function FileGrid({
         return;
       }
       selectOnly(id);
-    },
-    [items, selectOnly, selectRange, toggleSelect],
-  );
-
-  const handleCardDoubleClick = useCallback(
-    (id: number) => {
       const item = items.find((i) => i.id === id);
       if (item) onOpenItem(item);
     },
-    [items, onOpenItem],
+    [items, onOpenItem, selectOnly, selectRange, toggleSelect],
   );
+
+  const handleCardDoubleClick = useCallback(() => {
+    // Single left-click already opens items; avoid double-triggering on double-click.
+  }, []);
 
   const handleCardContextMenu = useCallback(
     (id: number, e: MouseEvent) => {

@@ -177,16 +177,14 @@ export function FileList({
         return;
       }
       selectOnly(item.id);
-    },
-    [items, selectOnly, selectRange, toggleSelect],
-  );
-
-  const handleRowDoubleClick = useCallback(
-    (item: FileItem) => {
       onOpenItem(item);
     },
-    [onOpenItem],
+    [items, onOpenItem, selectOnly, selectRange, toggleSelect],
   );
+
+  const handleRowDoubleClick = useCallback(() => {
+    // Single left-click already opens items; avoid double-triggering on double-click.
+  }, []);
 
   useEffect(() => {
     useDriveStore.getState().setVisibleColumns(1);

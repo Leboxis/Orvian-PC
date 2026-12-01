@@ -22,17 +22,14 @@ cd src-tauri
 cargo test -p orvian-core --lib   # tests du cœur Rust
 ```
 
-## À tester en conditions réelles (avec un compte kDrive)
+## Vérifications en conditions réelles (drive `871043`)
 
-Les éléments ci-dessous sont couverts par des tests simulés (wiremock côté Rust, Vitest côté frontend), mais leur comportement **vis-à-vis du vrai serveur kDrive d'Infomaniak** doit être vérifié manuellement avec un compte réel :
+Vérifié sur le vrai serveur kDrive d'Infomaniak (dossier de 5 995 fichiers) :
 
-- **Shuffle — pagination `limit=1000`** : le client demande désormais 1000 éléments par page pour peupler le cache du shuffle (au lieu de 200). Si l'API réelle refuse (`400`/`422`), le client **retombe automatiquement sur 200** et affiche un avertissement dans la console : `shuffle: limit=1000 rejected by API ... falling back to limit=200`.
-  - **Vérification** : ouvrir un dossier contenant plus de 200 fichiers, cliquer plusieurs fois sur le bouton shuffle, puis vérifier dans les logs réseau (ou la sortie console) que les réponses contiennent bien ~1000 éléments — et non 200 — sans message de repli.
-- **Shuffle — cache** : après le premier clic sur shuffle dans une vue, les clics suivants ne doivent déclencher **aucune requête API** (cache mémoire). Après toute mutation (ajout, suppression, déplacement, upload, corbeille, restauration, vidage, catégorie), le clic suivant doit recharger la liste (le cache est invalidé).
-  - **Vérification** : compter les requêtes dans l'onglet réseau pendant une série de clics, puis déplacer un fichier et cliquer à nouveau : exactement une requête doit être émise pour refraîchir le cache.
-- **Tri natif serveur** (`order_by`/`order_for`) : les tris par nom, taille, date d'ajout, modification et type sont envoyés nativement à l'API pour les dossiers, favoris, corbeille et catégorie unique. Confirmer que le serveur accepte le champ `type` en particulier (les autres sont documentés).
-- **Pagination par décalage pour le shuffle** : l'API kDrive ne documente que la pagination séquentielle par curseur (`cursor` + `has_more`). Si un essai réel montrait qu'elle accepte un saut direct à une position arbitraire (paramètre `offset`, ou avance rapide du curseur sans consommer les pages), le shuffle pourrait tirer un index au hasard et récupérer **un seul élément en une requête** au lieu de paginer tout le dossier (le cache d'IDs limite déjà ce besoin, mais le décalage éliminerait le coût du tout premier tirage dans les très gros dossiers).
-  - **Vérification** : tester sur un gros dossier (plusieurs milliers de fichiers) si `offset` (ou équivalent) fonctionne sur `GET /3/drive/{drive_id}/files/{file_id}/files` ; sinon vérifier si un curseur de la page 1 peut servir de point d'entrée à la page N sans récupérer les pages intermédiaires.
+- **Shuffle — pagination `limit=1000`** : **validé**. `1000` est strictement le plafond maximal de l'API (`1001`..`4000` renvoient `422 validation_failed`). Le repli automatique sur `200` reste en place par sécurité.
+- **Shuffle — cache mémoire** : **validé**. 1er tirage via l'API, tirages suivants en ~6 ms (0 requête), invalidation effective après mutation.
+- **Tri natif serveur (`order_by`/`order_for`)** : **validé** (`name`, `size`, `added_at`, `last_modified_at` et `type` acceptés sur dossiers, favoris, corbeille et catégorie unique).
+- **Pagination par `offset`** : **non supportée** par l'API kDrive (`offset` ignoré, curseur keyset Base64 `{"type","id"}`). `limit=1000` + cache mémoire reste la meilleure approche.
 
 ## Feuille de route (à faire)
 
