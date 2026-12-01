@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  IconAlertTriangle,
   IconChevronLeft,
   IconChevronRight,
   IconDownload,
@@ -57,6 +58,7 @@ export function VideoPlayer({
   const videoRef = useRef<HTMLVideoElement>(null);
   const progressRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<number | null>(null);
+  const probedRef = useRef<string | null>(null);
 
   const [activeSrc, setActiveSrc] = useState(src);
   const [usedFallback, setUsedFallback] = useState(false);
@@ -71,6 +73,7 @@ export function VideoPlayer({
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   const isTranscodeStream = activeSrc.includes('mode=transcode');
 
@@ -81,7 +84,44 @@ export function VideoPlayer({
     setCurrentTime(0);
     setDuration(0);
     setBufferedEnd(0);
+    setPlaybackError(null);
+    probedRef.current = null;
   }, [src]);
+
+  // Fragmented MP4 produced by ffmpeg has no duration in its header: ask the proxy
+  // to probe the source once so seeking works on transcoded containers.
+  const probeUrl = useMemo(
+    () =>
+      activeSrc.includes('mode=transcode')
+        ? activeSrc.replace('mode=transcode', 'mode=probe').replace(/&start=[^&]*/g, '')
+        : null,
+    [activeSrc],
+  );
+
+  useEffect(() => {
+    if (!probeUrl || probedRef.current === probeUrl) return;
+    probedRef.current = probeUrl;
+    let cancelled = false;
+    void fetch(probeUrl)
+      .then((res) => (res.ok ? res.text() : null))
+      .then((text) => {
+        if (cancelled || !text) return;
+        const seconds = Number(text);
+        if (Number.isFinite(seconds) && seconds > 0) setDuration(seconds);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [probeUrl]);
+
+  const retryPlayback = useCallback(() => {
+    setPlaybackError(null);
+    const v = videoRef.current;
+    if (!v) return;
+    v.load();
+    void v.play().catch(() => {});
+  }, []);
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -204,8 +244,10 @@ export function VideoPlayer({
     if (commit) commitSeek(target);
   };
 
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
-  const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+  const progressPct =
+    duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  const bufferedPct =
+    duration > 0 ? Math.min(100, Math.max(0, (bufferedEnd / duration) * 100)) : 0;
   const showChrome = controlsVisible || !playing || isSeeking;
 
   return (
@@ -227,7 +269,13 @@ export function VideoPlayer({
           if (fallbackSrc && !usedFallback) {
             setUsedFallback(true);
             setSeekOffset(0);
+            setPlaybackError(null);
             setActiveSrc(fallbackSrc);
+          } else {
+            setPlaybackError(
+              'Le format, le réseau ou le serveur empêche la lecture de ce média.',
+            );
+            setPlaying(false);
           }
         }}
         onTimeUpdate={(e) => {
@@ -240,15 +288,46 @@ export function VideoPlayer({
           }
         }}
         onLoadedMetadata={(e) => {
+          // Transcode streams are fragmented: their duration is unknown or partial,
+          // so the probed full duration stays authoritative.
+          if (isTranscodeStream) return;
           const d = e.currentTarget.duration;
-          if (Number.isFinite(d) && d > 0) {
-            setDuration((prev) => Math.max(prev, seekOffset + d));
-          }
+          if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         className="w-full h-full object-contain cursor-pointer"
       />
+
+      {playbackError && (
+        <div className="absolute inset-0 z-30 bg-black/85 flex flex-col items-center justify-center gap-3 px-6 text-center">
+          <IconAlertTriangle size={30} stroke={1.6} className="text-rose-400" />
+          <p className="text-[13.5px] font-medium text-white/90">
+            Impossible de lire cette vidéo
+          </p>
+          <p className="text-[11.5px] text-white/50 max-w-md break-words [overflow-wrap:anywhere]">
+            {playbackError}
+          </p>
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={retryPlayback}
+              className="h-8 px-3.5 rounded-[9px] bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium transition-colors cursor-pointer"
+            >
+              Réessayer
+            </button>
+            {onDownload && (
+              <button
+                type="button"
+                onClick={onDownload}
+                className="h-8 px-3.5 rounded-[9px] bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium transition-colors cursor-pointer"
+              >
+                Télécharger
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Top auto-hiding app-fullscreen header bar */}
       <div

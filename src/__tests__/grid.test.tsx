@@ -52,7 +52,7 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     );
 
     const img = screen.getByRole('img', { name: 'Banner.png' });
-    expect(img.getAttribute('src')).toBe('http://kdrive-thumb.localhost/42?w=1200&h=1200&hd=1');
+    expect(img.getAttribute('src')).toBe('http://kdrive-thumb.localhost/42?w=400&h=400&hd=1');
     expect(img.getAttribute('src')).not.toContain('data:');
     expect(screen.getByText('Design')).toBeInTheDocument();
   });

@@ -1,25 +1,11 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from 'react';
+import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import Lenis from 'lenis';
 
 export interface SmoothScrollContextValue {
-  scroll: number;
-  progress: number;
-  velocity: number;
   scrollTo: (target: number | string | HTMLElement, opts?: { immediate?: boolean }) => void;
 }
 
 const SmoothScrollContext = createContext<SmoothScrollContextValue>({
-  scroll: 0,
-  progress: 0,
-  velocity: 0,
   scrollTo: () => {},
 });
 
@@ -45,7 +31,6 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
   const lenisRef = useRef<Lenis | null>(null);
   const currentKeyRef = useRef<string | undefined>(scrollKey);
   const restoringRef = useRef(false);
-  const [metrics, setMetrics] = useState({ scroll: 0, progress: 0, velocity: 0 });
 
   useEffect(() => {
     const wrapper = scrollRef.current;
@@ -106,15 +91,12 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
     }
 
     lenisRef.current = lenis;
+    // Only persist scroll offsets: no React state is updated per frame, so scrolling
+    // never re-renders the file grid. Context consumers use `scrollTo` imperatively.
     lenis.on('scroll', (instance: Lenis) => {
       if (!restoringRef.current && currentKeyRef.current) {
         savedScrollByKey.set(currentKeyRef.current, instance.scroll);
       }
-      setMetrics({
-        scroll: instance.scroll,
-        progress: instance.progress,
-        velocity: instance.velocity,
-      });
     });
 
     if (currentKeyRef.current) {
@@ -141,8 +123,9 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
     lenisRef.current?.scrollTo(target, opts);
   };
 
+  // Provider value is intentionally stable: only imperative `scrollTo` is exposed.
   return (
-    <SmoothScrollContext.Provider value={{ ...metrics, scrollTo }}>
+    <SmoothScrollContext.Provider value={{ scrollTo }}>
       {children}
     </SmoothScrollContext.Provider>
   );

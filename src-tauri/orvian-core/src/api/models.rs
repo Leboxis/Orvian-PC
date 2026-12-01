@@ -59,6 +59,8 @@ pub struct FileItem {
     #[serde(default)]
     pub size: Option<u64>,
     #[serde(default)]
+    pub added_at: Option<i64>,
+    #[serde(default)]
     pub created_at: Option<i64>,
     #[serde(default)]
     pub last_modified_at: Option<i64>,
@@ -146,6 +148,8 @@ impl UploadSession {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ActivityFileEntry {
+    #[serde(default)]
+    pub added_at: Option<i64>,
     #[serde(default)]
     pub created_at: Option<i64>,
     #[serde(default)]

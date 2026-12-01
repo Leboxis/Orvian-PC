@@ -1,5 +1,6 @@
 import { memo, useState, type MouseEvent } from 'react';
 import {
+  IconCheck,
   IconFile,
   IconFileCode,
   IconFileMusic,
@@ -10,7 +11,7 @@ import {
   IconPhoto,
   IconStarFilled,
 } from '@tabler/icons-react';
-import { classifyPreview, formatBytes, getExtension } from '../lib/format';
+import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { thumbUrl, type Category } from '../lib/tauri';
 
 export interface FileCardProps {
@@ -30,8 +31,10 @@ export interface FileCardProps {
   showCategories: boolean;
   showExtension: boolean;
   selected: boolean;
+  selectionActive?: boolean;
   focused: boolean;
   onClick: (id: number, e: MouseEvent) => void;
+  onToggleSelect?: (id: number, e: MouseEvent) => void;
   onDoubleClick: (id: number) => void;
   onContextMenu: (id: number, e: MouseEvent) => void;
   onDropMove?: (destDirId: number, draggedId: number | null) => void;
@@ -67,6 +70,7 @@ export const FileCard = memo(function FileCard({
   name,
   kind,
   size,
+  modifiedAt,
   hasThumbnail,
   isFavorite,
   color,
@@ -74,11 +78,14 @@ export const FileCard = memo(function FileCard({
   categories,
   aspect,
   showSize,
+  showDate,
   showCategories,
   showExtension,
   selected,
+  selectionActive = false,
   focused,
   onClick,
+  onToggleSelect,
   onDoubleClick,
   onContextMenu,
   onDropMove,
@@ -175,6 +182,32 @@ export const FileCard = memo(function FileCard({
           <FileGlyph name={name} />
         )}
 
+        {onToggleSelect && (
+          <button
+            type="button"
+            aria-label={selected ? 'Désélectionner' : 'Sélectionner'}
+            aria-pressed={selected}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect(id, e);
+            }}
+            style={
+              selected
+                ? { backgroundColor: 'var(--user-accent)', borderColor: 'var(--user-accent)' }
+                : undefined
+            }
+            className={`absolute top-2 left-2 z-10 w-5 h-5 rounded-[6px] border flex items-center justify-center transition-opacity cursor-pointer ${
+              selected
+                ? 'opacity-100 text-white shadow-sm'
+                : selectionActive
+                  ? 'opacity-85 bg-canvas/75 border-white/35 text-transparent hover:border-white'
+                  : 'opacity-0 group-hover:opacity-100 bg-canvas/75 border-white/35 text-transparent hover:border-white'
+            }`}
+          >
+            <IconCheck size={12} stroke={2.8} />
+          </button>
+        )}
+
         {isFavorite && (
           <span className="absolute top-2 right-2 flex items-center justify-center text-amber-400 drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)] pointer-events-none">
             <IconStarFilled size={15} />
@@ -200,12 +233,20 @@ export const FileCard = memo(function FileCard({
             {!isDir ? formatBytes(size) : '\u00A0'}
           </div>
         )}
+        {showDate && (
+          <div
+            aria-hidden={isDir ? true : undefined}
+            className="mt-0.5 text-[11px] text-ink-muted tabular-data truncate text-center"
+          >
+            {!isDir ? formatDate(modifiedAt) : '\u00A0'}
+          </div>
+        )}
         {showCategories && (
-          <div className="mt-1.5 min-h-[22px] flex flex-wrap items-center justify-center gap-1">
+          <div className="mt-1.5 min-h-[22px] flex flex-nowrap items-center justify-center gap-1 overflow-hidden">
             {resolvedCats.map((cat) => (
               <span
                 key={cat.id}
-                className="px-2 py-0.5 rounded-full text-[10.5px] font-medium truncate max-w-full"
+                className="px-2 py-0.5 rounded-full text-[10.5px] font-medium truncate min-w-0"
                 style={{
                   backgroundColor: cat.color ? `${cat.color}24` : 'var(--badge-neutral-bg)',
                   color: cat.color || 'var(--badge-neutral-ink)',

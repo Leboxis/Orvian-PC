@@ -7,14 +7,15 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${formatted} ${units[idx]}`;
 }
 
+const DATE_FORMATTER = new Intl.DateTimeFormat('fr-FR', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+});
+
 export function formatDate(unixSeconds: number | null | undefined): string {
   if (!unixSeconds) return '—';
-  const d = new Date(unixSeconds * 1000);
-  return new Intl.DateTimeFormat('fr-FR', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(d);
+  return DATE_FORMATTER.format(new Date(unixSeconds * 1000));
 }
 
 export function getExtension(name: string): string {

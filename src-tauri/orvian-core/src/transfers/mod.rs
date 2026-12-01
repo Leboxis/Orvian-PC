@@ -187,17 +187,19 @@ impl TransferManager {
         F: Fn(TransferEvent) + Send + Sync + 'static,
     {
         let cancel = self.register(&transfer_id);
+        let emit = Arc::new(emit);
         let res = self
             .upload_paths_inner(&transfer_id, paths, dest_dir_id, &conflict, &cancel, &emit)
             .await;
         self.unregister(&transfer_id);
+        let emit_event = |ev| (emit.as_ref())(ev);
         match &res {
-            Ok(()) => emit(TransferEvent::Completed {
+            Ok(()) => emit_event(TransferEvent::Completed {
                 id: transfer_id,
                 saved_path: None,
             }),
-            Err(AppError::Cancelled) => emit(TransferEvent::Cancelled { id: transfer_id }),
-            Err(e) => emit(TransferEvent::Failed {
+            Err(AppError::Cancelled) => emit_event(TransferEvent::Cancelled { id: transfer_id }),
+            Err(e) => emit_event(TransferEvent::Failed {
                 id: transfer_id,
                 error: e.to_string(),
             }),
@@ -212,10 +214,10 @@ impl TransferManager {
         dest_dir_id: u64,
         conflict: &str,
         cancel: &CancellationToken,
-        emit: &F,
+        emit: &Arc<F>,
     ) -> Result<(), AppError>
     where
-        F: Fn(TransferEvent),
+        F: Fn(TransferEvent) + Send + Sync + 'static,
     {
         let plan = plan_local_tree(&paths)?;
         let total: u64 = plan
@@ -232,7 +234,7 @@ impl TransferManager {
             .unwrap_or("Import")
             .to_string();
 
-        emit(TransferEvent::Started {
+        (emit.as_ref())(TransferEvent::Started {
             id: transfer_id.into(),
             name: label.clone(),
             kind: "upload".into(),
@@ -272,15 +274,34 @@ impl TransferManager {
                     let mut use_session = should_use_session_upload(size);
 
                     if !use_session {
-                        let bytes = tokio::fs::read(&abs_path).await?;
+                        let progress_emit = emit.clone();
+                        let progress_id = transfer_id.to_string();
+                        let progress_name = name.clone();
+                        let loaded_base = loaded;
                         let direct_res = tokio::select! {
                             _ = cancel.cancelled() => return Err(AppError::Cancelled),
-                            r = self.client.upload_direct(parent_id, &name, conflict, last_modified_at, bytes) => r,
+                            r = self.client.upload_direct_stream(
+                                parent_id,
+                                &name,
+                                conflict,
+                                last_modified_at,
+                                &abs_path,
+                                size,
+                                move |sent| {
+                                    (progress_emit.as_ref())(TransferEvent::Progress {
+                                        id: progress_id.clone(),
+                                        name: progress_name.clone(),
+                                        kind: "upload".into(),
+                                        loaded: (loaded_base + sent).min(total.saturating_sub(1)),
+                                        total,
+                                    });
+                                },
+                            ) => r,
                         };
                         match direct_res {
                             Ok(_) => {
                                 loaded += size;
-                                emit(TransferEvent::Progress {
+                                (emit.as_ref())(TransferEvent::Progress {
                                     id: transfer_id.into(),
                                     name: name.clone(),
                                     kind: "upload".into(),
@@ -365,7 +386,7 @@ impl TransferManager {
                             }
                             loaded += filled as u64;
                             chunk_num += 1;
-                            emit(TransferEvent::Progress {
+                            (emit.as_ref())(TransferEvent::Progress {
                                 id: transfer_id.into(),
                                 name: name.clone(),
                                 kind: "upload".into(),
@@ -377,7 +398,7 @@ impl TransferManager {
                             _ = cancel.cancelled() => return Err(AppError::Cancelled),
                             r = self.client.finish_upload_session(upload_origin.as_deref(), &session_token, last_modified_at) => { r?; }
                         }
-                        emit(TransferEvent::Progress {
+                        (emit.as_ref())(TransferEvent::Progress {
                             id: transfer_id.into(),
                             name: name.clone(),
                             kind: "upload".into(),

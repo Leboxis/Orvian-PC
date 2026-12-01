@@ -167,6 +167,13 @@ impl CacheDb {
                 files.insert(cloned.id, json.as_str()).map_err(db_err)?;
                 pidx.insert((parent_id, cloned.id), ()).map_err(db_err)?;
             }
+            if replace_parent {
+                let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
+                let order_ids: Vec<u64> = items.iter().map(|i| i.id).collect();
+                let order_json = serde_json::to_string(&order_ids).map_err(db_err)?;
+                let key = format!("dir_order:{parent_id}");
+                meta.insert(key.as_str(), order_json.as_str()).map_err(db_err)?;
+            }
         }
         txn.commit().map_err(db_err)?;
         Ok(())
@@ -181,6 +188,7 @@ impl CacheDb {
         let txn = self.db.begin_read().map_err(db_err)?;
         let files = txn.open_table(FILES_TABLE).map_err(db_err)?;
         let pidx = txn.open_table(PARENT_IDX_TABLE).map_err(db_err)?;
+        let meta = txn.open_table(META_TABLE).map_err(db_err)?;
 
         let mut result = Vec::new();
         for entry in pidx
@@ -196,6 +204,21 @@ impl CacheDb {
             }
         }
 
+        if order_by.is_empty() || order_by == "default" {
+            let key = format!("dir_order:{parent_id}");
+            if let Some(raw) = meta.get(key.as_str()).map_err(db_err)? {
+                if let Ok(order_ids) = serde_json::from_str::<Vec<u64>>(raw.value()) {
+                    let rank: std::collections::HashMap<u64, usize> = order_ids
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, id)| (id, idx))
+                        .collect();
+                    result.sort_by_key(|item| rank.get(&item.id).copied().unwrap_or(usize::MAX));
+                }
+            }
+            return Ok(result);
+        }
+
         result.sort_by(|a, b| {
             let dir_ord = (b.kind == "dir").cmp(&(a.kind == "dir"));
             if dir_ord != std::cmp::Ordering::Equal {
@@ -203,6 +226,11 @@ impl CacheDb {
             }
             let ord = match order_by {
                 "size" => a.size.unwrap_or(0).cmp(&b.size.unwrap_or(0)),
+                "added_at" => a
+                    .added_at
+                    .or(a.created_at)
+                    .unwrap_or(0)
+                    .cmp(&b.added_at.or(b.created_at).unwrap_or(0)),
                 "last_modified_at" => a
                     .last_modified_at
                     .unwrap_or(0)
@@ -252,6 +280,65 @@ impl CacheDb {
                 item.is_favorite = favorite;
                 let json = serde_json::to_string(&item).map_err(db_err)?;
                 files.insert(file_id, json.as_str()).map_err(db_err)?;
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn update_file_name(&self, file_id: u64, name: &str) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            let existing = files
+                .get(file_id)
+                .map_err(db_err)?
+                .and_then(|v| serde_json::from_str::<FileItem>(v.value()).ok());
+            if let Some(mut item) = existing {
+                item.name = name.to_string();
+                if item.sorted_name.is_some() {
+                    item.sorted_name = Some(name.to_lowercase());
+                }
+                let json = serde_json::to_string(&item).map_err(db_err)?;
+                files.insert(file_id, json.as_str()).map_err(db_err)?;
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Drops every cached special view (favorites, trash, recents, category): any file
+    /// mutation can change those lists, so they must be refetched on next open.
+    pub fn invalidate_special_views(&self) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
+            let keys: Vec<String> = {
+                let iter = meta.iter().map_err(db_err)?;
+                iter.filter_map(|r| r.ok().map(|(k, _)| k.value().to_string()))
+                    .filter(|k| k.starts_with("special_view:"))
+                    .collect()
+            };
+            for key in keys {
+                meta.remove(key.as_str()).map_err(db_err)?;
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Forgets the cached listing of one directory so the next read hits the network.
+    pub fn invalidate_directory_files(&self, parent_id: u64) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut pidx = txn.open_table(PARENT_IDX_TABLE).map_err(db_err)?;
+            let ids: Vec<u64> = pidx
+                .range((parent_id, 0u64)..=(parent_id, u64::MAX))
+                .map_err(db_err)?
+                .filter_map(|r| r.ok().map(|(k, _)| k.value().1))
+                .collect();
+            for id in ids {
+                pidx.remove((parent_id, id)).map_err(db_err)?;
             }
         }
         txn.commit().map_err(db_err)?;
@@ -364,6 +451,7 @@ mod tests {
             kind: "file".into(),
             parent_id: Some(parent_id),
             size: Some(id * 100),
+            added_at: Some(1000),
             created_at: Some(1000),
             last_modified_at: Some(2000 + id as i64),
             has_thumbnail: false,
@@ -414,6 +502,26 @@ mod tests {
         }];
         db.save_pinned_spaces(&spaces).unwrap();
         assert_eq!(db.get_pinned_spaces().unwrap(), spaces);
+    }
+
+    #[test]
+    fn test_special_view_and_directory_invalidation() {
+        let db = CacheDb::open_in_memory().unwrap();
+        let items = vec![sample_file(1, "a.txt", 10)];
+        db.upsert_directory_files(10, &items, true).unwrap();
+        let page = PagedFiles {
+            files: items,
+            cursor: None,
+            has_more: false,
+        };
+        db.set_cached_special_view("favorites", &page).unwrap();
+        assert!(db.get_cached_special_view("favorites").unwrap().is_some());
+
+        db.invalidate_special_views().unwrap();
+        assert!(db.get_cached_special_view("favorites").unwrap().is_none());
+
+        db.invalidate_directory_files(10).unwrap();
+        assert!(db.get_directory_files(10, "name", false).unwrap().is_empty());
     }
 
     #[test]

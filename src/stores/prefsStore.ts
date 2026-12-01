@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { api, type CacheStats, type PinnedSpace, type UserPreferences } from '../lib/tauri';
+import { useDriveStore } from './driveStore';
 
 export const DEFAULT_PREFS: UserPreferences = {
   theme: 'dark',
@@ -94,6 +95,9 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
         pinnedSpaces: spaces ?? [],
         cacheStats: stats ?? { disk_bytes: 0, limit_mb: merged.thumb_cache_mb },
       });
+      useDriveStore
+        .getState()
+        .setViewMode(merged.default_view === 'list' ? 'list' : 'grid');
     } catch {
       applyThemeAndAccent(DEFAULT_PREFS);
     }

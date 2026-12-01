@@ -34,6 +34,7 @@ export interface FileItem {
   type: 'dir' | 'file' | string;
   parent_id?: number | null;
   size?: number | null;
+  added_at?: number | null;
   created_at?: number | null;
   last_modified_at?: number | null;
   has_thumbnail: boolean;
@@ -125,6 +126,13 @@ export const api = {
   getDriveInfo: () => invoke<DriveInfo>('get_drive_info'),
   listFolder: (dirId: number, orderBy: string, orderDir: string, forceRefresh = false) =>
     invoke<PagedFiles>('list_folder', { dirId, orderBy, orderDir, forceRefresh }),
+  getCachedFolder: (dirId: number, orderBy: string, orderDir: string) =>
+    invoke<PagedFiles | null>('get_cached_folder', { dirId, orderBy, orderDir }),
+  getCachedSpecialView: (view: string, categoryId?: number | null) =>
+    invoke<PagedFiles | null>('get_cached_special_view', {
+      view,
+      categoryId: categoryId ?? null,
+    }),
   listSpecialView: (
     view: string,
     categoryId?: number | null,
@@ -178,8 +186,12 @@ export const api = {
     invoke<BulkResult>('permanently_delete_trash_items', { fileIds }),
   toggleFavorite: (fileId: number, favorite: boolean) =>
     invoke<void>('toggle_favorite', { fileId, favorite }),
+  setItemsFavorite: (fileIds: number[], favorite: boolean) =>
+    invoke<BulkResult>('set_items_favorite', { fileIds, favorite }),
   setItemCategory: (fileId: number, categoryId: number, assign: boolean) =>
     invoke<void>('set_item_category', { fileId, categoryId, assign }),
+  setItemsCategory: (fileIds: number[], categoryId: number, assign: boolean) =>
+    invoke<void>('set_items_category', { fileIds, categoryId, assign }),
   uploadLocalPaths: (
     transferId: string,
     paths: string[],
@@ -220,7 +232,8 @@ export const api = {
 
 export function thumbUrl(fileId: number, isImage = false): string {
   // Windows WebView2 intercepts Tauri v2 custom URI schemes via http://<scheme>.localhost/
+  // 400px covers 200px cards on 2x displays without downloading oversized previews.
   return isImage
-    ? `http://kdrive-thumb.localhost/${fileId}?w=1200&h=1200&hd=1`
+    ? `http://kdrive-thumb.localhost/${fileId}?w=400&h=400&hd=1`
     : `http://kdrive-thumb.localhost/${fileId}?w=400&h=400`;
 }

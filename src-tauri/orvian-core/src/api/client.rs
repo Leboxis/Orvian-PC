@@ -5,8 +5,10 @@ use futures_util::StreamExt;
 use reqwest::{Client, Method, RequestBuilder, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use std::sync::RwLock;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
+use tokio_util::io::ReaderStream;
 
 const FILE_WITH_FIELDS: &str = "categories,is_favorite,capabilities,supported_by";
 
@@ -75,6 +77,10 @@ impl KDriveClient {
             .gzip(true)
             .brotli(true)
             .pool_max_idle_per_host(12)
+            .connect_timeout(Duration::from_secs(15))
+            // Per-read watchdog: a stalled connection fails instead of hanging forever,
+            // while long but active uploads/downloads keep streaming.
+            .read_timeout(Duration::from_secs(60))
             .build()?;
         Ok(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
@@ -214,9 +220,13 @@ impl KDriveClient {
             .query(&[
                 ("with", FILE_WITH_FIELDS),
                 ("limit", &limit.to_string()),
+            ]);
+        if !order_by.is_empty() && order_by != "default" {
+            req = req.query(&[
                 ("order_by[]", order_by),
                 (&format!("order_for[{order_by}]"), order_dir),
             ]);
+        }
         if let Some(c) = cursor {
             req = req.query(&[("cursor", c)]);
         }
@@ -632,6 +642,25 @@ impl KDriveClient {
         Ok(val)
     }
 
+    pub async fn set_files_category(
+        &self,
+        file_ids: &[u64],
+        cat_id: u64,
+        assign: bool,
+    ) -> Result<Value, AppError> {
+        let method = if assign { Method::POST } else { Method::DELETE };
+        let resp = self
+            .authed(
+                method,
+                &format!("/2/drive/{DRIVE_ID}/files/categories/{cat_id}"),
+            )?
+            .json(&json!({ "file_ids": file_ids }))
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
+    }
+
     pub async fn build_archive(&self, file_ids: &[u64]) -> Result<ArchiveRef, AppError> {
         let resp = self
             .authed(Method::POST, &format!("/3/drive/{DRIVE_ID}/files/archives"))?
@@ -773,15 +802,32 @@ impl KDriveClient {
         Ok(self.http.request(method, url).bearer_auth(tok))
     }
 
-    pub async fn upload_direct(
+    /// Streams a local file as the request body while reporting sent bytes, so
+    /// progress advances smoothly and the file is never fully buffered in RAM.
+    pub async fn upload_direct_stream<F>(
         &self,
         parent_id: u64,
         file_name: &str,
         conflict: &str,
         last_modified_at: i64,
-        bytes: Vec<u8>,
-    ) -> Result<FileItem, AppError> {
-        let total_size = bytes.len();
+        path: &Path,
+        total_size: u64,
+        on_progress: F,
+    ) -> Result<FileItem, AppError>
+    where
+        F: Fn(u64) + Send + Sync + 'static,
+    {
+        let file = tokio::fs::File::open(path).await?;
+        let on_progress = Arc::new(on_progress);
+        let mut sent = 0u64;
+        let stream = ReaderStream::new(file).map(move |chunk| {
+            if let Ok(ref bytes) = chunk {
+                sent = sent.saturating_add(bytes.len() as u64);
+                on_progress(sent);
+            }
+            chunk
+        });
+        let body = reqwest::Body::wrap_stream(stream);
         let resp = self
             .authed(Method::POST, &format!("/3/drive/{DRIVE_ID}/upload"))?
             .query(&[
@@ -793,7 +839,7 @@ impl KDriveClient {
             ])
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .header(reqwest::header::ACCEPT, "application/json")
-            .body(bytes)
+            .body(body)
             .send()
             .await?;
         let (item, _, _) = self.parse_envelope(resp).await?;

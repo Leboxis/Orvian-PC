@@ -3,13 +3,14 @@ use crate::error::AppError;
 use lru::LruCache;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, Semaphore};
 
 const L1_MAX_BYTES: usize = 64 * 1024 * 1024;
 const L1_MAX_ENTRIES: usize = 2048;
+const NEGATIVE_ENTRIES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ThumbKey {
@@ -60,21 +61,28 @@ impl RamCache {
 pub struct ThumbCache {
     disk_dir: PathBuf,
     max_disk_bytes: AtomicU64,
+    disk_bytes: Arc<AtomicU64>,
+    evicting: Arc<AtomicBool>,
     client: Arc<KDriveClient>,
     ram: Mutex<RamCache>,
     inflight: Mutex<HashMap<ThumbKey, Arc<Notify>>>,
+    missing: Mutex<LruCache<ThumbKey, ()>>,
     semaphore: Arc<Semaphore>,
 }
 
 impl ThumbCache {
     pub fn new(disk_dir: PathBuf, max_disk_bytes: u64, client: Arc<KDriveClient>) -> Self {
         let _ = std::fs::create_dir_all(&disk_dir);
+        let initial_bytes = dir_size(&disk_dir);
         Self {
             disk_dir,
             max_disk_bytes: AtomicU64::new(max_disk_bytes),
+            disk_bytes: Arc::new(AtomicU64::new(initial_bytes)),
+            evicting: Arc::new(AtomicBool::new(false)),
             client,
             ram: Mutex::new(RamCache::new()),
             inflight: Mutex::new(HashMap::new()),
+            missing: Mutex::new(LruCache::new(NonZeroUsize::new(NEGATIVE_ENTRIES).unwrap())),
             semaphore: Arc::new(Semaphore::new(6)),
         }
     }
@@ -125,8 +133,16 @@ impl ThumbCache {
             return Ok(hit);
         }
 
+        if self.missing.lock().unwrap().get(&key).is_some() {
+            return Err(Self::unavailable());
+        }
+
         let path = self.disk_path(key);
         if let Ok(bytes) = tokio::fs::read(&path).await {
+            if bytes.is_empty() {
+                self.missing.lock().unwrap().put(key, ());
+                return Err(Self::unavailable());
+            }
             let ct = Self::detect_content_type(&bytes);
             self.ram.lock().unwrap().put(key, (bytes.clone(), ct.clone()));
             return Ok((bytes, ct));
@@ -181,62 +197,82 @@ impl ThumbCache {
             .acquire()
             .await
             .map_err(|e| AppError::Network(e.to_string()))?;
-        let (bytes, ct) = if hd_image {
+        let fetched = if hd_image {
             match self
                 .client
-                .fetch_hd_preview_image(file_id, width.max(800), height.max(800), 100)
+                .fetch_hd_preview_image(file_id, width.max(400), height.max(400), 85)
                 .await
             {
                 Ok(v) => v,
                 Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
-                Err(_) => self.client.fetch_thumbnail(file_id, 400, 400).await?,
+                Err(_) => match self.client.fetch_thumbnail(file_id, 400, 400).await {
+                    Ok(v) => v,
+                    Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
+                    Err(e) => {
+                        self.missing.lock().unwrap().put(key, ());
+                        return Err(e);
+                    }
+                },
             }
         } else {
-            self.client
+            match self
+                .client
                 .fetch_thumbnail(file_id, width.min(400), height.min(400))
-                .await?
+                .await
+            {
+                Ok(v) => v,
+                Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
+                Err(e) => {
+                    self.missing.lock().unwrap().put(key, ());
+                    return Err(e);
+                }
+            }
         };
+        let (bytes, ct) = fetched;
         let _ = tokio::fs::create_dir_all(&self.disk_dir).await;
-        let _ = tokio::fs::write(&path, &bytes).await;
-        self.evict_disk_if_needed();
+        if tokio::fs::write(&path, &bytes).await.is_ok() {
+            self.disk_bytes
+                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            self.schedule_disk_eviction();
+        }
         self.ram.lock().unwrap().put(key, (bytes.clone(), ct.clone()));
         Ok((bytes, ct))
     }
 
-    fn evict_disk_if_needed(&self) {
-        let cap = self.max_disk_bytes.load(Ordering::Relaxed);
-        let Ok(entries) = std::fs::read_dir(&self.disk_dir) else {
-            return;
-        };
-        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = entries
-            .filter_map(|e| e.ok())
-            .filter_map(|e| {
-                let meta = e.metadata().ok()?;
-                if !meta.is_file() {
-                    return None;
-                }
-                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                Some((e.path(), meta.len(), mtime))
-            })
-            .collect();
+    fn unavailable() -> AppError {
+        AppError::Api {
+            code: "thumbnail_unavailable".into(),
+            description: "No thumbnail available for this file".into(),
+            status: 404,
+        }
+    }
 
-        let mut total: u64 = files.iter().map(|f| f.1).sum();
-        if total <= cap {
+    /// Evicts the oldest on-disk thumbnails once the tracked byte total exceeds the cap.
+    /// Runs on a blocking thread and never blocks thumbnail serving; concurrent calls coalesce.
+    pub fn schedule_disk_eviction(&self) {
+        let cap = self.max_disk_bytes.load(Ordering::Relaxed);
+        if self.disk_bytes.load(Ordering::Relaxed) <= cap {
             return;
         }
-        files.sort_by_key(|f| f.2);
-        for (p, sz, _) in files {
-            if total <= cap {
-                break;
-            }
-            if std::fs::remove_file(&p).is_ok() {
-                total = total.saturating_sub(sz);
-            }
+        if self.evicting.swap(true, Ordering::AcqRel) {
+            return;
         }
+        let dir = self.disk_dir.clone();
+        let disk_bytes = self.disk_bytes.clone();
+        let evicting = self.evicting.clone();
+        tokio::task::spawn_blocking(move || {
+            let freed = evict_disk_entries(&dir, cap);
+            if freed > 0 {
+                let current = disk_bytes.load(Ordering::Relaxed);
+                disk_bytes.fetch_sub(freed.min(current), Ordering::Relaxed);
+            }
+            evicting.store(false, Ordering::Release);
+        });
     }
 
     pub fn clear(&self) -> Result<u64, AppError> {
         self.ram.lock().unwrap().clear();
+        self.missing.lock().unwrap().clear();
         let mut freed = 0u64;
         if let Ok(entries) = std::fs::read_dir(&self.disk_dir) {
             for e in entries.flatten() {
@@ -247,25 +283,64 @@ impl ThumbCache {
                 }
             }
         }
+        self.disk_bytes.store(0, Ordering::Relaxed);
         Ok(freed)
     }
 
     pub fn disk_usage_bytes(&self) -> u64 {
-        std::fs::read_dir(&self.disk_dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| e.metadata().ok())
-            .filter(|m| m.is_file())
-            .map(|m| m.len())
-            .sum()
+        self.disk_bytes.load(Ordering::Relaxed)
     }
 
     pub fn set_max_disk_bytes(&self, bytes: u64) {
         self.max_disk_bytes.store(bytes, Ordering::Relaxed);
-        self.evict_disk_if_needed();
+        self.schedule_disk_eviction();
     }
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    std::fs::read_dir(dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+/// Deletes oldest-first entries until `total <= cap`. Returns the number of freed bytes.
+fn evict_disk_entries(dir: &Path, cap: u64) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            Some((e.path(), meta.len(), mtime))
+        })
+        .collect();
+
+    let total: u64 = files.iter().map(|f| f.1).sum();
+    if total <= cap {
+        return 0;
+    }
+    let mut remaining = total;
+    files.sort_by_key(|f| f.2);
+    for (p, sz, _) in files {
+        if remaining <= cap {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            remaining = remaining.saturating_sub(sz);
+        }
+    }
+    total.saturating_sub(remaining)
 }
 
 #[cfg(test)]
@@ -331,8 +406,14 @@ mod tests {
         let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
         let cache = ThumbCache::new(dir.path().to_path_buf(), 100, client);
         cache.get_or_fetch(1, 200, 120).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         cache.get_or_fetch(2, 200, 120).await.unwrap();
+        for _ in 0..100 {
+            if dir_size(dir.path()) <= 100 && cache.disk_usage_bytes() <= 100 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(dir_size(dir.path()) <= 100);
         assert!(cache.disk_usage_bytes() <= 100);
     }
 }

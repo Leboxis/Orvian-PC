@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Menu } from '@base-ui/react/menu';
 import {
   IconArrowsSort,
@@ -102,6 +102,19 @@ export function SortableCategoryStack({
   // Pointer drag state
   const [drag, setDrag] = useState<ActiveDrag | null>(null);
   const dragIdRef = useRef<number | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+
+  const confirmDeleteCategory = useCallback(async () => {
+    if (!pendingDelete || !onDeleteCategory || deleting) return;
+    const target = pendingDelete;
+    setDeleting(true);
+    try {
+      await onDeleteCategory(target.id);
+      setPendingDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  }, [deleting, onDeleteCategory, pendingDelete]);
 
   const orderedCategories = useMemo(() => {
     if (sortMode === 'alpha') {
@@ -137,6 +150,11 @@ export function SortableCategoryStack({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && pendingDelete && !deleting) {
+        e.preventDefault();
+        void confirmDeleteCategory();
+        return;
+      }
       if (e.key !== 'Escape') return;
       if (ctxMenu) setCtxMenu(null);
       else if (pendingDelete && !deleting) setPendingDelete(null);
@@ -149,7 +167,15 @@ export function SortableCategoryStack({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [ctxMenu, deleting, editorModal, pendingDelete, rearranging, submitting]);
+  }, [
+    confirmDeleteCategory,
+    ctxMenu,
+    deleting,
+    editorModal,
+    pendingDelete,
+    rearranging,
+    submitting,
+  ]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -445,7 +471,7 @@ export function SortableCategoryStack({
           </div>
         </div>
 
-        <div className={gridClass}>
+        <div ref={gridRef} className={gridClass}>
           {orderedCategories.map((cat, index) => {
             const isDragging = drag?.id === cat.id;
             const cardBase = isSquare
@@ -481,12 +507,19 @@ export function SortableCategoryStack({
                     });
                   }}
                   onKeyDown={(e) => {
+                    // Move by the real rendered column count, not a hardcoded 4:
+                    // the square grid renders 2–5 columns depending on viewport width.
+                    const template = gridRef.current
+                      ? window.getComputedStyle(gridRef.current).gridTemplateColumns
+                      : '';
+                    const measured = template.split(' ').filter((part) => part.trim().length > 0).length;
+                    const cols = Math.max(1, measured || (isSquare ? 4 : 1));
                     if (e.key === 'ArrowUp') {
                       e.preventDefault();
-                      moveByKeyboard(index, isSquare ? -4 : -2);
+                      moveByKeyboard(index, -cols);
                     } else if (e.key === 'ArrowDown') {
                       e.preventDefault();
-                      moveByKeyboard(index, isSquare ? 4 : 2);
+                      moveByKeyboard(index, cols);
                     } else if (e.key === 'ArrowLeft') {
                       e.preventDefault();
                       moveByKeyboard(index, -1);
@@ -728,16 +761,7 @@ export function SortableCategoryStack({
               <button
                 type="button"
                 disabled={deleting}
-                onClick={async () => {
-                  const target = pendingDelete;
-                  setDeleting(true);
-                  try {
-                    await onDeleteCategory(target.id);
-                    setPendingDelete(null);
-                  } finally {
-                    setDeleting(false);
-                  }
-                }}
+                onClick={() => void confirmDeleteCategory()}
                 className="h-9 rounded-[10px] bg-rose-500 hover:bg-rose-600 text-white text-[13px] font-medium transition-colors disabled:opacity-50 cursor-pointer"
               >
                 {deleting ? 'Suppression…' : 'Supprimer'}

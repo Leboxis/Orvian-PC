@@ -4,12 +4,13 @@ import {
   type Category,
   type DriveInfo,
   type FileItem,
+  type PagedFiles,
   type TransferEvent,
   type UserProfile,
 } from '../lib/tauri';
 
 export type NavView = 'drive' | 'recents' | 'favorites' | 'categories' | 'trash' | 'search';
-export type SortField = 'last_modified_at' | 'name' | 'size' | 'type';
+export type SortField = 'default' | 'added_at' | 'last_modified_at' | 'name' | 'size' | 'type';
 
 export interface BreadcrumbNode {
   id: number;
@@ -74,11 +75,16 @@ interface DriveState {
   loadMoreRecents: () => Promise<void>;
   runRemoteSearch: (query: string) => Promise<void>;
   refreshCurrent: () => Promise<void>;
+  refreshAfterMutation: () => Promise<void>;
+  applyCachedFolder: (dirId: number, files: FileItem[]) => void;
+  applyCachedSpecialView: (key: string, page: PagedFiles) => void;
+  failTransfer: (id: string, error: string) => void;
   setSort: (field: SortField, dir?: 'asc' | 'desc') => Promise<void>;
   setViewMode: (mode: 'grid' | 'list') => void;
   setLocalFilter: (filter: string) => void;
   selectOnly: (id: number) => void;
   toggleSelect: (id: number) => void;
+  selectRange: (targetId: number, orderedIds: number[]) => void;
   setSelection: (ids: number[]) => void;
   clearSelection: () => void;
   setFocusedId: (id: number | null) => void;
@@ -97,6 +103,49 @@ interface CachedViewEntry {
 
 const memoryViewCache = new Map<string, CachedViewEntry>();
 const inflightPrefetches = new Set<string>();
+const MAX_MEMORY_VIEWS = 160;
+
+function cacheView(key: string, entry: CachedViewEntry) {
+  memoryViewCache.delete(key);
+  memoryViewCache.set(key, entry);
+  while (memoryViewCache.size > MAX_MEMORY_VIEWS) {
+    const oldest = memoryViewCache.keys().next().value;
+    if (oldest === undefined) break;
+    memoryViewCache.delete(oldest);
+  }
+}
+
+function sortItems(files: FileItem[], field: SortField, dir: 'asc' | 'desc'): FileItem[] {
+  if (field === 'default') return files;
+  const sign = dir === 'asc' ? 1 : -1;
+  return [...files].sort((a, b) => {
+    const dirOrder = (b.type === 'dir' ? 1 : 0) - (a.type === 'dir' ? 1 : 0);
+    if (dirOrder !== 0) return dirOrder;
+    let ord: number;
+    switch (field) {
+      case 'size':
+        ord = (a.size ?? 0) - (b.size ?? 0);
+        break;
+      case 'added_at':
+        ord = (a.added_at ?? a.created_at ?? 0) - (b.added_at ?? b.created_at ?? 0);
+        break;
+      case 'last_modified_at':
+        ord = (a.last_modified_at ?? 0) - (b.last_modified_at ?? 0);
+        break;
+      case 'type':
+        ord = (a.extension_type ?? '').localeCompare(b.extension_type ?? '');
+        if (ord === 0) ord = a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' });
+        break;
+      default:
+        ord = a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' });
+    }
+    return ord * sign;
+  });
+}
+
+function activeCacheKey(view: NavView, categoryId: number | null): string {
+  return view === 'categories' && categoryId != null ? `category:${categoryId}` : view;
+}
 
 export const useDriveStore = create<DriveState>((set, get) => ({
   authenticated: false,
@@ -114,7 +163,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   hasMore: false,
   nextCursor: null,
   error: null,
-  sortBy: 'last_modified_at',
+  sortBy: 'default',
   sortDir: 'desc',
   viewMode: 'grid',
   selectedIds: new Set(),
@@ -186,7 +235,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       .listFolder(dirId, sortBy, sortDir, false)
       .then((page) => {
         if (page?.files) {
-          memoryViewCache.set(key, {
+          cacheView(key, {
             files: page.files,
             cursor: page.cursor ?? null,
             hasMore: Boolean(page.has_more),
@@ -208,7 +257,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         .then((page) => {
           if (page?.files) {
             const files = apiView === 'recents' ? page.files.slice(0, 24) : page.files;
-            memoryViewCache.set(key, {
+            cacheView(key, {
               files,
               cursor: page.cursor ?? null,
               hasMore: Boolean(page.has_more && page.cursor),
@@ -260,20 +309,23 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     try {
       const page = await api.listFolder(dirId, sortBy, sortDir, forceRefresh);
       const files = page?.files ?? [];
-      memoryViewCache.set(cacheKey, {
+      cacheView(cacheKey, {
         files,
         cursor: page?.cursor ?? null,
         hasMore: Boolean(page?.has_more),
       });
       const latest = get();
       if (latest.view === 'drive' && latest.breadcrumbs.at(-1)?.id === dirId) {
-        set({ items: files, loading: false });
+        set({ items: files, loading: false, error: null });
       }
       for (const sub of files.filter((f) => f.type === 'dir').slice(0, 4)) {
         get().prefetchFolder(sub.id);
       }
     } catch (e) {
-      set({ loading: false, error: String(e) });
+      const latest = get();
+      if (latest.view === 'drive' && latest.breadcrumbs.at(-1)?.id === dirId) {
+        set({ loading: false, error: String(e) });
+      }
     }
   },
 
@@ -314,10 +366,12 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       const apiView = view === 'categories' ? 'category' : view;
       const limit = view === 'recents' ? 24 : null;
       const page = await api.listSpecialView(apiView, categoryId, null, limit, forceRefresh);
-      const files = view === 'recents' ? (page?.files ?? []).slice(0, 24) : (page?.files ?? []);
+      const raw = view === 'recents' ? (page?.files ?? []).slice(0, 24) : (page?.files ?? []);
+      const { sortBy, sortDir } = get();
+      const files = sortItems(raw, sortBy, sortDir);
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
-      memoryViewCache.set(cacheKey, { files, cursor: nextCursor, hasMore });
+      cacheView(cacheKey, { files, cursor: nextCursor, hasMore });
       const latest = get();
       if (latest.view === view && latest.activeCategoryId === categoryId) {
         set({
@@ -325,10 +379,14 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           hasMore,
           nextCursor,
           loading: false,
+          error: null,
         });
       }
     } catch (e) {
-      set({ loading: false, error: String(e) });
+      const latest = get();
+      if (latest.view === view && latest.activeCategoryId === categoryId) {
+        set({ loading: false, error: String(e) });
+      }
     }
   },
 
@@ -365,8 +423,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       const page = await api.listSpecialView('recents', null, nextCursor, 24);
       const existingIds = new Set(items.map((i) => i.id));
       const fresh = (page?.files ?? []).filter((f) => !existingIds.has(f.id)).slice(0, 24);
+      const { sortBy, sortDir } = get();
       set({
-        items: [...items, ...fresh],
+        items: sortItems([...items, ...fresh], sortBy, sortDir),
         hasMore: Boolean(page?.has_more && page?.cursor && fresh.length > 0),
         nextCursor: page?.cursor ?? null,
         loadingMore: false,
@@ -400,12 +459,80 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
   },
 
+  refreshAfterMutation: async () => {
+    // Any rename/move/trash/favorite can change other views (favorites, trash,
+    // recents, destination folder), so drop every in-memory listing first.
+    memoryViewCache.clear();
+    inflightPrefetches.clear();
+    await get().refreshCurrent();
+  },
+
+  applyCachedFolder: (dirId, files) => {
+    const { sortBy, sortDir } = get();
+    cacheView(`folder:${dirId}:${sortBy}:${sortDir}`, {
+      files,
+      cursor: null,
+      hasMore: false,
+    });
+    const latest = get();
+    if (latest.view === 'drive' && latest.breadcrumbs.at(-1)?.id === dirId) {
+      set({ items: files, loading: false, error: null });
+    }
+  },
+
+  applyCachedSpecialView: (key, page) => {
+    const files = page.files ?? [];
+    cacheView(key, {
+      files,
+      cursor: page.cursor ?? null,
+      hasMore: Boolean(page.has_more && page.cursor),
+    });
+    const latest = get();
+    if (activeCacheKey(latest.view, latest.activeCategoryId) === key) {
+      set({
+        items: files,
+        hasMore: Boolean(page.has_more && page.cursor),
+        nextCursor: page.cursor ?? null,
+        loading: false,
+        error: null,
+      });
+    }
+  },
+
+  failTransfer: (id, error) =>
+    set((s) => {
+      const cur = s.transfers[id];
+      return {
+        transfers: {
+          ...s.transfers,
+          [id]: {
+            id,
+            name: cur?.name ?? 'Transfert',
+            kind: cur?.kind ?? 'upload',
+            loaded: cur?.loaded ?? 0,
+            total: cur?.total ?? 0,
+            status: 'failed',
+            error,
+          },
+        },
+      };
+    }),
+
   setSort: async (field, dir) => {
-    const nextDir = dir ?? (get().sortBy === field && get().sortDir === 'desc' ? 'asc' : 'desc');
+    const nextDir =
+      field === 'default'
+        ? 'desc'
+        : (dir ?? (get().sortBy === field && get().sortDir === 'desc' ? 'asc' : 'desc'));
     set({ sortBy: field, sortDir: nextDir });
     if (get().view === 'drive') {
       const cur = get().breadcrumbs[get().breadcrumbs.length - 1] ?? { id: 1, name: 'Mon Drive' };
       await get().openFolder(cur.id, undefined, false);
+    } else if (field === 'default') {
+      await get().refreshCurrent();
+    } else {
+      // Favorites / Recents / Trash / Category views are paginated server-side with a
+      // fixed order: sort the currently loaded rows locally so the control is honest.
+      set((s) => ({ items: sortItems(s.items, field, nextDir) }));
     }
   },
 
@@ -418,6 +545,19 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return { selectedIds: next, focusedId: id };
+    }),
+  selectRange: (targetId, orderedIds) =>
+    set((s) => {
+      const anchor = s.focusedId ?? Array.from(s.selectedIds).at(-1) ?? targetId;
+      const aIdx = orderedIds.indexOf(anchor);
+      const bIdx = orderedIds.indexOf(targetId);
+      if (aIdx < 0 || bIdx < 0) {
+        return { selectedIds: new Set([targetId]), focusedId: targetId };
+      }
+      const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+      const next = new Set(s.selectedIds);
+      for (let i = lo; i <= hi; i += 1) next.add(orderedIds[i]);
+      return { selectedIds: next, focusedId: targetId };
     }),
   setSelection: (ids) => set({ selectedIds: new Set(ids), focusedId: ids[ids.length - 1] ?? null }),
   clearSelection: () => set({ selectedIds: new Set() }),

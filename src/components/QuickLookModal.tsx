@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  IconAlertTriangle,
   IconChevronLeft,
   IconChevronRight,
   IconDownload,
@@ -37,6 +38,8 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
   const [textContent, setTextContent] = useState<string | null>(null);
   const [tooLarge, setTooLarge] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     if (!item) return;
@@ -70,6 +73,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
     setTextContent(null);
     setTooLarge(false);
     setInfo(null);
+    setLoadError(null);
 
     void (async () => {
       try {
@@ -85,6 +89,8 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
             setTextContent(res.content ?? '');
           }
         }
+      } catch (err) {
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -93,7 +99,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
     return () => {
       cancelled = true;
     };
-  }, [itemId, itemName, itemMime, itemSize]);
+  }, [itemId, itemName, itemMime, itemSize, reloadTick]);
 
   if (!item) return null;
   const kind = classifyPreview(item.name, item.mime_type);
@@ -107,6 +113,30 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
       <div className="fixed inset-0 z-50 bg-black flex items-center justify-center">
         {loading && !info ? (
           <IconLoader2 size={28} stroke={1.75} className="animate-spin text-white/70" />
+        ) : loadError && !info ? (
+          <div className="flex flex-col items-center gap-3 text-center px-6 max-w-md">
+            <IconAlertTriangle size={30} stroke={1.6} className="text-rose-400" />
+            <p className="text-[13.5px] text-white/90">Impossible de charger cette vidéo.</p>
+            <p className="text-[11.5px] text-white/50 break-words [overflow-wrap:anywhere]">
+              {loadError}
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setReloadTick((n) => n + 1)}
+                className="h-8 px-3.5 rounded-[9px] bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium cursor-pointer"
+              >
+                Réessayer
+              </button>
+              <button
+                type="button"
+                onClick={() => onDownload(item)}
+                className="h-8 px-3.5 rounded-[9px] bg-white/15 hover:bg-white/25 text-white text-[12.5px] font-medium cursor-pointer"
+              >
+                Télécharger
+              </button>
+            </div>
+          </div>
         ) : info ? (
           <VideoPlayer
             src={needsTranscode ? info.transcode_url : info.media_url}
@@ -194,6 +224,31 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
         <div className="flex-1 min-h-0 bg-canvas flex items-center justify-center overflow-auto p-4">
           {loading && !info ? (
             <IconLoader2 size={26} stroke={1.75} className="animate-spin text-ink-muted" />
+          ) : loadError && !info ? (
+            <div className="flex flex-col items-center gap-3 text-center max-w-sm">
+              <IconAlertTriangle size={32} stroke={1.5} className="text-rose-400" />
+              <p className="text-[13.5px] text-ink">Impossible de charger l&apos;aperçu.</p>
+              <p className="text-[11.5px] text-ink-muted break-words [overflow-wrap:anywhere]">
+                {loadError}
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReloadTick((n) => n + 1)}
+                  className="h-9 px-4 rounded-[10px] bg-tray border border-border-default text-[13px] font-medium text-ink-secondary hover:text-ink cursor-pointer"
+                >
+                  Réessayer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDownload(item)}
+                  className="h-9 px-4 rounded-[10px] bg-cta text-cta-ink text-[13px] font-medium flex items-center gap-2 cursor-pointer"
+                >
+                  <IconDownload size={15} stroke={1.75} />
+                  Télécharger
+                </button>
+              </div>
+            </div>
           ) : kind === 'image' && info ? (
             <img
               src={info.preview_url}

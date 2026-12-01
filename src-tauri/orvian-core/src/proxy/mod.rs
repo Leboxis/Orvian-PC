@@ -12,6 +12,8 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio_util::io::ReaderStream;
@@ -183,6 +185,79 @@ async fn handle_transcode(state: &ProxyState, file_id: u64, start_sec: Option<f6
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
 }
 
+fn parse_ffmpeg_duration(stderr: &str) -> Option<f64> {
+    let idx = stderr.find("Duration: ")?;
+    let rest = &stderr[idx + "Duration: ".len()..];
+    let stamp = rest.split(',').next()?.trim();
+    let mut parts = stamp.split(':');
+    let hours: f64 = parts.next()?.parse().ok()?;
+    let minutes: f64 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next()?.parse().ok()?;
+    let total = hours * 3600.0 + minutes * 60.0 + seconds;
+    (total.is_finite() && total > 0.0).then_some(total)
+}
+
+/// Reads the real duration of the upstream media with `ffmpeg -i`, so the player can
+/// seek in transcoded streams whose fragmented MP4 header carries no duration.
+async fn handle_probe(state: &ProxyState, file_id: u64) -> Response {
+    let Some(token) = state.client.token() else {
+        return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
+    };
+    let source_url = format!(
+        "{}/2/drive/{DRIVE_ID}/files/{file_id}/download",
+        state.client.base_url()
+    );
+    let ffmpeg = resolve_ffmpeg_binary();
+
+    let mut cmd = Command::new(&ffmpeg);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let args: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-headers".into(),
+        format!("Authorization: Bearer {token}\r\n"),
+        "-i".into(),
+        source_url,
+    ];
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .args(&args);
+
+    let Ok(mut child) = cmd.spawn() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg unavailable").into_response();
+    };
+    let Some(mut stderr) = child.stderr.take() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg stderr error").into_response();
+    };
+
+    let read = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf).await;
+        String::from_utf8_lossy(&buf).to_string()
+    })
+    .await;
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+
+    match read {
+        Ok(text) => match parse_ffmpeg_duration(&text) {
+            Some(seconds) => Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/plain; charset=utf-8")
+                .header("cache-control", "no-store")
+                .body(Body::from(format!("{seconds:.3}")))
+                .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response()),
+            None => (StatusCode::UNPROCESSABLE_ENTITY, "Duration unavailable").into_response(),
+        },
+        Err(_) => (StatusCode::GATEWAY_TIMEOUT, "Probe timeout").into_response(),
+    }
+}
+
 async fn handle_media(
     State(state): State<ProxyState>,
     Path(file_id): Path<u64>,
@@ -191,6 +266,10 @@ async fn handle_media(
 ) -> Response {
     if query.nonce.as_deref() != Some(state.nonce.as_str()) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+
+    if query.mode.as_deref() == Some("probe") {
+        return handle_probe(&state, file_id).await;
     }
 
     if query.mode.as_deref() == Some("transcode") {
@@ -252,6 +331,17 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(resp.status().as_u16(), 403);
+    }
+
+    #[test]
+    fn test_parse_ffmpeg_duration() {
+        assert_eq!(
+            parse_ffmpeg_duration("  Duration: 00:12:34.56, start: 0.000000, bitrate: 1234 kb/s"),
+            Some(754.56)
+        );
+        assert_eq!(parse_ffmpeg_duration("  Duration: 01:00:00.00, start: 0"), Some(3600.0));
+        assert_eq!(parse_ffmpeg_duration("  Duration: N/A, bitrate: N/A"), None);
+        assert_eq!(parse_ffmpeg_duration("no metadata here"), None);
     }
 
     #[tokio::test]

@@ -8,6 +8,8 @@ import {
 import { useDriveStore, type SortField } from '../stores/driveStore';
 
 const SORT_OPTIONS: { field: SortField; label: string }[] = [
+  { field: 'default', label: 'Par défaut' },
+  { field: 'added_at', label: "Date d'ajout" },
   { field: 'last_modified_at', label: 'Modifié' },
   { field: 'name', label: 'Nom' },
   { field: 'size', label: 'Taille' },
@@ -29,7 +31,7 @@ export function SubHeaderBar() {
     return null;
   }
 
-  const currentLabel = SORT_OPTIONS.find((o) => o.field === sortBy)?.label ?? 'Modifié';
+  const currentLabel = SORT_OPTIONS.find((o) => o.field === sortBy)?.label ?? 'Par défaut';
 
   return (
     <div className="px-6 pt-3 pb-2 flex items-center gap-3 shrink-0">
@@ -37,7 +39,9 @@ export function SubHeaderBar() {
         <Menu.Trigger className="h-7 px-2.5 rounded-[8px] bg-surface border border-border-subtle hover:border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1.5 transition-colors cursor-pointer">
           <IconArrowsSort size={13} stroke={1.75} />
           <span>{currentLabel}</span>
-          <span className="text-ink-muted">{sortDir === 'desc' ? '↓' : '↑'}</span>
+          {sortBy !== 'default' && (
+            <span className="text-ink-muted">{sortDir === 'desc' ? '↓' : '↑'}</span>
+          )}
           <IconChevronDown size={13} stroke={1.75} className="text-ink-muted" />
         </Menu.Trigger>
         <Menu.Portal>

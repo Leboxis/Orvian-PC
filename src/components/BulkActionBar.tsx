@@ -1,0 +1,192 @@
+import { Menu } from '@base-ui/react/menu';
+import {
+  IconCheck,
+  IconMinus,
+  IconRestore,
+  IconSelectAll,
+  IconStar,
+  IconStarFilled,
+  IconTag,
+  IconTrash,
+  IconTrashX,
+  IconX,
+} from '@tabler/icons-react';
+import { AnimatePresence, motion } from 'motion/react';
+import type { Category, FileItem } from '../lib/tauri';
+
+interface BulkActionBarProps {
+  selectedItems: FileItem[];
+  totalCount: number;
+  categories: Category[];
+  inTrash: boolean;
+  onSelectAll: () => void;
+  onClear: () => void;
+  onToggleCategory: (categoryId: number, assign: boolean) => void;
+  onToggleFavorite: (favorite: boolean) => void;
+  onTrash: () => void;
+  onRestore: () => void;
+  onPermanentDelete: () => void;
+}
+
+export function BulkActionBar({
+  selectedItems,
+  totalCount,
+  categories,
+  inTrash,
+  onSelectAll,
+  onClear,
+  onToggleCategory,
+  onToggleFavorite,
+  onTrash,
+  onRestore,
+  onPermanentDelete,
+}: BulkActionBarProps) {
+  const count = selectedItems.length;
+  const allFavorites = count > 0 && selectedItems.every((i) => i.is_favorite);
+
+  const categoryCoverage = (catId: number): 'all' | 'some' | 'none' => {
+    let hits = 0;
+    for (const item of selectedItems) {
+      if (item.categories.some((c) => (c.category_id ?? c.id) === catId)) {
+        hits += 1;
+      }
+    }
+    if (hits === 0) return 'none';
+    if (hits === count) return 'all';
+    return 'some';
+  };
+
+  const iconBtn =
+    'h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors active:scale-[0.96] cursor-pointer';
+
+  return (
+    <AnimatePresence>
+      {count >= 2 && (
+        <motion.div
+          role="toolbar"
+          aria-label="Actions sur la sélection"
+          initial={{ opacity: 0, y: 16, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 12, scale: 0.96 }}
+          transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-surface/95 backdrop-blur-md border border-border-default shadow-2xl"
+        >
+          <span className="pl-2 pr-1 text-[12.5px] font-semibold text-ink tabular-data whitespace-nowrap">
+            {count} sélectionnés
+          </span>
+
+          {count < totalCount && (
+            <button
+              type="button"
+              aria-label="Tout sélectionner"
+              title="Tout sélectionner (Ctrl+A)"
+              onClick={onSelectAll}
+              className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors cursor-pointer"
+            >
+              <IconSelectAll size={15} stroke={1.75} />
+            </button>
+          )}
+
+          <div className="h-4 w-px bg-border-subtle mx-1" />
+
+          {!inTrash && categories.length > 0 && (
+            <Menu.Root>
+              <Menu.Trigger className={iconBtn}>
+                <IconTag size={15} stroke={1.75} />
+                <span>Catégories</span>
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner side="top" sideOffset={10} align="center">
+                  <Menu.Popup className="z-50 min-w-48 max-h-60 overflow-y-auto rounded-[12px] bg-surface border border-border-default p-1.5 shadow-2xl">
+                    {categories.map((cat) => {
+                      const cov = categoryCoverage(cat.id);
+                      const assign = cov !== 'all';
+                      return (
+                        <Menu.Item
+                          key={cat.id}
+                          onClick={() => onToggleCategory(cat.id, assign)}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-[13px] text-ink-secondary hover:bg-surface-hover hover:text-ink cursor-pointer outline-none"
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: cat.color || '#9A9BA3' }}
+                            />
+                            <span className="truncate">{cat.name}</span>
+                          </span>
+                          {cov === 'all' ? (
+                            <IconCheck size={14} stroke={2} className="text-ink shrink-0" />
+                          ) : cov === 'some' ? (
+                            <IconMinus size={14} stroke={2} className="text-ink-muted shrink-0" />
+                          ) : null}
+                        </Menu.Item>
+                      );
+                    })}
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
+          )}
+
+          {!inTrash && (
+            <button
+              type="button"
+              onClick={() => onToggleFavorite(!allFavorites)}
+              className={iconBtn}
+              title={allFavorites ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+            >
+              {allFavorites ? (
+                <IconStarFilled size={15} className="text-amber-400" />
+              ) : (
+                <IconStar size={15} stroke={1.75} />
+              )}
+              <span>{allFavorites ? 'Retirer favoris' : 'Favoris'}</span>
+            </button>
+          )}
+
+          {inTrash ? (
+            <>
+              <button
+                type="button"
+                onClick={onRestore}
+                className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-emerald-500 hover:bg-emerald-500/12 transition-colors active:scale-[0.96] cursor-pointer"
+              >
+                <IconRestore size={15} stroke={1.75} />
+                <span>Restaurer</span>
+              </button>
+              <button
+                type="button"
+                onClick={onPermanentDelete}
+                className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-rose-500 hover:bg-rose-500/12 transition-colors active:scale-[0.96] cursor-pointer"
+              >
+                <IconTrashX size={15} stroke={1.75} />
+                <span>Supprimer</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={onTrash}
+              className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/12 transition-colors active:scale-[0.96] cursor-pointer"
+            >
+              <IconTrash size={15} stroke={1.75} />
+              <span>Supprimer</span>
+            </button>
+          )}
+
+          <div className="h-4 w-px bg-border-subtle mx-0.5" />
+
+          <button
+            type="button"
+            aria-label="Annuler la sélection"
+            title="Annuler la sélection (Échap)"
+            onClick={onClear}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-ink-muted hover:text-ink hover:bg-surface-hover transition-colors cursor-pointer"
+          >
+            <IconX size={15} stroke={1.75} />
+          </button>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

@@ -159,6 +159,31 @@ export function PersonalizeDrawer() {
               </div>
             </div>
 
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] text-ink-secondary">Vue par défaut</span>
+              <div className="flex gap-1.5">
+                {(
+                  [
+                    ['grid', 'Grille'],
+                    ['list', 'Liste'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => void updatePrefs({ default_view: mode })}
+                    className={`h-7 px-3 rounded-[8px] text-[12px] font-medium border cursor-pointer ${
+                      prefs.default_view === mode
+                        ? 'bg-surface-active border-[var(--user-accent)] text-ink'
+                        : 'bg-surface border-border-subtle text-ink-secondary'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="space-y-2 pt-1">
               {(
                 [
@@ -233,50 +258,6 @@ export function PersonalizeDrawer() {
             <h3 className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-muted">
               Comportement & Cache
             </h3>
-
-            <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
-              <span>Position de la barre vidéo</span>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    ['floating', 'Flottant'],
-                    ['bottom', 'Bas'],
-                    ['top', 'Haut'],
-                  ] as const
-                ).map(([pos, label]) => (
-                  <button
-                    key={pos}
-                    type="button"
-                    onClick={() =>
-                      void updatePrefs({
-                        video_player: { ...prefs.video_player, controls_position: pos },
-                      })
-                    }
-                    className={`h-8 rounded-[9px] text-[12.5px] font-medium border cursor-pointer ${
-                      prefs.video_player.controls_position === pos
-                        ? 'bg-surface-active border-[var(--user-accent)] text-ink'
-                        : 'bg-surface border-border-subtle text-ink-secondary hover:text-ink'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </label>
-
-            <label className="flex items-center justify-between text-[13px] text-ink-secondary cursor-pointer">
-              <span>Masquer automatiquement les contrôles vidéo</span>
-              <input
-                type="checkbox"
-                checked={prefs.video_player.auto_hide}
-                onChange={(e) =>
-                  void updatePrefs({
-                    video_player: { ...prefs.video_player, auto_hide: e.target.checked },
-                  })
-                }
-                className="w-4 h-4 accent-[var(--user-accent)] rounded-[4px]"
-              />
-            </label>
 
             <label className="flex flex-col gap-1 text-[12.5px] text-ink-secondary">
               <span>Action au clic sur un fichier</span>

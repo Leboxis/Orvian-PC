@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { IconFolderOpen } from '@tabler/icons-react';
+import { IconAlertTriangle, IconFolderOpen } from '@tabler/icons-react';
 import type { Category, FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
 import { FileCard } from './FileCard';
 import { SmoothScroll } from './SmoothScroll';
 
+const EMPTY_CAT_IDS: number[] = [];
+
 interface FileGridProps {
   items: FileItem[];
   categories: Category[];
   scrollKey?: string;
+  error?: string | null;
+  onRetry?: () => void;
   onOpenItem: (item: FileItem) => void;
   onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
   onDropMove: (destDirId: number, draggedId: number | null) => void;
@@ -23,6 +27,8 @@ export function FileGrid({
   items,
   categories,
   scrollKey,
+  error,
+  onRetry,
   onOpenItem,
   onContextMenu,
   onDropMove,
@@ -35,8 +41,10 @@ export function FileGrid({
 
   const selectedIds = useDriveStore((s) => s.selectedIds);
   const focusedId = useDriveStore((s) => s.focusedId);
+  const loading = useDriveStore((s) => s.loading);
   const selectOnly = useDriveStore((s) => s.selectOnly);
   const toggleSelect = useDriveStore((s) => s.toggleSelect);
+  const selectRange = useDriveStore((s) => s.selectRange);
   const clearSelection = useDriveStore((s) => s.clearSelection);
   const prefetchFolder = useDriveStore((s) => s.prefetchFolder);
   const hoverTimerRef = useRef<number | null>(null);
@@ -70,6 +78,21 @@ export function FileGrid({
     };
   }, []);
 
+  // Stable per-item arrays keep React.memo effective: selecting one card no longer
+  // recreates every card's props (category id arrays included).
+  const catIdsById = useMemo(() => {
+    const map = new Map<number, number[]>();
+    for (const item of items) {
+      map.set(
+        item.id,
+        item.categories
+          .map((c) => c.category_id ?? c.id)
+          .filter((x): x is number => typeof x === 'number'),
+      );
+    }
+    return map;
+  }, [items]);
+
   const gap = 12;
   const cols = Math.max(1, Math.floor((containerWidth + gap) / (prefs.card_width + gap)));
   const rowCount = Math.ceil(items.length / cols);
@@ -82,9 +105,20 @@ export function FileGrid({
         : prefs.card_aspect === '16:10'
           ? cardW * 0.625
           : cardW * 0.75;
-    const metaH = 44 + (prefs.show_size ? 18 : 0) + (prefs.show_categories ? 28 : 0);
+    const metaH =
+      44 +
+      (prefs.show_size ? 18 : 0) +
+      (prefs.show_date ? 16 : 0) +
+      (prefs.show_categories ? 28 : 0);
     return Math.max(150, Math.round(thumbH + metaH + gap));
-  }, [containerWidth, cols, prefs.card_aspect, prefs.show_size, prefs.show_categories]);
+  }, [
+    containerWidth,
+    cols,
+    prefs.card_aspect,
+    prefs.show_size,
+    prefs.show_date,
+    prefs.show_categories,
+  ]);
 
   const virtualizer = useVirtualizer({
     count: rowCount,
@@ -100,7 +134,14 @@ export function FileGrid({
   const handleCardClick = useCallback(
     (id: number, e: MouseEvent) => {
       e.stopPropagation();
-      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      if (e.shiftKey) {
+        selectRange(
+          id,
+          items.map((i) => i.id),
+        );
+        return;
+      }
+      if (e.ctrlKey || e.metaKey) {
         toggleSelect(id);
         return;
       }
@@ -108,7 +149,21 @@ export function FileGrid({
       const item = items.find((i) => i.id === id);
       if (item) onOpenItem(item);
     },
-    [items, onOpenItem, selectOnly, toggleSelect],
+    [items, onOpenItem, selectOnly, selectRange, toggleSelect],
+  );
+
+  const handleToggleSelect = useCallback(
+    (id: number, e: MouseEvent) => {
+      if (e.shiftKey) {
+        selectRange(
+          id,
+          items.map((i) => i.id),
+        );
+      } else {
+        toggleSelect(id);
+      }
+    },
+    [items, selectRange, toggleSelect],
   );
 
   const handleCardDoubleClick = useCallback(() => {
@@ -119,10 +174,13 @@ export function FileGrid({
     (id: number, e: MouseEvent) => {
       const item = items.find((i) => i.id === id);
       if (!item) return;
-      if (!selectedIds.has(id)) selectOnly(id);
+      // Read selection from the store so this callback stays stable: depending on
+      // `selectedIds` here would invalidate every memoized card on each click.
+      const live = useDriveStore.getState();
+      if (!live.selectedIds.has(id)) live.selectOnly(id);
       onContextMenu(item, { x: e.clientX, y: e.clientY });
     },
-    [items, onContextMenu, selectOnly, selectedIds],
+    [items, onContextMenu],
   );
 
   const handleScroll = useCallback(() => {
@@ -134,11 +192,38 @@ export function FileGrid({
     }
   }, [hasMore, loadingMore, onEndReached]);
 
+  if (error && items.length === 0) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center text-ink-muted gap-3 px-6">
+        <IconAlertTriangle size={34} stroke={1.4} className="text-rose-400" />
+        <span className="text-[13.5px] text-ink">Impossible de charger ce dossier</span>
+        <span className="text-[12px] max-w-md text-center break-words [overflow-wrap:anywhere]">
+          {error}
+        </span>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="h-8 px-3.5 rounded-[9px] bg-surface border border-border-default text-[12.5px] font-medium text-ink-secondary hover:text-ink hover:border-border-strong cursor-pointer"
+          >
+            Réessayer
+          </button>
+        )}
+      </div>
+    );
+  }
+
   if (items.length === 0) {
     return (
       <div className="h-full flex flex-col items-center justify-center text-ink-muted gap-2">
-        <IconFolderOpen size={36} stroke={1.4} />
-        <span className="text-[13.5px]">Aucun élément dans ce dossier</span>
+        {loading ? (
+          <span className="h-6 w-6 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
+        ) : (
+          <>
+            <IconFolderOpen size={36} stroke={1.4} />
+            <span className="text-[13.5px]">Aucun élément dans ce dossier</span>
+          </>
+        )}
       </div>
     );
   }
@@ -152,36 +237,32 @@ export function FileGrid({
         onClick={() => clearSelection()}
         className="h-full w-full overflow-y-auto pr-1 pb-24"
       >
-      <div
-        style={{
-          height: `${virtualizer.getTotalSize()}px`,
-          width: '100%',
-          position: 'relative',
-        }}
-      >
-        {virtualizer.getVirtualItems().map((vRow) => {
-          const start = vRow.index * cols;
-          const rowItems = items.slice(start, start + cols);
-          return (
-            <div
-              key={vRow.key}
-              role="row"
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                width: '100%',
-                transform: `translateY(${vRow.start}px)`,
-                display: 'grid',
-                gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                gap: `${gap}px`,
-              }}
-            >
-              {rowItems.map((item) => {
-                const catIds = item.categories
-                  .map((c) => c.category_id ?? c.id)
-                  .filter((x): x is number => typeof x === 'number');
-                return (
+        <div
+          style={{
+            height: `${virtualizer.getTotalSize()}px`,
+            width: '100%',
+            position: 'relative',
+          }}
+        >
+          {virtualizer.getVirtualItems().map((vRow) => {
+            const start = vRow.index * cols;
+            const rowItems = items.slice(start, start + cols);
+            return (
+              <div
+                key={vRow.key}
+                role="row"
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  width: '100%',
+                  transform: `translateY(${vRow.start}px)`,
+                  display: 'grid',
+                  gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                  gap: `${gap}px`,
+                }}
+              >
+                {rowItems.map((item) => (
                   <FileCard
                     key={item.id}
                     id={item.id}
@@ -192,7 +273,7 @@ export function FileGrid({
                     hasThumbnail={item.has_thumbnail}
                     isFavorite={item.is_favorite}
                     color={item.color ?? null}
-                    categoryIds={catIds}
+                    categoryIds={catIdsById.get(item.id) ?? EMPTY_CAT_IDS}
                     categories={categories}
                     aspect={prefs.card_aspect}
                     showSize={prefs.show_size}
@@ -200,25 +281,26 @@ export function FileGrid({
                     showCategories={prefs.show_categories}
                     showExtension={prefs.show_extension}
                     selected={selectedIds.has(item.id)}
+                    selectionActive={selectedIds.size > 0}
                     focused={focusedId === item.id}
                     onClick={handleCardClick}
+                    onToggleSelect={handleToggleSelect}
                     onDoubleClick={handleCardDoubleClick}
                     onContextMenu={handleCardContextMenu}
                     onDropMove={onDropMove}
                     onHoverDir={handleHoverDir}
                   />
-                );
-              })}
-            </div>
-          );
-        })}
-      </div>
-      {loadingMore && (
-        <div className="flex justify-center py-5">
-          <span className="h-5 w-5 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
+                ))}
+              </div>
+            );
+          })}
         </div>
-      )}
-    </div>
+        {loadingMore && (
+          <div className="flex justify-center py-5">
+            <span className="h-5 w-5 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
+          </div>
+        )}
+      </div>
     </SmoothScroll>
   );
 }

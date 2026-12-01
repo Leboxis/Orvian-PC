@@ -112,31 +112,89 @@ pub async fn get_drive_info(
     handle_auth_err(&app, state.client.get_drive_info().await)
 }
 
-async fn fetch_all_directory_pages(
+/// A folder refresh walks up to 50 pages (10 000 entries) instead of silently
+/// truncating large folders at 1 000 items.
+const MAX_DIRECTORY_PAGES: usize = 50;
+
+async fn fetch_remaining_directory_pages(
     client: &orvian_core::api::client::KDriveClient,
     dir_id: u64,
     order_by: &str,
     order_dir: &str,
+    mut all: Vec<FileItem>,
+    mut cursor: Option<String>,
+    mut has_more: bool,
 ) -> Result<PagedFiles, AppError> {
-    let mut all = Vec::new();
-    let mut cursor: Option<String> = None;
-    let mut has_more = false;
-    for _ in 0..5 {
+    for _ in 0..MAX_DIRECTORY_PAGES.saturating_sub(1) {
+        if !has_more {
+            break;
+        }
+        let Some(c) = cursor.clone() else { break };
         let page = client
-            .list_directory(dir_id, cursor.as_deref(), 200, order_by, order_dir)
+            .list_directory(dir_id, Some(&c), 200, order_by, order_dir)
             .await?;
         all.extend(page.files);
         cursor = page.cursor;
         has_more = page.has_more;
-        if !has_more || cursor.is_none() {
-            break;
-        }
     }
     Ok(PagedFiles {
         files: all,
         cursor,
         has_more,
     })
+}
+
+async fn fetch_all_directory_pages(
+    client: &orvian_core::api::client::KDriveClient,
+    dir_id: u64,
+    order_by: &str,
+    order_dir: &str,
+) -> Result<PagedFiles, AppError> {
+    let first = client
+        .list_directory(dir_id, None, 200, order_by, order_dir)
+        .await?;
+    fetch_remaining_directory_pages(
+        client,
+        dir_id,
+        order_by,
+        order_dir,
+        first.files,
+        first.cursor,
+        first.has_more,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_cached_folder(
+    state: State<'_, AppState>,
+    dir_id: u64,
+    order_by: String,
+    order_dir: String,
+) -> Result<Option<PagedFiles>, AppError> {
+    let desc = order_dir.eq_ignore_ascii_case("desc");
+    let files = state.db.get_directory_files(dir_id, &order_by, desc)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PagedFiles {
+        files,
+        cursor: None,
+        has_more: false,
+    }))
+}
+
+#[tauri::command]
+pub async fn get_cached_special_view(
+    state: State<'_, AppState>,
+    view: String,
+    category_id: Option<u64>,
+) -> Result<Option<PagedFiles>, AppError> {
+    let key = match (view.as_str(), category_id) {
+        ("category", Some(cid)) => format!("category:{cid}"),
+        (v, _) => v.to_string(),
+    };
+    state.db.get_cached_special_view(&key)
 }
 
 #[tauri::command]
@@ -197,26 +255,15 @@ pub async fn list_folder(
         let app_bg = app.clone();
         let ob = order_by.clone();
         let od = order_dir.clone();
-        let mut all = page1.files.clone();
-        let mut cur = page1.cursor.clone();
+        let all = page1.files.clone();
+        let cur = page1.cursor.clone();
         tokio::spawn(async move {
-            let mut has_more = true;
-            for _ in 0..4 {
-                let Some(c) = cur.as_deref() else { break };
-                match client.list_directory(dir_id, Some(c), 200, &ob, &od).await {
-                    Ok(next) => {
-                        all.extend(next.files);
-                        cur = next.cursor;
-                        has_more = next.has_more;
-                        if !has_more || cur.is_none() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
+            if let Ok(full) =
+                fetch_remaining_directory_pages(&client, dir_id, &ob, &od, all, cur, true).await
+            {
+                let _ = db.upsert_directory_files(dir_id, &full.files, !full.has_more);
+                let _ = app_bg.emit("folder-updated", dir_id);
             }
-            let _ = db.upsert_directory_files(dir_id, &all, !has_more);
-            let _ = app_bg.emit("folder-updated", dir_id);
         });
     }
     Ok(page1)
@@ -366,6 +413,7 @@ pub async fn create_category(
         cached.push(cat.clone());
         let _ = state.db.upsert_categories(&cached);
     }
+    let _ = state.db.invalidate_special_views();
     Ok(cat)
 }
 
@@ -394,6 +442,7 @@ pub async fn update_category(
         }
         let _ = state.db.upsert_categories(&cached);
     }
+    let _ = state.db.invalidate_special_views();
     Ok(cat)
 }
 
@@ -408,6 +457,7 @@ pub async fn delete_category(
         cached.retain(|c| c.id != category_id);
         let _ = state.db.upsert_categories(&cached);
     }
+    let _ = state.db.invalidate_special_views();
     Ok(())
 }
 
@@ -471,6 +521,8 @@ pub async fn rename_item(
     name: String,
 ) -> Result<(), AppError> {
     handle_auth_err(&app, state.client.rename_file(file_id, &name).await)?;
+    let _ = state.db.update_file_name(file_id, &name);
+    let _ = state.db.invalidate_special_views();
     Ok(())
 }
 
@@ -512,6 +564,8 @@ pub async fn move_items(
         }
     }
     let _ = state.db.remove_files(&succeeded);
+    let _ = state.db.invalidate_directory_files(dest_dir_id);
+    let _ = state.db.invalidate_special_views();
     Ok(BulkResult { succeeded, failed })
 }
 
@@ -545,6 +599,8 @@ pub async fn copy_items(
             Err(e) => failed.push((id, e.to_string())),
         }
     }
+    let _ = state.db.invalidate_directory_files(dest_dir_id);
+    let _ = state.db.invalidate_special_views();
     Ok(BulkResult { succeeded, failed })
 }
 
@@ -555,10 +611,15 @@ pub async fn duplicate_item(
     file_id: u64,
     name: Option<String>,
 ) -> Result<FileItem, AppError> {
-    handle_auth_err(
+    let item = handle_auth_err(
         &app,
         state.client.duplicate_file(file_id, name.as_deref()).await,
-    )
+    )?;
+    if let Some(parent_id) = item.parent_id {
+        let _ = state.db.invalidate_directory_files(parent_id);
+    }
+    let _ = state.db.invalidate_special_views();
+    Ok(item)
 }
 
 #[tauri::command]
@@ -591,6 +652,7 @@ pub async fn trash_items(
         }
     }
     let _ = state.db.remove_files(&succeeded);
+    let _ = state.db.invalidate_special_views();
     Ok(BulkResult { succeeded, failed })
 }
 
@@ -600,6 +662,7 @@ pub async fn restore_trash_items(
     state: State<'_, AppState>,
     items: Vec<(u64, u64)>,
 ) -> Result<BulkResult, AppError> {
+    let dests: Vec<u64> = items.iter().map(|(_, dest)| *dest).collect();
     let sem = Arc::new(Semaphore::new(4));
     let mut handles = Vec::new();
     for (id, dest_dir_id) in items {
@@ -623,6 +686,10 @@ pub async fn restore_trash_items(
             Err(e) => failed.push((id, e.to_string())),
         }
     }
+    for dest in dests {
+        let _ = state.db.invalidate_directory_files(dest);
+    }
+    let _ = state.db.invalidate_special_views();
     Ok(BulkResult { succeeded, failed })
 }
 
@@ -656,6 +723,7 @@ pub async fn permanently_delete_trash_items(
         }
     }
     let _ = state.db.remove_files(&succeeded);
+    let _ = state.db.invalidate_special_views();
     Ok(BulkResult { succeeded, failed })
 }
 
@@ -668,7 +736,45 @@ pub async fn toggle_favorite(
 ) -> Result<(), AppError> {
     handle_auth_err(&app, state.client.set_favorite(file_id, favorite).await)?;
     let _ = state.db.update_file_favorite(file_id, favorite);
+    let _ = state.db.invalidate_special_views();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn set_items_favorite(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_ids: Vec<u64>,
+    favorite: bool,
+) -> Result<BulkResult, AppError> {
+    let sem = Arc::new(Semaphore::new(4));
+    let mut handles = Vec::new();
+    for id in file_ids {
+        let client = state.client.clone();
+        let sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let _p = sem.acquire().await.unwrap();
+            (id, client.set_favorite(id, favorite).await)
+        }));
+    }
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    for h in handles {
+        let (id, res) = h.await.map_err(|e| AppError::Network(e.to_string()))?;
+        match res {
+            Ok(_) => succeeded.push(id),
+            Err(AppError::AuthRequired) => {
+                let _ = app.emit("auth-required", ());
+                return Err(AppError::AuthRequired);
+            }
+            Err(e) => failed.push((id, e.to_string())),
+        }
+    }
+    for &id in &succeeded {
+        let _ = state.db.update_file_favorite(id, favorite);
+    }
+    let _ = state.db.invalidate_special_views();
+    Ok(BulkResult { succeeded, failed })
 }
 
 #[tauri::command]
@@ -687,6 +793,32 @@ pub async fn set_item_category(
             .await,
     )?;
     let _ = state.db.update_file_category(file_id, category_id, assign);
+    let _ = state.db.invalidate_special_views();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_items_category(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_ids: Vec<u64>,
+    category_id: u64,
+    assign: bool,
+) -> Result<(), AppError> {
+    if file_ids.is_empty() {
+        return Ok(());
+    }
+    handle_auth_err(
+        &app,
+        state
+            .client
+            .set_files_category(&file_ids, category_id, assign)
+            .await,
+    )?;
+    for &id in &file_ids {
+        let _ = state.db.update_file_category(id, category_id, assign);
+    }
+    let _ = state.db.invalidate_special_views();
     Ok(())
 }
 
@@ -701,7 +833,7 @@ pub async fn upload_local_paths(
 ) -> Result<(), AppError> {
     let conflict = state.db.get_preferences()?.conflict_policy;
     let pb: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    handle_auth_err(
+    let res = handle_auth_err(
         &app,
         state
             .transfers
@@ -709,7 +841,13 @@ pub async fn upload_local_paths(
                 let _ = on_event.send(ev);
             })
             .await,
-    )
+    );
+    if res.is_ok() {
+        let _ = state.db.invalidate_directory_files(dest_dir_id);
+        let _ = state.db.invalidate_special_views();
+        let _ = app.emit("special-view-updated", "recents");
+    }
+    res
 }
 
 fn resolve_download_dir(app: &AppHandle, state: &AppState) -> PathBuf {

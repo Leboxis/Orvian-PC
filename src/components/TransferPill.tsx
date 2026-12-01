@@ -14,6 +14,9 @@ export function TransferPill() {
     for (const tx of list) {
       if (tx.status === 'completed' || tx.status === 'cancelled') {
         timers.push(window.setTimeout(() => dismissTransfer(tx.id), 3000));
+      } else if (tx.status === 'failed') {
+        // Failures stay long enough to be read, then clean themselves up.
+        timers.push(window.setTimeout(() => dismissTransfer(tx.id), 8000));
       }
     }
     return () => {
@@ -39,7 +42,10 @@ export function TransferPill() {
           <div
             key={tx.id}
             data-testid="transfer-toast"
-            className="h-9 px-3 rounded-full bg-surface/95 backdrop-blur-md border border-border-default shadow-xl flex items-center gap-2.5"
+            title={tx.error ? `${tx.name} — ${tx.error}` : tx.name}
+            className={`h-9 px-3 rounded-full bg-surface/95 backdrop-blur-md border shadow-xl flex items-center gap-2.5 ${
+              isFailed ? 'border-rose-500/40' : 'border-border-default'
+            }`}
           >
             {isDone ? (
               <IconCheck size={14} stroke={2} className="text-emerald-400 shrink-0" />
@@ -65,11 +71,20 @@ export function TransferPill() {
               />
             </div>
 
-            {tx.status === 'running' && (
+            {tx.status === 'running' ? (
               <button
                 type="button"
                 aria-label="Annuler le transfert"
                 onClick={() => void api.cancelTransfer(tx.id)}
+                className="w-4 h-4 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer shrink-0"
+              >
+                <IconX size={11} stroke={2} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="Fermer la notification"
+                onClick={() => dismissTransfer(tx.id)}
                 className="w-4 h-4 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer shrink-0"
               >
                 <IconX size={11} stroke={2} />

@@ -1,6 +1,6 @@
-import { useRef } from 'react';
+import { useRef, useState, type DragEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { IconFile, IconFolderFilled, IconStarFilled } from '@tabler/icons-react';
+import { IconAlertTriangle, IconFile, IconFolderFilled, IconFolderOpen, IconStarFilled } from '@tabler/icons-react';
 import { formatBytes, formatDate } from '../lib/format';
 import type { FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
@@ -9,8 +9,11 @@ import { SmoothScroll } from './SmoothScroll';
 interface FileListProps {
   items: FileItem[];
   scrollKey?: string;
+  error?: string | null;
+  onRetry?: () => void;
   onOpenItem: (item: FileItem) => void;
   onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
+  onDropMove?: (destDirId: number, draggedId: number | null) => void;
   onEndReached?: () => void;
   hasMore?: boolean;
   loadingMore?: boolean;
@@ -19,16 +22,22 @@ interface FileListProps {
 export function FileList({
   items,
   scrollKey,
+  error,
+  onRetry,
   onOpenItem,
   onContextMenu,
+  onDropMove,
   onEndReached,
   hasMore = false,
   loadingMore = false,
 }: FileListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const [dragOverId, setDragOverId] = useState<number | null>(null);
   const selectedIds = useDriveStore((s) => s.selectedIds);
+  const loading = useDriveStore((s) => s.loading);
   const selectOnly = useDriveStore((s) => s.selectOnly);
   const toggleSelect = useDriveStore((s) => s.toggleSelect);
+  const selectRange = useDriveStore((s) => s.selectRange);
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -46,13 +55,54 @@ export function FileList({
     }
   };
 
+  const handleDrop = (destId: number, e: DragEvent) => {
+    e.preventDefault();
+    setDragOverId(null);
+    if (!onDropMove) return;
+    const raw = e.dataTransfer.getData('application/x-orvian-file-id');
+    const draggedId = raw ? Number(raw) : null;
+    onDropMove(destId, Number.isFinite(draggedId) ? draggedId : null);
+  };
+
+  if (error && items.length === 0) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center text-ink-muted gap-3 px-6">
+        <IconAlertTriangle size={34} stroke={1.4} className="text-rose-400" />
+        <span className="text-[13.5px] text-ink">Impossible de charger ce dossier</span>
+        <span className="text-[12px] max-w-md text-center break-words [overflow-wrap:anywhere]">
+          {error}
+        </span>
+        {onRetry && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="h-8 px-3.5 rounded-[9px] bg-surface border border-border-default text-[12.5px] font-medium text-ink-secondary hover:text-ink hover:border-border-strong cursor-pointer"
+          >
+            Réessayer
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="h-full flex flex-col items-center justify-center text-ink-muted gap-2">
+        {loading ? (
+          <span className="h-6 w-6 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
+        ) : (
+          <>
+            <IconFolderOpen size={36} stroke={1.4} />
+            <span className="text-[13.5px]">Aucun élément dans ce dossier</span>
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
     <SmoothScroll scrollRef={parentRef} scrollKey={scrollKey}>
-      <div
-        ref={parentRef}
-        onScroll={handleScroll}
-        className="h-full w-full overflow-y-auto pb-24"
-      >
+      <div ref={parentRef} onScroll={handleScroll} className="h-full w-full overflow-y-auto pb-24">
         <div
           style={{
             height: `${virtualizer.getTotalSize()}px`,
@@ -67,8 +117,29 @@ export function FileList({
             return (
               <div
                 key={item.id}
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData('application/x-orvian-file-id', String(item.id));
+                }}
+                onDragOver={
+                  isDir && onDropMove
+                    ? (e) => {
+                        e.preventDefault();
+                        setDragOverId(item.id);
+                      }
+                    : undefined
+                }
+                onDragLeave={isDir ? () => setDragOverId(null) : undefined}
+                onDrop={isDir ? (e) => handleDrop(item.id, e) : undefined}
                 onClick={(e) => {
-                  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                  if (e.shiftKey) {
+                    selectRange(
+                      item.id,
+                      items.map((i) => i.id),
+                    );
+                    return;
+                  }
+                  if (e.ctrlKey || e.metaKey) {
                     toggleSelect(item.id);
                     return;
                   }
@@ -76,43 +147,52 @@ export function FileList({
                   onOpenItem(item);
                 }}
                 onContextMenu={(e) => {
-                e.preventDefault();
-                if (!selected) selectOnly(item.id);
-                onContextMenu(item, { x: e.clientX, y: e.clientY });
-              }}
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                width: '100%',
-                height: '44px',
-                transform: `translateY(${vRow.start}px)`,
-              }}
-              className={`flex items-center gap-3 px-3 rounded-[10px] border-b border-border-subtle text-[13.5px] cursor-pointer transition-colors duration-100 ${
-                selected ? 'bg-surface-active text-ink' : 'hover:bg-surface-hover text-ink'
-              }`}
-            >
-              {isDir ? (
-                <IconFolderFilled
-                  size={18}
-                  style={{ color: item.color || 'var(--user-accent)' }}
-                  className="shrink-0"
-                />
-              ) : (
-                <IconFile size={18} stroke={1.75} className="text-ink-muted shrink-0" />
-              )}
-              <span className="flex-1 truncate font-medium">{item.name}</span>
-              {item.is_favorite && <IconStarFilled size={13} className="text-amber-400 shrink-0" />}
-              <span className="w-24 text-right text-[12px] text-ink-secondary tabular-data shrink-0">
-                {isDir ? '—' : formatBytes(item.size)}
-              </span>
-              <span className="w-28 text-right text-[12px] text-ink-muted tabular-data shrink-0">
-                {formatDate(item.last_modified_at)}
-              </span>
-            </div>
-          );
-        })}
+                  e.preventDefault();
+                  if (!selected) selectOnly(item.id);
+                  onContextMenu(item, { x: e.clientX, y: e.clientY });
+                }}
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  width: '100%',
+                  height: '44px',
+                  transform: `translateY(${vRow.start}px)`,
+                }}
+                className={`flex items-center gap-3 px-3 rounded-[10px] border-b border-border-subtle text-[13.5px] cursor-pointer transition-colors duration-100 ${
+                  dragOverId === item.id
+                    ? 'bg-surface-active ring-1 ring-inset ring-[var(--user-accent)]'
+                    : selected
+                      ? 'bg-surface-active text-ink'
+                      : 'hover:bg-surface-hover text-ink'
+                }`}
+              >
+                {isDir ? (
+                  <IconFolderFilled
+                    size={18}
+                    style={{ color: item.color || 'var(--user-accent)' }}
+                    className="shrink-0"
+                  />
+                ) : (
+                  <IconFile size={18} stroke={1.75} className="text-ink-muted shrink-0" />
+                )}
+                <span className="flex-1 truncate font-medium">{item.name}</span>
+                {item.is_favorite && <IconStarFilled size={13} className="text-amber-400 shrink-0" />}
+                <span className="w-24 text-right text-[12px] text-ink-secondary tabular-data shrink-0">
+                  {isDir ? '—' : formatBytes(item.size)}
+                </span>
+                <span className="w-28 text-right text-[12px] text-ink-muted tabular-data shrink-0">
+                  {formatDate(item.last_modified_at)}
+                </span>
+              </div>
+            );
+          })}
         </div>
+        {loadingMore && (
+          <div className="flex justify-center py-5">
+            <span className="h-5 w-5 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
+          </div>
+        )}
       </div>
     </SmoothScroll>
   );
