@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Orvian",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.orvian.kdrive",
   "build": {
     "devUrl": "http://localhost:5173",
@@ -30,6 +30,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": ["nsis", "msi"],
     "externalBin": ["binaries/ffmpeg"],
     "icon": [
@@ -37,5 +38,16 @@
       "icons/128x128.png",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDFCODFBQjYyQTcwQ0Y4QkEKUldTNitBeW5ZcXVCRzdFckQzaEpiTFhJZkxrK3dFOCtCdURLcjNMTVZmMzB1ZmxUTFpUb0ZUdXoK",
+      "endpoints": [
+        "https://github.com/Leboxis/Orvian-PC/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

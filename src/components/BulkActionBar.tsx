@@ -2,6 +2,8 @@ import { useMemo } from 'react';
 import { Menu } from '@base-ui/react/menu';
 import {
   IconCheck,
+  IconCopy,
+  IconFolderSymlink,
   IconMinus,
   IconRestore,
   IconSelectAll,
@@ -22,6 +24,8 @@ interface BulkActionBarProps {
   inTrash: boolean;
   onSelectAll: () => void;
   onClear: () => void;
+  onMove: () => void;
+  onDuplicate: () => void;
   onToggleCategory: (categoryId: number, assign: boolean) => void;
   onToggleFavorite: (favorite: boolean) => void;
   onTrash: () => void;
@@ -35,6 +39,8 @@ export function BulkActionBar({
   inTrash,
   onSelectAll,
   onClear,
+  onMove,
+  onDuplicate,
   onToggleCategory,
   onToggleFavorite,
   onTrash,
@@ -135,19 +141,39 @@ export function BulkActionBar({
           )}
 
           {!inTrash && (
-            <button
-              type="button"
-              onClick={() => onToggleFavorite(!allFavorites)}
-              className={iconBtn}
-              title={allFavorites ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-            >
-              {allFavorites ? (
-                <IconStarFilled size={15} className="text-amber-400" />
-              ) : (
-                <IconStar size={15} stroke={1.75} />
-              )}
-              <span>{allFavorites ? 'Retirer favoris' : 'Favoris'}</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={onMove}
+                className={iconBtn}
+                title="Déplacer la sélection"
+              >
+                <IconFolderSymlink size={15} stroke={1.75} />
+                <span>Déplacer</span>
+              </button>
+              <button
+                type="button"
+                onClick={onDuplicate}
+                className={iconBtn}
+                title="Dupliquer la sélection"
+              >
+                <IconCopy size={15} stroke={1.75} />
+                <span>Dupliquer</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onToggleFavorite(!allFavorites)}
+                className={iconBtn}
+                title={allFavorites ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+              >
+                {allFavorites ? (
+                  <IconStarFilled size={15} className="text-amber-400" />
+                ) : (
+                  <IconStar size={15} stroke={1.75} />
+                )}
+                <span>{allFavorites ? 'Retirer favoris' : 'Favoris'}</span>
+              </button>
+            </>
           )}
 
           {inTrash ? (

@@ -193,7 +193,6 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
         isPinned={false}
         inTrash
         onClose={vi.fn()}
-        onQuickLook={vi.fn()}
         onDownload={vi.fn()}
         onRename={vi.fn()}
         onDuplicate={vi.fn()}

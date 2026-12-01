@@ -307,6 +307,24 @@ impl CacheDb {
         Ok(())
     }
 
+    pub fn update_file_color(&self, file_id: u64, color: &str) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            let existing = files
+                .get(file_id)
+                .map_err(db_err)?
+                .and_then(|v| serde_json::from_str::<FileItem>(v.value()).ok());
+            if let Some(mut item) = existing {
+                item.color = Some(color.to_string());
+                let json = serde_json::to_string(&item).map_err(db_err)?;
+                files.insert(file_id, json.as_str()).map_err(db_err)?;
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
     /// Drops every cached special view (favorites, trash, recents, category): any file
     /// mutation can change those lists, so they must be refetched on next open.
     pub fn invalidate_special_views(&self) -> Result<(), AppError> {

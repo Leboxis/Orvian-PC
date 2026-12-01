@@ -3,7 +3,8 @@ import {
   IconCheck,
   IconCopy,
   IconDownload,
-  IconEye,
+  IconFolderSymlink,
+  IconPalette,
   IconPencil,
   IconPin,
   IconRestore,
@@ -22,11 +23,13 @@ interface ContextMenuProps {
   categories: Category[];
   isPinned: boolean;
   inTrash?: boolean;
+  selectedCount?: number;
   onClose: () => void;
-  onQuickLook: () => void;
   onDownload: () => void;
   onRename: () => void;
+  onMove?: () => void;
   onDuplicate: () => void;
+  onChangeColor?: () => void;
   onToggleFavorite: () => void;
   onToggleCategory: (categoryId: number, assign: boolean) => void;
   onTogglePin: () => void;
@@ -41,11 +44,13 @@ export function ContextMenu({
   categories,
   isPinned,
   inTrash = false,
+  selectedCount = 1,
   onClose,
-  onQuickLook,
   onDownload,
   onRename,
+  onMove,
   onDuplicate,
+  onChangeColor,
   onToggleFavorite,
   onToggleCategory,
   onTogglePin,
@@ -87,19 +92,6 @@ export function ContextMenu({
       }}
       className="z-50 w-56 rounded-[12px] bg-surface border border-border-default p-1.5 shadow-2xl"
     >
-      {item.type !== 'dir' && (
-        <button
-          type="button"
-          className={btn}
-          onClick={() => {
-            onQuickLook();
-            onClose();
-          }}
-        >
-          <IconEye size={15} stroke={1.75} />
-          Aperçu rapide
-        </button>
-      )}
       <button
         type="button"
         className={btn}
@@ -122,17 +114,32 @@ export function ContextMenu({
         <IconPencil size={15} stroke={1.75} />
         Renommer
       </button>
-      <button
-        type="button"
-        className={btn}
-        onClick={() => {
-          onDuplicate();
-          onClose();
-        }}
-      >
-        <IconCopy size={15} stroke={1.75} />
-        Dupliquer
-      </button>
+      {!inTrash && onMove && (
+        <button
+          type="button"
+          className={btn}
+          onClick={() => {
+            onMove();
+            onClose();
+          }}
+        >
+          <IconFolderSymlink size={15} stroke={1.75} />
+          {selectedCount > 1 ? `Déplacer (${selectedCount})` : 'Déplacer'}
+        </button>
+      )}
+      {!inTrash && (
+        <button
+          type="button"
+          className={btn}
+          onClick={() => {
+            onDuplicate();
+            onClose();
+          }}
+        >
+          <IconCopy size={15} stroke={1.75} />
+          {selectedCount > 1 ? `Dupliquer (${selectedCount})` : 'Dupliquer'}
+        </button>
+      )}
       <button
         type="button"
         className={btn}
@@ -148,6 +155,24 @@ export function ContextMenu({
         )}
         {item.is_favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
       </button>
+
+      {item.type === 'dir' && !inTrash && onChangeColor && (
+        <button
+          type="button"
+          className={btn}
+          onClick={() => {
+            onChangeColor();
+            onClose();
+          }}
+        >
+          <IconPalette size={15} stroke={1.75} />
+          <span className="flex-1">Couleur du dossier</span>
+          <span
+            className="w-3 h-3 rounded-full border border-border-default shrink-0"
+            style={{ backgroundColor: item.color || 'var(--user-accent)' }}
+          />
+        </button>
+      )}
 
       {item.type === 'dir' && (
         <button

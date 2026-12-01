@@ -10,7 +10,7 @@ import {
   IconPhoto,
   IconStarFilled,
 } from '@tabler/icons-react';
-import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
+import { classifyPreview, formatBytes, getExtension } from '../lib/format';
 import { thumbUrl, type Category } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 
@@ -19,7 +19,6 @@ export interface FileCardProps {
   name: string;
   kind: string;
   size: number;
-  modifiedAt: number;
   hasThumbnail: boolean;
   isFavorite: boolean;
   color: string | null;
@@ -29,7 +28,6 @@ export interface FileCardProps {
   inTrash?: boolean;
   aspect: string;
   showSize: boolean;
-  showDate: boolean;
   showCategories: boolean;
   showExtension: boolean;
   selected: boolean;
@@ -46,23 +44,23 @@ function FileGlyph({ name }: { name: string }) {
   const kind = classifyPreview(name);
   switch (kind) {
     case 'image':
-      return <IconPhoto size={30} stroke={1.5} className="text-ink-muted" />;
+      return <IconPhoto size={36} stroke={1.5} className="text-ink-muted" />;
     case 'pdf':
-      return <IconFileTypePdf size={30} stroke={1.5} className="text-rose-400/80" />;
+      return <IconFileTypePdf size={36} stroke={1.5} className="text-rose-400/80" />;
     case 'video':
-      return <IconMovie size={30} stroke={1.5} className="text-sky-400/80" />;
+      return <IconMovie size={36} stroke={1.5} className="text-sky-400/80" />;
     case 'audio':
-      return <IconFileMusic size={30} stroke={1.5} className="text-violet-400/80" />;
+      return <IconFileMusic size={36} stroke={1.5} className="text-violet-400/80" />;
     case 'text': {
       const ext = getExtension(name);
       return ['ts', 'tsx', 'js', 'jsx', 'rs', 'json', 'py', 'html', 'css'].includes(ext) ? (
-        <IconFileCode size={30} stroke={1.5} className="text-emerald-400/80" />
+        <IconFileCode size={36} stroke={1.5} className="text-emerald-400/80" />
       ) : (
-        <IconFileText size={30} stroke={1.5} className="text-ink-muted" />
+        <IconFileText size={36} stroke={1.5} className="text-ink-muted" />
       );
     }
     default:
-      return <IconFile size={30} stroke={1.5} className="text-ink-muted" />;
+      return <IconFile size={36} stroke={1.5} className="text-ink-muted" />;
   }
 }
 
@@ -71,7 +69,6 @@ export const FileCard = memo(function FileCard({
   name,
   kind,
   size,
-  modifiedAt,
   hasThumbnail,
   isFavorite,
   color,
@@ -81,7 +78,6 @@ export const FileCard = memo(function FileCard({
   inTrash = false,
   aspect,
   showSize,
-  showDate,
   showCategories,
   showExtension,
   selected,
@@ -164,7 +160,7 @@ export const FileCard = memo(function FileCard({
         e.preventDefault();
         onContextMenu(id, e);
       }}
-      className={`group gpu-layer rounded-[14px] bg-surface border p-2 flex flex-col gap-2 transition-[background-color,border-color,transform] duration-120 active:scale-[0.98] cursor-pointer outline-none ${
+      className={`group gpu-layer overflow-hidden rounded-[14px] bg-surface border flex flex-col transition-[background-color,border-color,transform] duration-120 active:scale-[0.98] cursor-pointer outline-none ${
         dragOver
           ? 'border-[var(--user-accent)] bg-surface-active'
           : selected
@@ -175,7 +171,7 @@ export const FileCard = memo(function FileCard({
       }`}
     >
       <div
-        className={`relative w-full overflow-hidden rounded-[9px] bg-tray flex items-center justify-center ${
+        className={`relative w-full overflow-hidden flex items-center justify-center ${
           aspect === '1:1'
             ? 'aspect-square'
             : aspect === '16:10'
@@ -185,7 +181,7 @@ export const FileCard = memo(function FileCard({
       >
         {isDir ? (
           <IconFolderFilled
-            size={48}
+            size={58}
             style={{ color: color || 'var(--user-accent)' }}
             className="transition-transform duration-120 group-hover:scale-105"
           />
@@ -228,32 +224,24 @@ export const FileCard = memo(function FileCard({
         )}
       </div>
 
-      <div className="px-0.5 min-w-0 text-center">
-        <div className="text-[13px] font-medium text-ink truncate leading-snug" title={name}>
+      <div className="px-1.5 pt-1 pb-1.5 min-w-0 text-center">
+        <div className="text-[12px] font-medium text-ink truncate leading-tight" title={name}>
           {name}
         </div>
         {showSize && (
           <div
             aria-hidden={isDir ? true : undefined}
-            className="mt-0.5 text-[11.5px] text-ink-muted tabular-data truncate text-center"
+            className="mt-0.5 text-[10.5px] leading-tight text-ink-muted tabular-data truncate text-center"
           >
             {!isDir ? formatBytes(size) : '\u00A0'}
           </div>
         )}
-        {showDate && (
-          <div
-            aria-hidden={isDir ? true : undefined}
-            className="mt-0.5 text-[11px] text-ink-muted tabular-data truncate text-center"
-          >
-            {!isDir ? formatDate(modifiedAt) : '\u00A0'}
-          </div>
-        )}
         {showCategories && (
-          <div className="mt-1.5 min-h-[22px] flex flex-nowrap items-center justify-center gap-1 overflow-hidden">
+          <div className="mt-0.5 min-h-[12px] flex flex-nowrap items-center justify-center gap-1 overflow-hidden">
             {resolvedCats.map((cat) => (
               <span
                 key={cat.id}
-                className="px-2 py-0.5 rounded-full text-[10.5px] font-medium truncate min-w-0"
+                className="px-1.5 py-[1px] rounded-full text-[8px] leading-[10px] font-medium truncate min-w-0"
                 style={{
                   backgroundColor: cat.color ? `${cat.color}24` : 'var(--badge-neutral-bg)',
                   color: cat.color || 'var(--badge-neutral-ink)',

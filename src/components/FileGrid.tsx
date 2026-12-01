@@ -125,17 +125,15 @@ export function FileGrid({
           ? cardW * 0.625
           : cardW * 0.75;
     const metaH =
-      44 +
-      (prefs.show_size ? 18 : 0) +
-      (prefs.show_date ? 16 : 0) +
-      (prefs.show_categories ? 28 : 0);
+      26 +
+      (prefs.show_size ? 14 : 0) +
+      (prefs.show_categories ? 14 : 0);
     return Math.max(150, Math.round(thumbH + metaH + gap));
   }, [
     containerWidth,
     cols,
     prefs.card_aspect,
     prefs.show_size,
-    prefs.show_date,
     prefs.show_categories,
   ]);
 
@@ -278,7 +276,6 @@ export function FileGrid({
                     name={item.name}
                     kind={item.type}
                     size={item.size ?? 0}
-                    modifiedAt={item.last_modified_at ?? 0}
                     hasThumbnail={item.has_thumbnail}
                     isFavorite={item.is_favorite}
                     color={item.color ?? null}
@@ -287,7 +284,6 @@ export function FileGrid({
                     inTrash={inTrash}
                     aspect={prefs.card_aspect}
                     showSize={prefs.show_size}
-                    showDate={prefs.show_date}
                     showCategories={prefs.show_categories}
                     showExtension={prefs.show_extension}
                     selected={selectedIds.has(item.id)}

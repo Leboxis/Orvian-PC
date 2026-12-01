@@ -17,6 +17,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("kdrive-thumb", |ctx, req, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -143,10 +145,12 @@ pub fn run() {
             commands::read_text_preview,
             commands::save_text_file,
             commands::create_folder,
+            commands::set_folder_color,
             commands::rename_item,
             commands::move_items,
             commands::copy_items,
             commands::duplicate_item,
+            commands::duplicate_items,
             commands::trash_items,
             commands::restore_trash_items,
             commands::permanently_delete_trash_items,

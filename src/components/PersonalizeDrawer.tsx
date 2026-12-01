@@ -1,8 +1,9 @@
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { IconFolder, IconFolderFilled, IconTrash, IconX } from '@tabler/icons-react';
+import { IconDownload, IconFolder, IconFolderFilled, IconRefresh, IconTrash, IconX } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 import { formatBytes } from '../lib/format';
 import { usePrefsStore } from '../stores/prefsStore';
+import { useUpdateStore } from '../stores/updateStore';
 
 const ACCENTS = ['#FF007A', '#389BFF', '#10B981', '#8B5CF6', '#E85D22'];
 
@@ -17,6 +18,11 @@ export function PersonalizeDrawer() {
   const savePinnedSpaces = usePrefsStore((s) => s.savePinnedSpaces);
   const unpinFolder = usePrefsStore((s) => s.unpinFolder);
   const clearThumbCache = usePrefsStore((s) => s.clearThumbCache);
+  const updateStatus = useUpdateStore((s) => s.status);
+  const updateVersion = useUpdateStore((s) => s.version);
+  const updateProgress = useUpdateStore((s) => s.progress);
+  const checkForUpdate = useUpdateStore((s) => s.checkForUpdate);
+  const installAndRestart = useUpdateStore((s) => s.installAndRestart);
 
   if (!open) return null;
 
@@ -125,7 +131,7 @@ export function PersonalizeDrawer() {
                 type="range"
                 aria-label="Taille des cartes de la grille"
                 min={140}
-                max={300}
+                max={360}
                 step={4}
                 value={prefs.card_width}
                 onChange={(e) => setCardWidthLive(Number(e.target.value))}
@@ -188,7 +194,6 @@ export function PersonalizeDrawer() {
               {(
                 [
                   ['show_size', 'Afficher la taille'],
-                  ['show_date', 'Afficher la date de modification'],
                   ['show_categories', 'Afficher les badges de catégories'],
                   ['show_extension', 'Afficher le badge d’extension'],
                 ] as const
@@ -325,6 +330,52 @@ export function PersonalizeDrawer() {
               >
                 Vider le cache
               </button>
+            </div>
+
+            <div className="rounded-[10px] bg-surface border border-border-subtle p-3 space-y-2">
+              <div className="flex items-center justify-between text-[12.5px]">
+                <span className="text-ink font-medium">Mises à jour</span>
+                <span className="text-[11.5px] text-ink-muted">
+                  {updateStatus === 'checking'
+                    ? 'Vérification…'
+                    : updateStatus === 'available'
+                      ? `v${updateVersion} disponible`
+                      : updateStatus === 'downloading'
+                        ? `Téléchargement${updateProgress != null ? ` ${updateProgress}%` : '…'}`
+                        : updateStatus === 'installing'
+                          ? 'Installation…'
+                          : updateStatus === 'up-to-date'
+                            ? 'À jour'
+                            : updateStatus === 'error'
+                              ? 'Erreur'
+                              : 'GitHub Releases'}
+                </span>
+              </div>
+              {updateStatus === 'available' ? (
+                <button
+                  type="button"
+                  onClick={() => void installAndRestart()}
+                  style={{ backgroundColor: 'var(--user-accent)' }}
+                  className="w-full h-8 rounded-[8px] text-[12.5px] font-medium text-white flex items-center justify-center gap-1.5 hover:opacity-90 cursor-pointer"
+                >
+                  <IconDownload size={13.5} stroke={2} />
+                  Installer v{updateVersion} et redémarrer
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    updateStatus === 'checking' ||
+                    updateStatus === 'downloading' ||
+                    updateStatus === 'installing'
+                  }
+                  onClick={() => void checkForUpdate(false)}
+                  className="w-full h-8 rounded-[8px] bg-tray border border-border-default hover:border-border-strong text-[12.5px] text-ink-secondary hover:text-ink transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                >
+                  <IconRefresh size={13.5} stroke={1.75} />
+                  Vérifier les mises à jour
+                </button>
+              )}
             </div>
           </section>
         </div>

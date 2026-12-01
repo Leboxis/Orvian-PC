@@ -229,8 +229,10 @@ export const api = {
     invoke<TextPreviewResult>('read_text_preview', { fileId, size }),
   saveTextFile: (fileId: number, content: string) =>
     invoke<FileItem>('save_text_file', { fileId, content }),
-  createFolder: (parentId: number, name: string) =>
-    invoke<FileItem>('create_folder', { parentId, name }),
+  createFolder: (parentId: number, name: string, color?: string | null) =>
+    invoke<FileItem>('create_folder', { parentId, name, color: color ?? null }),
+  setFolderColor: (fileId: number, color: string) =>
+    invoke<void>('set_folder_color', { fileId, color }),
   renameItem: (fileId: number, name: string) =>
     invoke<string | null>('rename_item', { fileId, name }),
   moveItems: (fileIds: number[], destDirId: number) =>
@@ -239,6 +241,7 @@ export const api = {
     invoke<BulkResult>('copy_items', { fileIds, destDirId }),
   duplicateItem: (fileId: number, name?: string | null) =>
     invoke<FileItem>('duplicate_item', { fileId, name: name ?? null }),
+  duplicateItems: (fileIds: number[]) => invoke<BulkResult>('duplicate_items', { fileIds }),
   trashItems: (fileIds: number[]) => invoke<BulkResult>('trash_items', { fileIds }),
   restoreTrashItems: (items: [number, number][]) =>
     invoke<BulkResult>('restore_trash_items', { items }),

@@ -264,7 +264,7 @@ impl TransferManager {
                         .unwrap_or("Dossier");
                     let created = tokio::select! {
                         _ = cancel.cancelled() => return Err(AppError::Cancelled),
-                        r = self.client.create_directory(parent_id, name) => r?,
+                        r = self.client.create_directory(parent_id, name, None) => r?,
                     };
                     dir_map.insert(rel_path, created.id);
                 }

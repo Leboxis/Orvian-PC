@@ -690,10 +690,34 @@ pub async fn create_folder(
     state: State<'_, AppState>,
     parent_id: u64,
     name: String,
+    color: Option<String>,
 ) -> Result<FileItem, AppError> {
-    let item = handle_auth_err(&app, state.client.create_directory(parent_id, &name).await)?;
+    let item = handle_auth_err(
+        &app,
+        state
+            .client
+            .create_directory(parent_id, &name, color.as_deref())
+            .await,
+    )?;
     let _ = state.db.upsert_directory_files(parent_id, &[item.clone()], false);
     Ok(item)
+}
+
+#[tauri::command]
+pub async fn set_folder_color(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_id: u64,
+    color: String,
+) -> Result<(), AppError> {
+    let trimmed = color.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("Couleur invalide.".into()));
+    }
+    handle_auth_err(&app, state.client.update_folder_color(file_id, trimmed).await)?;
+    let _ = state.db.update_file_color(file_id, trimmed);
+    let _ = state.db.invalidate_special_views();
+    Ok(())
 }
 
 #[tauri::command]
@@ -817,6 +841,52 @@ pub async fn duplicate_item(
     }
     let _ = state.db.invalidate_special_views();
     Ok(item)
+}
+
+#[tauri::command]
+pub async fn duplicate_items(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_ids: Vec<u64>,
+) -> Result<BulkResult, AppError> {
+    let sem = Arc::new(Semaphore::new(4));
+    let mut handles = Vec::new();
+    for id in file_ids {
+        let client = state.client.clone();
+        let sem = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let _p = sem.acquire().await.unwrap();
+            (id, client.duplicate_file(id, None).await)
+        }));
+    }
+    let mut succeeded = Vec::new();
+    let mut failed = Vec::new();
+    let mut parents = std::collections::HashSet::new();
+    for h in handles {
+        let (id, res) = h.await.map_err(|e| AppError::Network(e.to_string()))?;
+        match res {
+            Ok(item) => {
+                succeeded.push(id);
+                if let Some(pid) = item.parent_id {
+                    parents.insert(pid);
+                }
+            }
+            Err(AppError::AuthRequired) => {
+                let _ = app.emit("auth-required", ());
+                return Err(AppError::AuthRequired);
+            }
+            Err(e) => failed.push((id, e.to_string())),
+        }
+    }
+    for pid in parents {
+        let _ = state.db.invalidate_directory_files(pid);
+    }
+    let _ = state.db.invalidate_special_views();
+    Ok(BulkResult {
+        succeeded,
+        failed,
+        cancel_ids: Vec::new(),
+    })
 }
 
 #[tauri::command]

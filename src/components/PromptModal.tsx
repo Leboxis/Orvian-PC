@@ -1,6 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconFolderPlus, IconPencil, IconX } from '@tabler/icons-react';
+import { IconCheck, IconFolderPlus, IconPencil, IconX } from '@tabler/icons-react';
 import { motion, useReducedMotion } from 'motion/react';
+
+const FOLDER_COLORS = [
+  '#FF007A',
+  '#EF4444',
+  '#F97316',
+  '#F59E0B',
+  '#10B981',
+  '#06B6D4',
+  '#389BFF',
+  '#6366F1',
+  '#8B5CF6',
+  '#EC4899',
+  '#64748B',
+];
 
 export interface PromptModalProps {
   open: boolean;
@@ -8,9 +22,10 @@ export interface PromptModalProps {
   title: string;
   placeholder: string;
   initialValue?: string;
+  initialColor?: string;
   submitLabel: string;
   onCancel: () => void;
-  onSubmit: (value: string) => Promise<void> | void;
+  onSubmit: (value: string, color?: string) => Promise<void> | void;
 }
 
 export function PromptModal({
@@ -19,11 +34,13 @@ export function PromptModal({
   title,
   placeholder,
   initialValue = '',
+  initialColor = '#389BFF',
   submitLabel,
   onCancel,
   onSubmit,
 }: PromptModalProps) {
   const [value, setValue] = useState(initialValue);
+  const [color, setColor] = useState(initialColor);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -32,6 +49,7 @@ export function PromptModal({
   useEffect(() => {
     if (!open) return;
     setValue(initialValue);
+    setColor(initialColor);
     setError(null);
     setSubmitting(false);
 
@@ -71,7 +89,7 @@ export function PromptModal({
     setSubmitting(true);
     setError(null);
     try {
-      await onSubmit(trimmed);
+      await onSubmit(trimmed, mode === 'new-folder' ? color : undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setSubmitting(false);
@@ -98,10 +116,17 @@ export function PromptModal({
           <div className="flex items-center gap-2.5 min-w-0">
             <span
               className="w-8 h-8 rounded-[9px] flex items-center justify-center shrink-0"
-              style={{
-                backgroundColor: 'color-mix(in srgb, var(--user-accent) 16%, transparent)',
-                color: 'var(--user-accent)',
-              }}
+              style={
+                mode === 'new-folder'
+                  ? {
+                      backgroundColor: `${color}24`,
+                      color,
+                    }
+                  : {
+                      backgroundColor: 'color-mix(in srgb, var(--user-accent) 16%, transparent)',
+                      color: 'var(--user-accent)',
+                    }
+              }
             >
               {mode === 'new-folder' ? (
                 <IconFolderPlus size={17} stroke={1.75} />
@@ -135,6 +160,36 @@ export function PromptModal({
             className="w-full bg-transparent outline-none text-[13.5px] font-medium text-ink placeholder:text-ink-muted"
           />
         </div>
+
+        {mode === 'new-folder' && (
+          <div className="space-y-1.5">
+            <span className="text-[11.5px] font-medium text-ink-secondary">Couleur du dossier</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {FOLDER_COLORS.map((hex) => {
+                const active = color.toUpperCase() === hex.toUpperCase();
+                return (
+                  <button
+                    key={hex}
+                    type="button"
+                    aria-label={`Couleur ${hex}`}
+                    onClick={() => setColor(hex)}
+                    style={{ backgroundColor: hex }}
+                    className="w-6 h-6 rounded-full flex items-center justify-center transition-transform active:scale-90 cursor-pointer border border-black/15"
+                  >
+                    {active && <IconCheck size={12} stroke={2.5} className="text-white drop-shadow" />}
+                  </button>
+                );
+              })}
+              <input
+                type="color"
+                aria-label="Couleur personnalisée du dossier"
+                value={color}
+                onChange={(e) => setColor(e.target.value.toUpperCase())}
+                className="w-6 h-6 rounded-full bg-transparent border border-border-default cursor-pointer"
+              />
+            </div>
+          </div>
+        )}
 
         {error && (
           <p className="text-[12px] text-rose-400 break-words [overflow-wrap:anywhere]">{error}</p>

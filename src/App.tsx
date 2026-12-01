@@ -10,6 +10,8 @@ import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
 import { FileList } from './components/FileList';
 import { FileUploadOverlay } from './components/FileUploadOverlay';
+import { FolderColorModal } from './components/FolderColorModal';
+import { FolderPickerModal } from './components/FolderPickerModal';
 import { PersonalizeDrawer } from './components/PersonalizeDrawer';
 import { PromptModal } from './components/PromptModal';
 
@@ -22,9 +24,11 @@ import { SubHeaderBar } from './components/SubHeaderBar';
 import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
 import { TransferPill } from './components/TransferPill';
+import { UpdateToast } from './components/UpdateToast';
 import { api, type FileItem } from './lib/tauri';
 import { classifyFileFilterType, useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
+import { useUpdateStore } from './stores/updateStore';
 
 function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -168,6 +172,12 @@ export default function App() {
     items: { id: number; name: string }[];
     permanent: boolean;
   }>({ items: [], permanent: false });
+  const [moveModalIds, setMoveModalIds] = useState<number[]>([]);
+  const [colorModalFolder, setColorModalFolder] = useState<{
+    id: number;
+    name: string;
+    color: string;
+  } | null>(null);
   const [dragOverlay, setDragOverlay] = useState<{ active: boolean; paths: string[] }>({
     active: false,
     paths: [],
@@ -199,6 +209,10 @@ export default function App() {
   useEffect(() => {
     void loadPrefs();
     void bootstrap();
+    const timer = window.setTimeout(() => {
+      void useUpdateStore.getState().checkForUpdate(true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
   }, [bootstrap, loadPrefs]);
 
   useEffect(() => {
@@ -454,9 +468,27 @@ export default function App() {
     [],
   );
 
+  const handleDuplicateIds = useCallback((ids: number[]) => {
+    if (ids.length === 0) return;
+    const run = () => {
+      const req = ids.length > 1 ? api.duplicateItems(ids) : api.duplicateItem(ids[0]);
+      void req
+        .then(() => useDriveStore.getState().refreshAfterMutation())
+        .catch((err) => {
+          useDriveStore.getState().setApiError({
+            message: `Impossible de dupliquer : ${toErrorMessage(err)}`,
+            retry: run,
+          });
+        });
+    };
+    run();
+  }, []);
+
   const modalOpen =
     quickLookId != null ||
     pendingTrash.items.length > 0 ||
+    moveModalIds.length > 0 ||
+    colorModalFolder !== null ||
     confirmEmptyTrash ||
     promptModal !== null ||
     ctxMenu !== null ||
@@ -697,6 +729,14 @@ export default function App() {
         inTrash={view === 'trash'}
         onSelectAll={() => useDriveStore.getState().setSelection(visibleItems.map((i) => i.id))}
         onClear={() => useDriveStore.getState().clearSelection()}
+        onMove={() => {
+          const ids = selectedTargets((i) => i.id);
+          if (ids.length > 0) setMoveModalIds(ids);
+        }}
+        onDuplicate={() => {
+          const ids = selectedTargets((i) => i.id);
+          if (ids.length > 0) handleDuplicateIds(ids);
+        }}
         onToggleCategory={(catId, isAssign) => {
           const ids = selectedTargets((i) => i.id);
           if (ids.length === 0) return;
@@ -777,6 +817,7 @@ export default function App() {
         />
       </Suspense>
       <TransferPill />
+      <UpdateToast />
       <PersonalizeDrawer />
       <ConfirmTrashModal
         items={pendingTrash.items}
@@ -905,8 +946,12 @@ export default function App() {
           categories={categories}
           isPinned={pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)}
           inTrash={view === 'trash'}
+          selectedCount={
+            useDriveStore.getState().selectedIds.has(ctxMenu.item.id)
+              ? useDriveStore.getState().selectedIds.size
+              : 1
+          }
           onClose={() => setCtxMenu(null)}
-          onQuickLook={() => openQuickLook(ctxMenu.item.id)}
           onDownload={() => {
             const selectedDownloads = selectedTargets(
               (i): [number, string, boolean] => [i.id, i.name, i.type === 'dir'],
@@ -931,19 +976,28 @@ export default function App() {
               item: { id: ctxMenu.item.id, name: ctxMenu.item.name },
             });
           }}
+          onMove={() => {
+            const sel = useDriveStore.getState().selectedIds;
+            const ids =
+              sel.size > 1 && sel.has(ctxMenu.item.id)
+                ? selectedTargets((i) => i.id)
+                : [ctxMenu.item.id];
+            setMoveModalIds(ids);
+          }}
           onDuplicate={() => {
-            const run = () => {
-              void api
-                .duplicateItem(ctxMenu.item.id)
-                .then(() => useDriveStore.getState().refreshAfterMutation())
-                .catch((err) => {
-                  useDriveStore.getState().setApiError({
-                    message: `Impossible de dupliquer : ${toErrorMessage(err)}`,
-                    retry: run,
-                  });
-                });
-            };
-            run();
+            const sel = useDriveStore.getState().selectedIds;
+            const ids =
+              sel.size > 1 && sel.has(ctxMenu.item.id)
+                ? selectedTargets((i) => i.id)
+                : [ctxMenu.item.id];
+            handleDuplicateIds(ids);
+          }}
+          onChangeColor={() => {
+            setColorModalFolder({
+              id: ctxMenu.item.id,
+              name: ctxMenu.item.name,
+              color: ctxMenu.item.color || prefs.accent || '#389BFF',
+            });
           }}
           onToggleFavorite={() => {
             const sel = useDriveStore.getState().selectedIds;
@@ -1047,9 +1101,10 @@ export default function App() {
         title={promptModal?.mode === 'rename' ? 'Renommer' : 'Nouveau dossier'}
         placeholder={promptModal?.mode === 'rename' ? 'Nouveau nom' : 'Nom du dossier'}
         initialValue={promptModal?.mode === 'rename' ? promptModal.item.name : ''}
+        initialColor={prefs.accent || '#389BFF'}
         submitLabel={promptModal?.mode === 'rename' ? 'Renommer' : 'Créer'}
         onCancel={() => setPromptModal(null)}
-        onSubmit={async (value) => {
+        onSubmit={async (value, color) => {
           if (!promptModal) return;
           if (promptModal.mode === 'new-folder') {
             const st = useDriveStore.getState();
@@ -1058,7 +1113,7 @@ export default function App() {
                 ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id)
                 : st.rootFolder.id;
             try {
-              await api.createFolder(parentId, value);
+              await api.createFolder(parentId, value, color);
               setPromptModal(null);
               await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: parentId });
             } catch (err) {
@@ -1080,6 +1135,58 @@ export default function App() {
               });
               await useDriveStore.getState().refreshCurrent();
             }
+          }
+        }}
+      />
+
+      <FolderPickerModal
+        open={moveModalIds.length > 0}
+        itemCount={moveModalIds.length}
+        excludedIds={moveModalIds}
+        rootFolder={rootFolder}
+        onCancel={() => setMoveModalIds([])}
+        onConfirm={async (destDirId) => {
+          const ids = moveModalIds.filter((id) => id !== destDirId);
+          setMoveModalIds([]);
+          if (ids.length === 0) return;
+          const st = useDriveStore.getState();
+          const curDirId = st.view === 'drive' ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id) : null;
+          if (curDirId === destDirId) return;
+          st.optimisticRemove(ids, { invalidateDestId: destDirId });
+          try {
+            const res = await api.moveItems(ids, destDirId);
+            if (res?.cancel_ids?.length) {
+              useDriveStore.getState().recordUndo('Déplacement', res.cancel_ids);
+            }
+            if (res?.failed?.length) {
+              await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
+            }
+          } catch (err) {
+            useDriveStore.getState().setApiError({
+              message: `Impossible de déplacer : ${toErrorMessage(err)}`,
+            });
+            await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
+          }
+        }}
+      />
+
+      <FolderColorModal
+        open={colorModalFolder !== null}
+        folderName={colorModalFolder?.name ?? ''}
+        initialColor={colorModalFolder?.color ?? '#389BFF'}
+        onCancel={() => setColorModalFolder(null)}
+        onConfirm={async (newColor) => {
+          if (!colorModalFolder) return;
+          const target = colorModalFolder;
+          setColorModalFolder(null);
+          useDriveStore.getState().optimisticColor([target.id], newColor);
+          try {
+            await api.setFolderColor(target.id, newColor);
+          } catch (err) {
+            useDriveStore.getState().setApiError({
+              message: `Impossible de modifier la couleur : ${toErrorMessage(err)}`,
+            });
+            await useDriveStore.getState().refreshCurrent();
           }
         }}
       />

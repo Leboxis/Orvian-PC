@@ -131,6 +131,7 @@ interface DriveState {
   refreshCurrent: () => Promise<void>;
   refreshAfterMutation: (opts?: { invalidateFolderId?: number | null; fullReset?: boolean }) => Promise<void>;
   optimisticRename: (fileId: number, newName: string) => void;
+  optimisticColor: (fileIds: number[], color: string) => void;
   optimisticFavorite: (fileIds: number[], favorite: boolean) => void;
   optimisticCategory: (fileIds: number[], categoryId: number, assign: boolean) => void;
   optimisticRemove: (fileIds: number[], opts?: { affectsTrash?: boolean; invalidateDestId?: number }) => void;
@@ -882,6 +883,14 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       list.map((f) =>
         f.id === fileId ? { ...f, name: newName, sorted_name: newName.toLowerCase() } : f,
       );
+    patchMemoryCacheFiles(patch);
+    set((s) => ({ items: patch(s.items) }));
+  },
+
+  optimisticColor: (fileIds, color) => {
+    const idSet = new Set(fileIds);
+    const patch = (list: FileItem[]) =>
+      list.map((f) => (idSet.has(f.id) ? { ...f, color } : f));
     patchMemoryCacheFiles(patch);
     set((s) => ({ items: patch(s.items) }));
   },

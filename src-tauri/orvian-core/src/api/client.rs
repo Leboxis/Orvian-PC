@@ -791,18 +791,49 @@ impl KDriveClient {
         }
     }
 
-    pub async fn create_directory(&self, parent_id: u64, name: &str) -> Result<FileItem, AppError> {
+    pub async fn create_directory(
+        &self,
+        parent_id: u64,
+        name: &str,
+        color: Option<&str>,
+    ) -> Result<FileItem, AppError> {
         self.invalidate_shuffle_cache();
+        let mut body = serde_json::Map::new();
+        body.insert("name".into(), json!(name));
+        if let Some(c) = color {
+            let trimmed = c.trim();
+            if !trimmed.is_empty() {
+                body.insert("color".into(), json!(trimmed));
+            }
+        }
         let resp = self
             .authed(
                 Method::POST,
                 &format!("/3/drive/{DRIVE_ID}/files/{parent_id}/directory"),
             )?
-            .json(&json!({ "name": name }))
+            .json(&Value::Object(body))
             .send()
             .await?;
         let (item, _, _) = self.parse_envelope(resp).await?;
         Ok(item)
+    }
+
+    pub async fn update_folder_color(
+        &self,
+        file_id: u64,
+        color: &str,
+    ) -> Result<Value, AppError> {
+        self.invalidate_shuffle_cache();
+        let resp = self
+            .authed(
+                Method::POST,
+                &format!("/2/drive/{DRIVE_ID}/files/{file_id}/color"),
+            )?
+            .json(&json!({ "color": color }))
+            .send()
+            .await?;
+        let (val, _, _) = self.parse_envelope(resp).await?;
+        Ok(val)
     }
 
     pub async fn rename_file(&self, file_id: u64, name: &str) -> Result<Value, AppError> {

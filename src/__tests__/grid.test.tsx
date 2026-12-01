@@ -32,7 +32,6 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
         name={sampleFile.name}
         kind={sampleFile.type}
         size={sampleFile.size ?? 0}
-        modifiedAt={sampleFile.last_modified_at ?? 0}
         hasThumbnail={sampleFile.has_thumbnail}
         isFavorite={sampleFile.is_favorite}
         color={sampleFile.color ?? null}
@@ -40,7 +39,6 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
         categories={sampleCategories}
         aspect="16:10"
         showSize
-        showDate
         showCategories
         showExtension={false}
         selected={false}
@@ -55,6 +53,7 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     expect(img.getAttribute('src')).toBe('http://kdrive-thumb.localhost/42?w=400&h=400&hd=1');
     expect(img.getAttribute('src')).not.toContain('data:');
     expect(screen.getByText('Design')).toBeInTheDocument();
+    expect(screen.queryByText(/2023/)).not.toBeInTheDocument();
   });
 
   it('ContextMenu exposes basic actions and NEVER renders share link actions', () => {
@@ -65,9 +64,9 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
         categories={sampleCategories}
         isPinned={false}
         onClose={vi.fn()}
-        onQuickLook={vi.fn()}
         onDownload={vi.fn()}
         onRename={vi.fn()}
+        onMove={vi.fn()}
         onDuplicate={vi.fn()}
         onToggleFavorite={vi.fn()}
         onToggleCategory={vi.fn()}
@@ -76,9 +75,11 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
       />,
     );
 
-    expect(screen.getByText(/Aperçu rapide/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Aperçu rapide/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Télécharger/i)).toBeInTheDocument();
     expect(screen.getByText(/Renommer/i)).toBeInTheDocument();
+    expect(screen.getByText(/Déplacer/i)).toBeInTheDocument();
+    expect(screen.getByText(/Dupliquer/i)).toBeInTheDocument();
     expect(screen.getByText(/Mettre à la corbeille/i)).toBeInTheDocument();
     expect(screen.getByText('Design')).toBeInTheDocument();
     expect(screen.queryByText(/partag/i)).not.toBeInTheDocument();

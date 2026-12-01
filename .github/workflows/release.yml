@@ -1,0 +1,68 @@
+name: Release Orvian
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: pnpm install
+
+      - name: Download ffmpeg sidecar
+        shell: pwsh
+        run: |
+          $dest = "src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe"
+          if (!(Test-Path $dest)) {
+            New-Item -ItemType Directory -Force -Path "src-tauri/binaries" | Out-Null
+            $zipPath = "$env:TEMP\ffmpeg.zip"
+            $extractDir = "$env:TEMP\ffmpeg-extract"
+            Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $zipPath
+            Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+            $ffmpegExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+            if (-not $ffmpegExe) { throw "ffmpeg.exe not found in archive" }
+            Copy-Item -Path $ffmpegExe.FullName -Destination $dest -Force
+          }
+
+      - name: Build and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: v__VERSION__
+          releaseName: 'Orvian v__VERSION__'
+          releaseBody: 'Voir les fichiers ci-dessous pour télécharger et installer cette version. Les installations existantes détecteront automatiquement la mise à jour.'
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
