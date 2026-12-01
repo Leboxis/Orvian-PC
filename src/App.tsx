@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { IconAlertTriangle, IconArrowBackUp, IconTrashX, IconUpload, IconX } from '@tabler/icons-react';
+import { IconAlertTriangle, IconArrowBackUp, IconRefresh, IconTrashX, IconUpload, IconX } from '@tabler/icons-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { BulkActionBar } from './components/BulkActionBar';
 import { ConfirmTrashModal } from './components/ConfirmTrashModal';
@@ -36,6 +36,65 @@ function newTransferId(prefix: string): string {
       ? crypto.randomUUID().slice(0, 8)
       : Math.random().toString(36).slice(2, 10);
   return `${prefix}-${rnd}`;
+}
+
+function ApiErrorToast({
+  message,
+  retry,
+  reducedMotion,
+}: {
+  message: string;
+  retry?: () => void;
+  reducedMotion: boolean;
+}) {
+  const hasBulkBar = useDriveStore((s) => s.selectedIds.size >= 2);
+  return (
+    <motion.div
+      role="alert"
+      initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96 }}
+      transition={
+        reducedMotion
+          ? { duration: 0.1 }
+          : { type: 'spring', stiffness: 460, damping: 34 }
+      }
+      className={`fixed left-1/2 -translate-x-1/2 z-[70] pl-2 pr-2 py-1.5 rounded-full bg-surface/95 backdrop-blur-md border border-rose-500/30 shadow-[var(--shadow-popover)] flex items-center gap-2.5 max-w-md transition-[bottom] duration-150 ${
+        hasBulkBar ? 'bottom-[68px]' : 'bottom-5'
+      }`}
+    >
+      <span className="w-6 h-6 rounded-full bg-rose-500/12 border border-rose-500/25 text-rose-500 flex items-center justify-center shrink-0">
+        <IconAlertTriangle size={13.5} stroke={1.75} />
+      </span>
+      <span
+        title={message}
+        className="text-[12.5px] font-medium text-ink truncate"
+      >
+        {message}
+      </span>
+      {retry && (
+        <button
+          type="button"
+          onClick={() => {
+            useDriveStore.getState().clearApiError();
+            retry();
+          }}
+          className="h-7 px-2.5 rounded-full bg-tray hover:bg-surface-hover border border-border-default hover:border-border-strong text-[12px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1 transition-colors active:scale-[0.96] cursor-pointer shrink-0"
+        >
+          <IconRefresh size={12.5} stroke={1.75} />
+          <span>Réessayer</span>
+        </button>
+      )}
+      <button
+        type="button"
+        aria-label="Fermer"
+        onClick={() => useDriveStore.getState().clearApiError()}
+        className="w-6 h-6 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink transition-colors active:scale-[0.94] cursor-pointer shrink-0"
+      >
+        <IconX size={13} stroke={1.75} />
+      </button>
+    </motion.div>
+  );
 }
 
 export default function App() {
@@ -611,38 +670,12 @@ export default function App() {
           </motion.div>
         )}
         {apiError && (
-          <motion.div
-            role="alert"
-            initial={{ opacity: 0, y: 12, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.95 }}
-            transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-[12px] bg-surface/95 backdrop-blur-md border border-rose-500/40 shadow-xl flex items-center gap-3 max-w-md"
-          >
-            <IconAlertTriangle size={15} stroke={1.9} className="text-rose-400 shrink-0" />
-            <span className="text-[12.5px] font-medium text-ink truncate">{apiError.message}</span>
-            {apiError.retry && (
-              <button
-                type="button"
-                onClick={() => {
-                  const retry = apiError.retry;
-                  useDriveStore.getState().clearApiError();
-                  retry?.();
-                }}
-                className="px-2.5 h-7 rounded-[8px] bg-tray border border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink hover:border-border-strong transition-colors cursor-pointer shrink-0"
-              >
-                Réessayer
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="Fermer"
-              onClick={() => useDriveStore.getState().clearApiError()}
-              className="text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
-            >
-              <IconX size={14} stroke={1.9} />
-            </button>
-          </motion.div>
+          <ApiErrorToast
+            key={apiError.message}
+            message={apiError.message}
+            retry={apiError.retry}
+            reducedMotion={Boolean(reducedMotion)}
+          />
         )}
       </AnimatePresence>
 
@@ -829,8 +862,12 @@ export default function App() {
                       useDriveStore.getState().setApiError({
                         message: `Impossible de vider la corbeille : ${toErrorMessage(err)}`,
                         retry: () => {
-                          setConfirmEmptyTrash(true);
-                          void emptyTrash().catch(() => useDriveStore.getState().refreshTrashCount());
+                          void emptyTrash().catch((retryErr) => {
+                            useDriveStore.getState().setApiError({
+                              message: `Impossible de vider la corbeille : ${toErrorMessage(retryErr)}`,
+                            });
+                            void useDriveStore.getState().refreshTrashCount();
+                          });
                         },
                       });
                       void useDriveStore.getState().refreshTrashCount();

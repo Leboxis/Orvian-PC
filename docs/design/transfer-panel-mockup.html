@@ -1,130 +1,193 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="fr" data-theme="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Orvian — Maquette TransferPill 2.0 (point 14)</title>
+<title>Orvian — Maquette TransferPill 2.0</title>
 <style>
   :root {
+    --bg-backdrop: #E6E5E1;
+    --bg-canvas: #F4F3EF;
+    --bg-sidebar: #ECEBE6;
+    --bg-tray: #E7E6E0;
+    --bg-surface: #F9F8F5;
+    --bg-surface-hover: #EFECE6;
+    --bg-surface-active: #E5E3DC;
+    --bg-glass: rgba(249, 248, 245, 0.95);
+    --border-subtle: rgba(0, 0, 0, 0.06);
+    --border-default: rgba(0, 0, 0, 0.09);
+    --border-strong: rgba(0, 0, 0, 0.14);
+    --ink-primary: #111113;
+    --ink-secondary: #6B7280;
+    --ink-muted: #9CA3AF;
+    --user-accent: #FF007A;
+    --accent-emerald: #10B981;
+    --accent-rose: #F43F5E;
+    --badge-blue-bg: #E8F0FF;    --badge-blue-ink: #2563EB;
+    --badge-green-bg: #E3F7EC;   --badge-green-ink: #15803D;
+    --badge-pink-bg: #FFEBF4;    --badge-pink-ink: #DB2777;
+    --badge-rose-bg: rgba(244, 63, 94, 0.10); --badge-rose-ink: #E11D48;
+    --shadow-popover: 0 12px 32px -4px rgba(0, 0, 0, 0.10), 0 4px 12px -2px rgba(0, 0, 0, 0.05), 0 0 0 1px var(--border-default);
+    --radius-card: 16px;
+    --radius-squircle: 14px;
+    --radius-control: 10px;
+    --radius-chip: 8px;
+    --radius-pill: 9999px;
+    --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
+    --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+    --dur-press: 90ms;
+    --dur-hover: 120ms;
+    --dur-theme: 220ms;
+  }
+
+  [data-theme="dark"] {
     --bg-backdrop: #111113;
     --bg-canvas: #18181A;
     --bg-sidebar: #161618;
     --bg-tray: #1D1E22;
     --bg-surface: #222327;
     --bg-surface-hover: #2A2B30;
+    --bg-surface-active: #2E2F36;
+    --bg-glass: rgba(34, 35, 39, 0.95);
     --border-subtle: rgba(255, 255, 255, 0.07);
     --border-default: rgba(255, 255, 255, 0.11);
     --border-strong: rgba(255, 255, 255, 0.18);
     --ink-primary: #F4F4F6;
     --ink-secondary: #9A9BA3;
     --ink-muted: #6C6D75;
-    --user-accent: #FF007A;
-    --shadow-popover: 0 12px 32px -4px rgba(0,0,0,0.55), 0 4px 12px -2px rgba(0,0,0,0.4), 0 0 0 1px var(--border-default);
+    --badge-blue-bg: rgba(59, 130, 246, 0.16);   --badge-blue-ink: #93C5FD;
+    --badge-green-bg: rgba(16, 185, 129, 0.15);  --badge-green-ink: #6EE7B7;
+    --badge-pink-bg: rgba(236, 72, 153, 0.16);   --badge-pink-ink: #F9A8D4;
+    --badge-rose-bg: rgba(244, 63, 94, 0.14);    --badge-rose-ink: #FB7185;
+    --shadow-popover: 0 18px 40px -6px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--border-default);
   }
+
   * { margin: 0; padding: 0; box-sizing: border-box; }
+
   body {
-    font-family: 'Inter', -apple-system, 'Segoe UI', system-ui, sans-serif;
+    font-family: 'Inter', 'SF Pro Text', -apple-system, 'Segoe UI', sans-serif;
     background: var(--bg-canvas);
     color: var(--ink-primary);
     height: 100vh;
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
+    transition: background-color var(--dur-theme) var(--ease-smooth), color var(--dur-theme) var(--ease-smooth);
   }
+
+  .tabular { font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1, "cv05" 1; }
+
+  .topbar {
+    position: fixed; top: 0; left: 0; right: 0; height: 52px; z-index: 10;
+    padding: 0 24px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-canvas);
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .topbar-label { font-size: 12px; color: var(--ink-muted); letter-spacing: -0.01em; }
+  .topbar-controls { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-muted); }
+  .topbar-controls b { color: var(--ink-secondary); font-weight: 600; }
+  .theme-btn {
+    height: 28px; padding: 0 10px; border-radius: var(--radius-chip);
+    background: var(--bg-surface); border: 1px solid var(--border-subtle);
+    color: var(--ink-secondary); font: 500 12px/1 inherit;
+    display: inline-flex; align-items: center; gap: 6px;
+    cursor: pointer; transition: all var(--dur-hover) var(--ease-snappy);
+  }
+  .theme-btn:hover { color: var(--ink-primary); border-color: var(--border-default); background: var(--bg-surface-hover); }
+  .theme-btn:active { transform: scale(0.96); }
+
   .canvas {
-    position: fixed; inset: 0; padding: 48px 40px;
-    background:
-      radial-gradient(1200px 500px at 20% 0%, rgba(255,0,122,0.05), transparent 60%),
-      var(--bg-canvas);
-  }
-  .fake-app-label {
-    position: absolute; top: 20px; left: 40px;
-    color: var(--ink-muted); font-size: 12px; letter-spacing: 0.02em;
+    position: fixed; inset: 52px 0 0 0; padding: 24px;
+    background: var(--bg-canvas);
   }
   .fake-grid {
     display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;
-    max-width: 980px; opacity: 0.25; filter: blur(1px);
+    max-width: 980px; opacity: 0.4;
   }
   .fake-card {
     background: var(--bg-surface); border: 1px solid var(--border-subtle);
-    border-radius: 14px; aspect-ratio: 4/3;
+    border-radius: var(--radius-squircle); aspect-ratio: 16 / 10;
   }
 
-  /* ===== 1. PILULE REPLIÉE (évolution de l'actuelle) ===== */
+  /* 1. Pilule repliée (cohérente avec TransferPill.tsx & BulkActionBar) */
   .pill-collapsed {
     position: fixed; bottom: 20px; right: 80px;
-    display: flex; align-items: center; gap: 10px;
-    height: 38px; padding: 0 14px; border-radius: 999px;
-    background: rgba(34, 35, 39, 0.95); backdrop-filter: blur(12px);
+    display: inline-flex; align-items: center; gap: 10px;
+    height: 36px; padding: 0 12px; border-radius: var(--radius-pill);
+    background: var(--bg-glass); backdrop-filter: blur(12px);
     border: 1px solid var(--border-default);
     box-shadow: var(--shadow-popover);
-    cursor: pointer; font-size: 12.5px;
-    transition: transform 0.15s ease;
+    color: var(--ink-primary); font: 500 12.5px/1 inherit;
+    cursor: pointer; transition: border-color var(--dur-hover) var(--ease-snappy), transform var(--dur-press) var(--ease-snappy);
   }
   .pill-collapsed:hover { border-color: var(--border-strong); }
   .pill-collapsed:active { transform: scale(0.97); }
   .pill-icon { display: flex; color: var(--ink-secondary); flex-shrink: 0; }
-  .pill-progress-track { width: 96px; height: 5px; border-radius: 999px; background: var(--bg-tray); overflow: hidden; flex-shrink: 0; }
-  .pill-progress-fill { width: 62%; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--user-accent), #FF4DA6); }
-  .pill-speed { color: var(--ink-secondary); font-variant-numeric: tabular-nums; font-weight: 500; }
-  .pill-eta { color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+  .pill-progress-track { width: 92px; height: 5px; border-radius: var(--radius-pill); background: var(--bg-tray); overflow: hidden; flex-shrink: 0; }
+  .pill-progress-fill { width: 62%; height: 100%; border-radius: var(--radius-pill); background: var(--user-accent); }
+  .pill-speed { color: var(--ink-secondary); font-weight: 500; }
+  .pill-eta { color: var(--ink-muted); }
   .pill-badge {
-    min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
-    background: color-mix(in srgb, var(--user-accent) 18%, transparent);
-    border: 1px solid color-mix(in srgb, var(--user-accent) 45%, transparent);
+    min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--user-accent) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--user-accent) 42%, transparent);
     color: var(--user-accent);
-    display: flex; align-items: center; justify-content: center;
+    display: inline-flex; align-items: center; justify-content: center;
     font-size: 10.5px; font-weight: 600; flex-shrink: 0;
   }
 
-  /* ===== 2. PANNEAU DÉPLIÉ (clic sur la pilule) ===== */
+  /* 2. Panneau déplié */
   .transfer-panel {
-    position: fixed; bottom: 70px; right: 40px;
-    width: 380px; border-radius: 16px;
-    background: rgba(34, 35, 39, 0.97); backdrop-filter: blur(16px);
+    position: fixed; bottom: 68px; right: 24px;
+    width: 380px; border-radius: var(--radius-card);
+    background: var(--bg-glass); backdrop-filter: blur(16px);
     border: 1px solid var(--border-default);
     box-shadow: var(--shadow-popover);
     overflow: hidden;
+    transition: opacity 180ms var(--ease-smooth), transform 180ms var(--ease-smooth);
   }
+  .transfer-panel[hidden] { display: none; }
+
   .panel-header {
     display: flex; align-items: center; gap: 8px;
-    padding: 13px 14px 11px;
+    padding: 12px 14px 10px;
     border-bottom: 1px solid var(--border-subtle);
   }
   .panel-header-icon { display: flex; color: var(--ink-secondary); }
-  .panel-title { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; flex: 1; }
-  .panel-global {
-    color: var(--ink-muted); font-size: 11.5px; font-variant-numeric: tabular-nums;
-  }
+  .panel-title { font-size: 13px; font-weight: 600; letter-spacing: -0.02em; flex: 1; }
+  .panel-global { color: var(--ink-muted); font-size: 11.5px; }
   .panel-actions { display: flex; gap: 4px; }
+
   .icon-btn {
-    width: 26px; height: 26px; border-radius: 8px;
+    width: 26px; height: 26px; border-radius: var(--radius-chip);
     background: var(--bg-tray); border: 1px solid var(--border-subtle);
-    color: var(--ink-secondary); display: flex; align-items: center; justify-content: center;
-    cursor: pointer; transition: all 0.12s ease;
+    color: var(--ink-secondary); display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: all var(--dur-hover) var(--ease-snappy);
   }
-  .icon-btn:hover { color: var(--ink-primary); border-color: var(--border-default); }
-  .icon-btn.danger:hover { color: #FB7185; border-color: rgba(251,113,133,0.4); }
+  .icon-btn:hover { color: var(--ink-primary); background: var(--bg-surface-hover); border-color: var(--border-default); }
+  .icon-btn:active { transform: scale(0.94); }
+  .icon-btn.danger:hover { color: var(--badge-rose-ink); border-color: color-mix(in srgb, var(--accent-rose) 35%, transparent); }
 
   .transfer-list { max-height: 296px; overflow-y: auto; }
   .transfer-item {
     display: flex; gap: 10px; padding: 10px 14px;
     border-bottom: 1px solid var(--border-subtle);
-    transition: background 0.12s ease;
+    transition: background-color var(--dur-hover) var(--ease-snappy);
   }
   .transfer-item:last-child { border-bottom: none; }
-  .transfer-item:hover { background: rgba(255,255,255,0.02); }
+  .transfer-item:hover { background: var(--bg-surface-hover); }
 
   .tx-icon {
-    width: 32px; height: 32px; border-radius: 10px; flex-shrink: 0;
+    width: 32px; height: 32px; border-radius: var(--radius-control); flex-shrink: 0;
     display: flex; align-items: center; justify-content: center;
     border: 1px solid var(--border-subtle); background: var(--bg-tray);
     color: var(--ink-secondary);
   }
-  .tx-icon.upload { color: #389BFF; background: rgba(56,155,255,0.12); border-color: rgba(56,155,255,0.22); }
-  .tx-icon.download { color: var(--user-accent); background: rgba(255,0,122,0.10); border-color: rgba(255,0,122,0.22); }
-  .tx-icon.done { color: #6EE7B7; background: rgba(16,185,129,0.12); border-color: rgba(16,185,129,0.25); }
-  .tx-icon.failed { color: #FB7185; background: rgba(251,113,133,0.10); border-color: rgba(251,113,133,0.25); }
-  .tx-icon.queued { opacity: 0.55; }
+  .tx-icon.upload { color: var(--badge-blue-ink); background: var(--badge-blue-bg); border-color: color-mix(in srgb, var(--badge-blue-ink) 24%, transparent); }
+  .tx-icon.download { color: var(--badge-pink-ink); background: var(--badge-pink-bg); border-color: color-mix(in srgb, var(--badge-pink-ink) 24%, transparent); }
+  .tx-icon.done { color: var(--badge-green-ink); background: var(--badge-green-bg); border-color: color-mix(in srgb, var(--badge-green-ink) 24%, transparent); }
+  .tx-icon.failed { color: var(--badge-rose-ink); background: var(--badge-rose-bg); border-color: color-mix(in srgb, var(--badge-rose-ink) 28%, transparent); }
+  .tx-icon.queued { opacity: 0.6; }
 
   .tx-body { flex: 1; min-width: 0; }
   .tx-row1 { display: flex; align-items: baseline; gap: 8px; }
@@ -132,55 +195,65 @@
     font-size: 12.5px; font-weight: 500; color: var(--ink-primary);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1;
   }
-  .tx-pct { font-size: 11.5px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .tx-pct { font-size: 11.5px; color: var(--ink-secondary); flex-shrink: 0; }
+  .tx-pct.done { color: var(--badge-green-ink); }
+  .tx-pct.failed { color: var(--badge-rose-ink); }
+  .tx-pct.muted { color: var(--ink-muted); }
 
-  .tx-bar { height: 4px; border-radius: 999px; background: var(--bg-tray); margin: 7px 0 6px; overflow: hidden; }
-  .tx-bar-fill { height: 100%; border-radius: 999px; }
-  .tx-bar-fill.running { background: linear-gradient(90deg, var(--user-accent), #FF4DA6); }
-  .tx-bar-fill.done { background: #10B981; }
-  .tx-bar-fill.failed { background: #FB7185; width: 100% !important; }
+  .tx-bar { height: 4px; border-radius: var(--radius-pill); background: var(--bg-tray); margin: 7px 0 6px; overflow: hidden; }
+  .tx-bar-fill { height: 100%; border-radius: var(--radius-pill); }
+  .tx-bar-fill.running { background: var(--user-accent); }
+  .tx-bar-fill.done { background: var(--accent-emerald); }
+  .tx-bar-fill.failed { background: var(--accent-rose); width: 100%; }
   .tx-bar-fill.paused { background: var(--ink-muted); }
 
-  .tx-row2 { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+  .tx-row2 { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-muted); }
   .tx-speed { color: var(--ink-secondary); font-weight: 500; }
-  .tx-dot { width: 2px; height: 2px; border-radius: 999px; background: var(--ink-muted); }
+  .tx-dot { width: 2px; height: 2px; border-radius: var(--radius-pill); background: var(--ink-muted); flex-shrink: 0; }
+  .tx-err { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .tx-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
   .tx-action {
-    margin-left: auto; height: 22px; padding: 0 9px; border-radius: 7px;
-    font-size: 11px; font-weight: 500; cursor: pointer;
-    background: var(--bg-tray); border: 1px solid var(--border-default);
-    color: var(--ink-secondary); transition: all 0.12s ease; flex-shrink: 0;
-    display: flex; align-items: center; gap: 5px;
+    height: 22px; padding: 0 8px; border-radius: var(--radius-chip);
+    font: 500 11px/1 inherit; cursor: pointer;
+    background: var(--bg-tray); border: 1px solid var(--border-subtle);
+    color: var(--ink-secondary); transition: all var(--dur-hover) var(--ease-snappy);
+    display: inline-flex; align-items: center; gap: 4px;
   }
-  .tx-action:hover { color: var(--ink-primary); border-color: var(--border-strong); }
-  .tx-action.retry { color: #F9A8D4; border-color: rgba(236,72,153,0.35); }
-  .tx-action.open:hover { color: #6EE7B7; border-color: rgba(16,185,129,0.4); }
+  .tx-action.icon-only { width: 22px; padding: 0; justify-content: center; }
+  .tx-action:hover { color: var(--ink-primary); background: var(--bg-surface-hover); border-color: var(--border-default); }
+  .tx-action:active { transform: scale(0.95); }
+  .tx-action.retry { color: var(--badge-pink-ink); border-color: color-mix(in srgb, var(--user-accent) 32%, transparent); }
+  .tx-action.open:hover { color: var(--badge-green-ink); border-color: color-mix(in srgb, var(--accent-emerald) 38%, transparent); }
 
   .panel-footer {
     padding: 9px 14px; border-top: 1px solid var(--border-subtle);
     display: flex; align-items: center; justify-content: space-between;
     font-size: 11.5px; color: var(--ink-muted);
   }
-  .footer-limit { display: flex; align-items: center; gap: 6px; }
-  .footer-link { color: var(--ink-secondary); cursor: pointer; }
+  .footer-limit { display: inline-flex; align-items: center; gap: 6px; }
+  .footer-link {
+    background: none; border: none; padding: 0; font: 500 11.5px/1 inherit;
+    color: var(--ink-secondary); cursor: pointer; transition: color var(--dur-hover) var(--ease-snappy);
+  }
   .footer-link:hover { color: var(--ink-primary); }
 
-  svg { width: 14px; height: 14px; stroke-width: 1.75; }
-  .caption {
-    position: fixed; top: 20px; right: 40px; font-size: 12px; color: var(--ink-muted);
-    display: flex; gap: 16px;
-  }
-  .caption b { color: var(--ink-secondary); font-weight: 600; }
+  button:focus-visible { outline: 1px solid var(--border-strong); outline-offset: 1px; }
+  svg { width: 14px; height: 14px; stroke-width: 1.75; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
 </style>
 </head>
 <body>
-  <div class="fake-app-label">Orvian — vue Dossier (arrière-plan simulé)</div>
-  <div class="caption">
-    <span><b>1.</b> Pilule repliée — survol/vitesse globale</span>
-    <span><b>2.</b> Panneau déplié — clic sur la pilule</span>
-  </div>
+  <header class="topbar">
+    <span class="topbar-label">Orvian — Maquette TransferPill 2.0</span>
+    <div class="topbar-controls">
+      <span><b>1.</b> Pilule repliée</span>
+      <span><b>2.</b> Panneau déplié</span>
+      <button type="button" class="theme-btn" id="themeToggle">Thème : Sombre</button>
+    </div>
+  </header>
 
-  <div class="canvas">
-    <div class="fake-grid">
+  <main class="canvas">
+    <div class="fake-grid" aria-hidden="true">
       <div class="fake-card"></div><div class="fake-card"></div><div class="fake-card"></div>
       <div class="fake-card"></div><div class="fake-card"></div>
       <div class="fake-card"></div><div class="fake-card"></div><div class="fake-card"></div>
@@ -188,143 +261,181 @@
       <div class="fake-card"></div><div class="fake-card"></div><div class="fake-card"></div>
       <div class="fake-card"></div><div class="fake-card"></div>
     </div>
-  </div>
+  </main>
 
-  <!-- ============ 1. PILULE REPLIÉE ============ -->
-  <div class="pill-collapsed" title="Afficher les transferts">
-    <div class="pill-icon">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6 4 4 8-8"/><path d="M14 7h6v6"/></svg>
-    </div>
-    <div class="pill-progress-track"><div class="pill-progress-fill"></div></div>
-    <span class="pill-speed">12,4 Mo/s</span>
-    <span class="pill-eta">· 34 s</span>
-    <div class="pill-badge">3</div>
-  </div>
+  <!-- 1. Pilule repliée -->
+  <button type="button" class="pill-collapsed" id="pillToggle" aria-expanded="true" aria-controls="transferPanel" title="Afficher ou masquer les transferts">
+    <span class="pill-icon">
+      <!-- Tabler: arrows-transfer-up-down -->
+      <svg viewBox="0 0 24 24"><path d="M7 3v18"/><path d="M10 6l-3 -3l-3 3"/><path d="M17 21v-18"/><path d="M20 18l-3 3l-3 -3"/></svg>
+    </span>
+    <span class="pill-progress-track"><span class="pill-progress-fill" style="display:block"></span></span>
+    <span class="pill-speed tabular">12,4 Mo/s</span>
+    <span class="pill-eta tabular">· 34 s</span>
+    <span class="pill-badge tabular">3</span>
+  </button>
 
-  <!-- ============ 2. PANNEAU DÉPLIÉ ============ -->
-  <div class="transfer-panel">
+  <!-- 2. Panneau déplié -->
+  <section class="transfer-panel" id="transferPanel" aria-label="Transferts">
     <div class="panel-header">
-      <div class="panel-header-icon">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6 4 4 8-8"/><path d="M14 7h6v6"/></svg>
-      </div>
+      <span class="panel-header-icon">
+        <svg viewBox="0 0 24 24"><path d="M7 3v18"/><path d="M10 6l-3 -3l-3 3"/><path d="M17 21v-18"/><path d="M20 18l-3 3l-3 -3"/></svg>
+      </span>
       <span class="panel-title">Transferts</span>
-      <span class="panel-global">3 actifs · 12,4 Mo/s</span>
+      <span class="panel-global tabular">3 actifs · 12,4 Mo/s</span>
       <div class="panel-actions">
-        <div class="icon-btn" title="Tout mettre en pause">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5v14M15 5v14"/></svg>
-        </div>
-        <div class="icon-btn danger" title="Tout annuler">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
-        </div>
-        <div class="icon-btn" title="Réduire">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-        </div>
+        <button type="button" class="icon-btn" title="Tout mettre en pause" aria-label="Tout mettre en pause">
+          <!-- Tabler: player-pause -->
+          <svg viewBox="0 0 24 24"><path d="M6 5m0 1a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1z"/><path d="M14 5m0 1a1 1 0 0 1 1 -1h2a1 1 0 0 1 1 1v12a1 1 0 0 1 -1 1h-2a1 1 0 0 1 -1 -1z"/></svg>
+        </button>
+        <button type="button" class="icon-btn danger" title="Tout annuler" aria-label="Tout annuler">
+          <!-- Tabler: x -->
+          <svg viewBox="0 0 24 24"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="panelCollapse" title="Réduire" aria-label="Réduire">
+          <!-- Tabler: chevron-down -->
+          <svg viewBox="0 0 24 24"><path d="M6 9l6 6l6 -6"/></svg>
+        </button>
       </div>
     </div>
 
     <div class="transfer-list">
-      <!-- Transfert en cours (téléchargement) -->
       <div class="transfer-item">
         <div class="tx-icon download">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+          <!-- Tabler: download -->
+          <svg viewBox="0 0 24 24"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2"/><path d="M7 11l5 5l5 -5"/><path d="M12 4l0 12"/></svg>
         </div>
         <div class="tx-body">
-          <div class="tx-row1"><span class="tx-name">Vacances_Tenerife_4K.mp4</span><span class="tx-pct">62 %</span></div>
+          <div class="tx-row1"><span class="tx-name">Vacances_Tenerife_4K.mp4</span><span class="tx-pct tabular">62 %</span></div>
           <div class="tx-bar"><div class="tx-bar-fill running" style="width:62%"></div></div>
-          <div class="tx-row2">
+          <div class="tx-row2 tabular">
             <span class="tx-speed">12,4 Mo/s</span><span class="tx-dot"></span>
-            <span>318 Mo / 512 Mo</span><span class="tx-dot"></span>
-            <span>34 s restantes</span>
-            <div class="tx-action" title="Annuler">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            <span>318 / 512 Mo</span><span class="tx-dot"></span>
+            <span>34 s</span>
+            <div class="tx-actions">
+              <button type="button" class="tx-action icon-only" title="Annuler" aria-label="Annuler">
+                <svg viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg>
+              </button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Transfert en pause (upload) -->
       <div class="transfer-item">
         <div class="tx-icon upload queued">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m0 0l-4 4m4-4l4 4"/><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+          <!-- Tabler: upload -->
+          <svg viewBox="0 0 24 24"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2"/><path d="M7 9l5 -5l5 5"/><path d="M12 4l0 12"/></svg>
         </div>
         <div class="tx-body">
-          <div class="tx-row1"><span class="tx-name">Dossier_Photos_2026.zip</span><span class="tx-pct">41 %</span></div>
+          <div class="tx-row1"><span class="tx-name">Dossier_Photos_2026.zip</span><span class="tx-pct tabular">41 %</span></div>
           <div class="tx-bar"><div class="tx-bar-fill paused" style="width:41%"></div></div>
-          <div class="tx-row2">
+          <div class="tx-row2 tabular">
             <span class="tx-speed">En pause</span><span class="tx-dot"></span>
-            <span>146 Mo / 356 Mo</span>
-            <div class="tx-action" title="Reprendre">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.14v13.72a1 1 0 001.5.86l11-6.86a1 1 0 000-1.72l-11-6.86a1 1 0 00-1.5.86z" transform="scale(0.83) translate(2.5,2.5)"/></svg>
-              Reprendre
-            </div>
-            <div class="tx-action" title="Annuler">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            <span>146 / 356 Mo</span>
+            <div class="tx-actions">
+              <button type="button" class="tx-action" title="Reprendre">
+                <!-- Tabler: player-play -->
+                <svg viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M7 4v16l13 -8z"/></svg>
+                Reprendre
+              </button>
+              <button type="button" class="tx-action icon-only" title="Annuler" aria-label="Annuler">
+                <svg viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg>
+              </button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- En file d'attente -->
       <div class="transfer-item">
         <div class="tx-icon upload queued">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m0 0l-4 4m4-4l4 4"/><path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+          <svg viewBox="0 0 24 24"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2 -2v-2"/><path d="M7 9l5 -5l5 5"/><path d="M12 4l0 12"/></svg>
         </div>
         <div class="tx-body">
-          <div class="tx-row1"><span class="tx-name">Rapport_comptable.pdf</span><span class="tx-pct" style="color:var(--ink-muted)">En attente</span></div>
+          <div class="tx-row1"><span class="tx-name">Rapport_comptable.pdf</span><span class="tx-pct muted">En attente</span></div>
           <div class="tx-bar"><div class="tx-bar-fill paused" style="width:0%"></div></div>
-          <div class="tx-row2">
+          <div class="tx-row2 tabular">
             <span>2ᵉ dans la file</span>
-            <div class="tx-action" title="Annuler">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            <div class="tx-actions">
+              <button type="button" class="tx-action icon-only" title="Annuler" aria-label="Annuler">
+                <svg viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg>
+              </button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Terminé -->
       <div class="transfer-item">
         <div class="tx-icon done">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 7"/></svg>
+          <!-- Tabler: check -->
+          <svg viewBox="0 0 24 24"><path d="M5 12l5 5l10 -10"/></svg>
         </div>
         <div class="tx-body">
-          <div class="tx-row1"><span class="tx-name">Facture_EDF_Novembre.pdf</span><span class="tx-pct" style="color:#6EE7B7">Terminé</span></div>
+          <div class="tx-row1"><span class="tx-name">Facture_EDF_Novembre.pdf</span><span class="tx-pct done">Terminé</span></div>
           <div class="tx-bar"><div class="tx-bar-fill done" style="width:100%"></div></div>
-          <div class="tx-row2">
+          <div class="tx-row2 tabular">
             <span>Téléchargé à 14:32</span>
-            <div class="tx-action open" title="Ouvrir le dossier de destination">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12l9-9 9 9"/><path d="M5 10v10a1 1 0 001 1h12a1 1 0 001-1V10"/></svg>
-              Ouvrir le dossier
+            <div class="tx-actions">
+              <button type="button" class="tx-action open" title="Ouvrir le dossier de destination">
+                <!-- Tabler: folder-open -->
+                <svg viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2"/></svg>
+                Ouvrir
+              </button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Échoué -->
       <div class="transfer-item">
         <div class="tx-icon failed">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4m0 4h.01"/><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
+          <!-- Tabler: alert-triangle -->
+          <svg viewBox="0 0 24 24"><path d="M12 9v4"/><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z"/><path d="M12 16h.01"/></svg>
         </div>
         <div class="tx-body">
-          <div class="tx-row1"><span class="tx-name">Archive_anciennes_photos.zip</span><span class="tx-pct" style="color:#FB7185">Échec</span></div>
+          <div class="tx-row1"><span class="tx-name">Archive_anciennes_photos.zip</span><span class="tx-pct failed">Échec</span></div>
           <div class="tx-bar"><div class="tx-bar-fill failed"></div></div>
           <div class="tx-row2">
-            <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Erreur réseau · connexion interrompue</span>
-            <div class="tx-action retry" title="Relancer le transfert">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11A8 8 0 104 11m0-4v4h4"/></svg>
-              Réessayer
+            <span class="tx-err">Erreur réseau · connexion interrompue</span>
+            <div class="tx-actions">
+              <button type="button" class="tx-action retry" title="Relancer le transfert">
+                <!-- Tabler: refresh -->
+                <svg viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg>
+                Réessayer
+              </button>
             </div>
           </div>
         </div>
       </div>
     </div>
 
-    <div class="panel-footer">
-      <div class="footer-limit">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" style="width:12px;height:12px"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+    <div class="panel-footer tabular">
+      <span class="footer-limit">
+        <svg viewBox="0 0 24 24" style="width:12px;height:12px"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
         3 transferts simultanés max
-      </div>
-      <span class="footer-link">Historique (12) →</span>
+      </span>
+      <button type="button" class="footer-link">Historique (12) →</button>
     </div>
-  </div>
+  </section>
+
+  <script>
+    const html = document.documentElement;
+    const themeBtn = document.getElementById('themeToggle');
+    const pill = document.getElementById('pillToggle');
+    const panel = document.getElementById('transferPanel');
+    const collapse = document.getElementById('panelCollapse');
+
+    themeBtn.addEventListener('click', () => {
+      const next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      html.setAttribute('data-theme', next);
+      themeBtn.textContent = next === 'dark' ? 'Thème : Sombre' : 'Thème : Clair';
+    });
+
+    const togglePanel = () => {
+      const open = panel.hidden;
+      panel.hidden = !open;
+      pill.setAttribute('aria-expanded', String(open));
+    };
+    pill.addEventListener('click', togglePanel);
+    collapse.addEventListener('click', togglePanel);
+  </script>
 </body>
 </html>

@@ -95,7 +95,7 @@ export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Positioner sideOffset={6} align="start">
-            <Menu.Popup className="z-40 min-w-40 rounded-[12px] bg-surface border border-border-default p-1 shadow-xl">
+            <Menu.Popup className="z-40 min-w-40 rounded-[12px] bg-surface border border-border-default p-1 shadow-[var(--shadow-popover)]">
               {SORT_OPTIONS.map((opt) => (
                 <Menu.Item
                   key={opt.field}
@@ -119,7 +119,7 @@ export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
           style={
             filterActive
               ? {
-                  backgroundColor: 'color-mix(in srgb, var(--user-accent) 14%, var(--surface))',
+                  backgroundColor: 'color-mix(in srgb, var(--user-accent) 14%, var(--bg-surface))',
                   borderColor: 'color-mix(in srgb, var(--user-accent) 42%, transparent)',
                   color: 'var(--user-accent)',
                 }
@@ -138,7 +138,7 @@ export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Positioner sideOffset={6} align="start">
-            <Menu.Popup className="z-40 rounded-[12px] bg-surface border border-border-default p-2 shadow-xl flex flex-col gap-2">
+            <Menu.Popup className="z-40 rounded-[12px] bg-surface border border-border-default p-2 shadow-[var(--shadow-popover)] flex flex-col gap-2">
               <div className="flex items-center gap-1" role="group" aria-label="Type de fichier">
                 {TYPE_OPTIONS.map(({ value, title, icon: Icon }) => {
                   const active = fileTypeFilter === value;
@@ -219,9 +219,9 @@ export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
                     aria-label="Réinitialiser les filtres"
                     title="Réinitialiser les filtres"
                     onClick={() => void resetFilters()}
-                    className="w-full h-7 px-2.5 rounded-[8px] bg-tray border border-border-subtle hover:border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink flex items-center justify-center gap-1.5 transition-colors active:scale-[0.94] cursor-pointer"
+                    className="w-full h-7 px-2.5 rounded-[8px] bg-tray hover:bg-surface-hover border border-border-subtle hover:border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink flex items-center justify-center gap-1.5 transition-colors duration-120 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-border-strong cursor-pointer"
                   >
-                    <IconFilterOff size={13} stroke={1.75} />
+                    <IconFilterOff size={13.5} stroke={1.75} />
                     <span>Tout effacer</span>
                   </button>
                 </>
