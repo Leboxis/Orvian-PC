@@ -1,4 +1,4 @@
-import { memo, useCallback, useRef, useState, type DragEvent, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFile, IconFolderFilled, IconFolderOpen, IconStarFilled } from '@tabler/icons-react';
 import { classifyPreview, formatBytes, formatDate } from '../lib/format';
@@ -14,6 +14,7 @@ interface FileListRowProps {
   dragOver: boolean;
   canDrop: boolean;
   onRowClick: (item: FileItem, e: MouseEvent) => void;
+  onRowDoubleClick: (item: FileItem) => void;
   onRowContextMenu: (item: FileItem, e: MouseEvent) => void;
   onDragOverDir: (dirId: number) => void;
   onDragLeaveDir: () => void;
@@ -27,6 +28,7 @@ const FileListRow = memo(function FileListRow({
   dragOver,
   canDrop,
   onRowClick,
+  onRowDoubleClick,
   onRowContextMenu,
   onDragOverDir,
   onDragLeaveDir,
@@ -58,6 +60,7 @@ const FileListRow = memo(function FileListRow({
       onDragLeave={isDir ? onDragLeaveDir : undefined}
       onDrop={isDir ? (e) => onDropOnDir(item.id, e) : undefined}
       onClick={(e) => onRowClick(item, e)}
+      onDoubleClick={() => onRowDoubleClick(item)}
       onContextMenu={(e) => {
         e.preventDefault();
         onRowContextMenu(item, e);
@@ -174,10 +177,20 @@ export function FileList({
         return;
       }
       selectOnly(item.id);
+    },
+    [items, selectOnly, selectRange, toggleSelect],
+  );
+
+  const handleRowDoubleClick = useCallback(
+    (item: FileItem) => {
       onOpenItem(item);
     },
-    [items, onOpenItem, selectOnly, selectRange, toggleSelect],
+    [onOpenItem],
   );
+
+  useEffect(() => {
+    useDriveStore.getState().setVisibleColumns(1);
+  }, []);
 
   const handleRowContextMenu = useCallback(
     (item: FileItem, e: MouseEvent) => {
@@ -247,6 +260,7 @@ export function FileList({
                 dragOver={dragOverId === item.id}
                 canDrop={Boolean(onDropMove)}
                 onRowClick={handleRowClick}
+                onRowDoubleClick={handleRowDoubleClick}
                 onRowContextMenu={handleRowContextMenu}
                 onDragOverDir={setDragOverId}
                 onDragLeaveDir={handleDragLeaveDir}

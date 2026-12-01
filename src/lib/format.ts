@@ -31,7 +31,7 @@ export function classifyPreview(name: string, mime?: string | null): 'image' | '
   if (m === 'application/pdf' || ext === 'pdf') return 'pdf';
   if (
     m.startsWith('video/') ||
-    ['mp4', 'mkv', 'avi', 'mpeg', 'mpg', 'mov', 'webm', 'wmv', 'flv', 'm4v', 'ts', 'm2ts', 'vob', '3gp', 'ogv', 'divx', 'asf', 'rmvb'].includes(ext)
+    ['mp4', 'mkv', 'avi', 'mpeg', 'mpg', 'mov', 'webm', 'wmv', 'flv', 'm4v', 'm2ts', 'vob', '3gp', 'ogv', 'divx', 'asf', 'rmvb'].includes(ext)
   ) {
     return 'video';
   }

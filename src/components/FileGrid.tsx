@@ -111,6 +111,11 @@ export function FileGrid({
   const cols = Math.max(1, Math.floor((containerWidth + gap) / (prefs.card_width + gap)));
   const rowCount = Math.ceil(items.length / cols);
 
+  const setVisibleColumns = useDriveStore((s) => s.setVisibleColumns);
+  useEffect(() => {
+    setVisibleColumns(cols);
+  }, [cols, setVisibleColumns]);
+
   const estimatedRowHeight = useMemo(() => {
     const cardW = (containerWidth - gap * (cols - 1)) / cols;
     const thumbH =
@@ -160,15 +165,17 @@ export function FileGrid({
         return;
       }
       selectOnly(id);
+    },
+    [items, selectOnly, selectRange, toggleSelect],
+  );
+
+  const handleCardDoubleClick = useCallback(
+    (id: number) => {
       const item = items.find((i) => i.id === id);
       if (item) onOpenItem(item);
     },
-    [items, onOpenItem, selectOnly, selectRange, toggleSelect],
+    [items, onOpenItem],
   );
-
-  const handleCardDoubleClick = useCallback(() => {
-    // Single left-click already opens items; avoid double-triggering on double-click.
-  }, []);
 
   const handleCardContextMenu = useCallback(
     (id: number, e: MouseEvent) => {

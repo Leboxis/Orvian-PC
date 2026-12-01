@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   IconAlertTriangle,
   IconChevronLeft,
@@ -31,7 +31,7 @@ export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
   const quickLookAdHoc = useDriveStore((s) => s.quickLookAdHoc);
   const openQuickLook = useDriveStore((s) => s.openQuickLook);
 
-  const previewable = items.filter((i) => i.type !== 'dir');
+  const previewable = useMemo(() => items.filter((i) => i.type !== 'dir'), [items]);
   const currentIdx = previewable.findIndex((i) => i.id === quickLookId);
   const item =
     currentIdx >= 0

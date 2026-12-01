@@ -30,6 +30,14 @@ function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function newTransferId(prefix: string): string {
+  const rnd =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  return `${prefix}-${rnd}`;
+}
+
 export default function App() {
   const authenticated = useDriveStore((s) => s.authenticated);
   const authChecked = useDriveStore((s) => s.authChecked);
@@ -249,7 +257,7 @@ export default function App() {
                 st.view === 'drive'
                   ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id)
                   : st.rootFolder.id;
-              const txId = `drop-${Date.now()}`;
+              const txId = newTransferId('drop');
               const firstName =
                 ev.payload.paths[0].replace(/\\/g, '/').split('/').filter(Boolean).pop() ??
                 'Importation';
@@ -286,7 +294,7 @@ export default function App() {
         return;
       }
       if (prefs.double_click_action === 'download_open') {
-        const txId = `open-${Date.now()}`;
+        const txId = newTransferId('open');
         startOptimisticTransfer(txId, item.name, 'download');
         void api
           .downloadAndOpen(txId, item.id, item.name, handleTransferEvent)
@@ -319,7 +327,7 @@ export default function App() {
       st.view === 'drive'
         ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id)
         : st.rootFolder.id;
-    const txId = `up-${Date.now()}`;
+    const txId = newTransferId('up');
     const firstName = paths[0].replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? 'Importation';
     st.startOptimisticTransfer(txId, firstName, 'upload');
     try {
@@ -361,6 +369,19 @@ export default function App() {
   const handleEndReached = useCallback(() => {
     void useDriveStore.getState().loadMore();
   }, []);
+
+  // Bulk actions follow the real selection, not the locally filtered view: a
+  // stray filter must never shrink what a bulk operation applies to.
+  const selectedTargets = useCallback(
+    <T,>(project: (i: FileItem) => T): T[] => {
+      const sel = useDriveStore.getState().selectedIds;
+      return useDriveStore
+        .getState()
+        .items.filter((i) => sel.has(i.id))
+        .map(project);
+    },
+    [],
+  );
 
   const modalOpen =
     quickLookId != null ||
@@ -411,12 +432,16 @@ export default function App() {
       } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
         e.preventDefault();
         const idx = st.visibleItems.findIndex((i) => i.id === store.focusedId);
-        const next = st.visibleItems[Math.min(st.visibleItems.length - 1, idx + 1)];
+        const step = e.key === 'ArrowDown' && store.viewMode === 'grid' ? store.visibleColumns : 1;
+        const next = st.visibleItems[
+          Math.min(st.visibleItems.length - 1, (idx < 0 ? 0 : idx) + step)
+        ];
         if (next) selectOnly(next.id);
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
         e.preventDefault();
         const idx = st.visibleItems.findIndex((i) => i.id === store.focusedId);
-        const prev = st.visibleItems[Math.max(0, idx - 1)];
+        const step = e.key === 'ArrowUp' && store.viewMode === 'grid' ? store.visibleColumns : 1;
+        const prev = st.visibleItems[Math.max(0, (idx < 0 ? 0 : idx) - step)];
         if (prev) selectOnly(prev.id);
       } else if (e.key === 'F2' && store.focusedId != null) {
         e.preventDefault();
@@ -628,8 +653,7 @@ export default function App() {
         onSelectAll={() => useDriveStore.getState().setSelection(visibleItems.map((i) => i.id))}
         onClear={() => useDriveStore.getState().clearSelection()}
         onToggleCategory={(catId, isAssign) => {
-          const sel = useDriveStore.getState().selectedIds;
-          const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
+          const ids = selectedTargets((i) => i.id);
           if (ids.length === 0) return;
           useDriveStore.getState().optimisticCategory(ids, catId, isAssign);
           const run = () => {
@@ -646,8 +670,7 @@ export default function App() {
           run();
         }}
         onToggleFavorite={(favorite) => {
-          const sel = useDriveStore.getState().selectedIds;
-          const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
+          const ids = selectedTargets((i) => i.id);
           if (ids.length === 0) return;
           useDriveStore.getState().optimisticFavorite(ids, favorite);
           const run = () => {
@@ -664,17 +687,11 @@ export default function App() {
           run();
         }}
         onTrash={() => {
-          const sel = useDriveStore.getState().selectedIds;
-          const targets = visibleItems
-            .filter((i) => sel.has(i.id))
-            .map((i) => ({ id: i.id, name: i.name }));
+          const targets = selectedTargets((i) => ({ id: i.id, name: i.name }));
           if (targets.length > 0) setPendingTrash({ items: targets, permanent: false });
         }}
         onRestore={() => {
-          const sel = useDriveStore.getState().selectedIds;
-          const targets = visibleItems
-            .filter((i) => sel.has(i.id))
-            .map((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id]);
+          const targets = selectedTargets((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id]);
           if (targets.length === 0) return;
           useDriveStore
             .getState()
@@ -697,10 +714,7 @@ export default function App() {
           run();
         }}
         onPermanentDelete={() => {
-          const sel = useDriveStore.getState().selectedIds;
-          const targets = visibleItems
-            .filter((i) => sel.has(i.id))
-            .map((i) => ({ id: i.id, name: i.name }));
+          const targets = selectedTargets((i) => ({ id: i.id, name: i.name }));
           if (targets.length > 0) setPendingTrash({ items: targets, permanent: true });
         }}
       />
@@ -709,7 +723,7 @@ export default function App() {
         <QuickLookModal
           items={visibleItems}
           onDownload={(item) => {
-            const txId = `dl-${Date.now()}`;
+            const txId = newTransferId('dl');
             startOptimisticTransfer(txId, item.name, 'download');
             void api
               .downloadItems(txId, [[item.id, item.name, item.type === 'dir']], handleTransferEvent)
@@ -811,6 +825,16 @@ export default function App() {
                 onClick={() => {
                   setEmptyingTrash(true);
                   void emptyTrash()
+                    .catch((err) => {
+                      useDriveStore.getState().setApiError({
+                        message: `Impossible de vider la corbeille : ${toErrorMessage(err)}`,
+                        retry: () => {
+                          setConfirmEmptyTrash(true);
+                          void emptyTrash().catch(() => useDriveStore.getState().refreshTrashCount());
+                        },
+                      });
+                      void useDriveStore.getState().refreshTrashCount();
+                    })
                     .finally(() => {
                       setEmptyingTrash(false);
                       setConfirmEmptyTrash(false);
@@ -835,18 +859,18 @@ export default function App() {
           onClose={() => setCtxMenu(null)}
           onQuickLook={() => openQuickLook(ctxMenu.item.id)}
           onDownload={() => {
-            const sel = useDriveStore.getState().selectedIds;
+            const selectedDownloads = selectedTargets(
+              (i): [number, string, boolean] => [i.id, i.name, i.type === 'dir'],
+            );
             const targets =
-              sel.size > 1
-                ? visibleItems
-                    .filter((i) => sel.has(i.id))
-                    .map((i): [number, string, boolean] => [i.id, i.name, i.type === 'dir'])
+              selectedDownloads.length > 1
+                ? selectedDownloads
                 : ([[ctxMenu.item.id, ctxMenu.item.name, ctxMenu.item.type === 'dir']] as [
                     number,
                     string,
                     boolean,
                   ][]);
-            const txId = `dl-${Date.now()}`;
+            const txId = newTransferId('dl');
             startOptimisticTransfer(txId, ctxMenu.item.name, 'download');
             void api
               .downloadItems(txId, targets, handleTransferEvent)
@@ -859,40 +883,59 @@ export default function App() {
             });
           }}
           onDuplicate={() => {
-            void api
-              .duplicateItem(ctxMenu.item.id)
-              .then(() => useDriveStore.getState().refreshAfterMutation());
+            const run = () => {
+              void api
+                .duplicateItem(ctxMenu.item.id)
+                .then(() => useDriveStore.getState().refreshAfterMutation())
+                .catch((err) => {
+                  useDriveStore.getState().setApiError({
+                    message: `Impossible de dupliquer : ${toErrorMessage(err)}`,
+                    retry: run,
+                  });
+                });
+            };
+            run();
           }}
           onToggleFavorite={() => {
             const sel = useDriveStore.getState().selectedIds;
             const nextFav = !ctxMenu.item.is_favorite;
-            if (sel.size > 1) {
-              const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
-              useDriveStore.getState().optimisticFavorite(ids, nextFav);
-              void api
-                .setItemsFavorite(ids, nextFav)
-                .catch(() => useDriveStore.getState().refreshCurrent());
-            } else {
-              useDriveStore.getState().optimisticFavorite([ctxMenu.item.id], nextFav);
-              void api
-                .toggleFavorite(ctxMenu.item.id, nextFav)
-                .catch(() => useDriveStore.getState().refreshCurrent());
-            }
+            const ids = sel.size > 1 ? selectedTargets((i) => i.id) : [ctxMenu.item.id];
+            useDriveStore.getState().optimisticFavorite(ids, nextFav);
+            const run = () => {
+              const req =
+                ids.length > 1
+                  ? api.setItemsFavorite(ids, nextFav)
+                  : api.toggleFavorite(ctxMenu.item.id, nextFav);
+              void req
+                .catch((err) => {
+                  useDriveStore.getState().setApiError({
+                    message: `Impossible de modifier les favoris : ${toErrorMessage(err)}`,
+                    retry: run,
+                  });
+                  void useDriveStore.getState().refreshCurrent();
+                });
+            };
+            run();
           }}
           onToggleCategory={(catId, assign) => {
             const sel = useDriveStore.getState().selectedIds;
-            if (sel.size > 1) {
-              const ids = visibleItems.filter((i) => sel.has(i.id)).map((i) => i.id);
-              useDriveStore.getState().optimisticCategory(ids, catId, assign);
-              void api
-                .setItemsCategory(ids, catId, assign)
-                .catch(() => useDriveStore.getState().refreshCurrent());
-            } else {
-              useDriveStore.getState().optimisticCategory([ctxMenu.item.id], catId, assign);
-              void api
-                .setItemCategory(ctxMenu.item.id, catId, assign)
-                .catch(() => useDriveStore.getState().refreshCurrent());
-            }
+            const ids = sel.size > 1 ? selectedTargets((i) => i.id) : [ctxMenu.item.id];
+            useDriveStore.getState().optimisticCategory(ids, catId, assign);
+            const run = () => {
+              const req =
+                ids.length > 1
+                  ? api.setItemsCategory(ids, catId, assign)
+                  : api.setItemCategory(ctxMenu.item.id, catId, assign);
+              void req
+                .catch((err) => {
+                  useDriveStore.getState().setApiError({
+                    message: `Impossible d'appliquer la catégorie : ${toErrorMessage(err)}`,
+                    retry: run,
+                  });
+                  void useDriveStore.getState().refreshCurrent();
+                });
+            };
+            run();
           }}
           onTogglePin={() => {
             if (pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)) {
@@ -905,9 +948,7 @@ export default function App() {
             const sel = useDriveStore.getState().selectedIds;
             const targets =
               sel.size > 1
-                ? visibleItems
-                    .filter((i) => sel.has(i.id))
-                    .map((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id])
+                ? selectedTargets((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id])
                 : ([[ctxMenu.item.id, ctxMenu.item.parent_id ?? rootFolder.id]] as [
                     number,
                     number,
@@ -918,18 +959,25 @@ export default function App() {
                 targets.map(([id]) => id),
                 { affectsTrash: true },
               );
-            void api
-              .restoreTrashItems(targets)
-              .then(() => useDriveStore.getState().refreshTrashCount())
-              .catch(() => useDriveStore.getState().refreshCurrent());
+            const run = () => {
+              void api
+                .restoreTrashItems(targets)
+                .then(() => useDriveStore.getState().refreshTrashCount())
+                .catch((err) => {
+                  useDriveStore.getState().setApiError({
+                    message: `Impossible de restaurer : ${toErrorMessage(err)}`,
+                    retry: run,
+                  });
+                  void useDriveStore.getState().refreshCurrent();
+                });
+            };
+            run();
           }}
           onPermanentDelete={() => {
             const sel = useDriveStore.getState().selectedIds;
             const targets =
               sel.size > 1
-                ? visibleItems
-                    .filter((i) => sel.has(i.id))
-                    .map((i) => ({ id: i.id, name: i.name }))
+                ? selectedTargets((i) => ({ id: i.id, name: i.name }))
                 : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
             setPendingTrash({ items: targets, permanent: true });
           }}
@@ -937,9 +985,7 @@ export default function App() {
             const sel = useDriveStore.getState().selectedIds;
             const targets =
               sel.size > 1
-                ? visibleItems
-                    .filter((i) => sel.has(i.id))
-                    .map((i) => ({ id: i.id, name: i.name }))
+                ? selectedTargets((i) => ({ id: i.id, name: i.name }))
                 : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
             setPendingTrash({ items: targets, permanent: false });
           }}
@@ -962,9 +1008,15 @@ export default function App() {
               st.view === 'drive'
                 ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id)
                 : st.rootFolder.id;
-            await api.createFolder(parentId, value);
-            setPromptModal(null);
-            await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: parentId });
+            try {
+              await api.createFolder(parentId, value);
+              setPromptModal(null);
+              await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: parentId });
+            } catch (err) {
+              useDriveStore.getState().setApiError({
+                message: `Impossible de créer le dossier : ${toErrorMessage(err)}`,
+              });
+            }
           } else {
             const target = promptModal.item;
             setPromptModal(null);
@@ -973,7 +1025,10 @@ export default function App() {
             try {
               const cancelId = await api.renameItem(target.id, value);
               if (cancelId) useDriveStore.getState().recordUndo('Renommage', [cancelId]);
-            } catch {
+            } catch (err) {
+              useDriveStore.getState().setApiError({
+                message: `Impossible de renommer : ${toErrorMessage(err)}`,
+              });
               await useDriveStore.getState().refreshCurrent();
             }
           }

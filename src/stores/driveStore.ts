@@ -75,7 +75,7 @@ interface DriveState {
   breadcrumbs: BreadcrumbNode[];
   trashBreadcrumbs: BreadcrumbNode[];
   trashCount: number;
-  lastUndo: UndoEntry | null;
+  undoStack: UndoEntry[];
   undoToast: string | null;
   items: FileItem[];
   loading: boolean;
@@ -89,6 +89,7 @@ interface DriveState {
   videoOrientationFilter: VideoOrientationFilter;
   videoOrientations: Record<number, VideoOrientation>;
   viewMode: 'grid' | 'list';
+  visibleColumns: number;
   selectedIds: Set<number>;
   focusedId: number | null;
   localFilter: string;
@@ -143,6 +144,7 @@ interface DriveState {
   recordVideoOrientation: (fileId: number, width: number, height: number) => void;
   resolveVisibleVideoOrientations: () => Promise<void>;
   setViewMode: (mode: 'grid' | 'list') => void;
+  setVisibleColumns: (columns: number) => void;
   setLocalFilter: (filter: string) => void;
   setApiError: (error: ApiErrorToast) => void;
   clearApiError: () => void;
@@ -227,6 +229,18 @@ function activeCacheKey(view: NavView, categoryId: number | null): string {
 }
 
 let undoToastTimer: number | null = null;
+const pendingOrientations = new Map<number, VideoOrientation>();
+let orientationFlushTimer: number | null = null;
+
+function flushPendingOrientations() {
+  orientationFlushTimer = null;
+  if (pendingOrientations.size === 0) return;
+  const batch = Object.fromEntries(pendingOrientations);
+  pendingOrientations.clear();
+  useDriveStore.setState((s) => ({
+    videoOrientations: { ...s.videoOrientations, ...batch },
+  }));
+}
 
 export const useDriveStore = create<DriveState>((set, get) => ({
   authenticated: false,
@@ -241,7 +255,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   breadcrumbs: [{ id: 1, name: 'Mon Drive' }],
   trashBreadcrumbs: [{ id: 0, name: 'Corbeille' }],
   trashCount: 0,
-  lastUndo: null,
+  undoStack: [],
   undoToast: null,
   items: [],
   loading: false,
@@ -255,6 +269,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   videoOrientationFilter: 'all',
   videoOrientations: {},
   viewMode: 'grid',
+  visibleColumns: 1,
   selectedIds: new Set(),
   focusedId: null,
   localFilter: '',
@@ -363,12 +378,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     };
 
     prefetchSpecial('recents', 'recents', 24);
-    prefetchSpecial('favorites', 'favorites', null);
-    prefetchSpecial('trash', 'trash', null);
 
     const topDirs = get()
       .items.filter((i) => i.type === 'dir')
-      .slice(0, 6);
+      .slice(0, 3);
     for (const dir of topDirs) {
       get().prefetchFolder(dir.id);
     }
@@ -411,7 +424,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       if (latest.view === 'drive' && latest.breadcrumbs.at(-1)?.id === dirId) {
         set({ items: files, loading: false, error: null });
       }
-      for (const sub of files.filter((f) => f.type === 'dir').slice(0, 4)) {
+      for (const sub of files.filter((f) => f.type === 'dir').slice(0, 2)) {
         get().prefetchFolder(sub.id);
       }
     } catch (e) {
@@ -559,7 +572,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       nextCrumbs =
         idx >= 0 ? trashBreadcrumbs.slice(0, idx + 1) : [...trashBreadcrumbs, { id: dirId, name }];
     }
-    const cacheKey = `trash-dir:${dirId}`;
+    const cacheKey = `trash-dir:${dirId}:${sortBy}:${sortDir}`;
     const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
     set({
       view: 'trash',
@@ -634,15 +647,16 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   recordUndo: (label, cancelIds) => {
     const valid = cancelIds.filter(Boolean);
     if (valid.length === 0) return;
-    set({ lastUndo: { label, cancelIds: valid } });
+    set((s) => ({ undoStack: [...s.undoStack, { label, cancelIds: valid }].slice(-10) }));
   },
 
   dismissUndoToast: () => set({ undoToast: null }),
 
   undoLastAction: async () => {
-    const entry = get().lastUndo;
+    const stack = get().undoStack;
+    const entry = stack[stack.length - 1];
     if (!entry || entry.cancelIds.length === 0) return;
-    set({ lastUndo: null });
+    set((s) => ({ undoStack: s.undoStack.slice(0, -1) }));
     try {
       await api.cancelActions(entry.cancelIds);
       invalidateMemoryKeys(() => true);
@@ -1008,9 +1022,15 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     const orient: VideoOrientation =
       ratio > 1.08 ? 'landscape' : ratio < 1 / 1.08 ? 'portrait' : 'square';
     if (get().videoOrientations[fileId] === orient) return;
-    set((s) => ({
-      videoOrientations: { ...s.videoOrientations, [fileId]: orient },
-    }));
+    pendingOrientations.set(fileId, orient);
+    if (pendingOrientations.size >= 24) {
+      if (orientationFlushTimer != null) window.clearTimeout(orientationFlushTimer);
+      flushPendingOrientations();
+      return;
+    }
+    if (orientationFlushTimer == null) {
+      orientationFlushTimer = window.setTimeout(flushPendingOrientations, 200);
+    }
   },
 
   resolveVisibleVideoOrientations: async () => {
@@ -1032,6 +1052,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   setViewMode: (viewMode) => set({ viewMode }),
+  setVisibleColumns: (visibleColumns) =>
+    set((s) => (s.visibleColumns === visibleColumns ? s : { visibleColumns })),
   setLocalFilter: (localFilter) => set({ localFilter }),
   setApiError: (apiError) => set({ apiError }),
   clearApiError: () => set({ apiError: null }),
