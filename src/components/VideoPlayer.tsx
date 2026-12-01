@@ -77,7 +77,11 @@ export function VideoPlayer({
 
   const isTranscodeStream = activeSrc.includes('mode=transcode');
 
+  const prevSrcRef = useRef(src);
+
   useEffect(() => {
+    if (prevSrcRef.current === src) return;
+    prevSrcRef.current = src;
     const v = videoRef.current;
     if (v) {
       v.pause();
@@ -96,6 +100,8 @@ export function VideoPlayer({
     const v = videoRef.current;
     return () => {
       if (!v) return;
+      v.muted = true;
+      v.volume = 0;
       v.pause();
       v.removeAttribute('src');
       v.load();
@@ -149,6 +155,7 @@ export function VideoPlayer({
       const v = videoRef.current;
       if (!v) return;
       if (isTranscodeStream) {
+        v.pause();
         const base = activeSrc.replace(/&start=[^&]*/g, '');
         setSeekOffset(clamped);
         setCurrentTime(clamped);
@@ -281,6 +288,7 @@ export function VideoPlayer({
         onDoubleClick={() => void toggleFullscreen()}
         onError={() => {
           if (fallbackSrc && !usedFallback) {
+            videoRef.current?.pause();
             setUsedFallback(true);
             setSeekOffset(0);
             setPlaybackError(null);
