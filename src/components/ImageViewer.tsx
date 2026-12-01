@@ -439,28 +439,6 @@ export function ImageViewer({
               onOpenChange={setCatMenuOpen}
             />
           )}
-          {onPrev && (
-            <button
-              type="button"
-              aria-label="Précédent"
-              disabled={!hasPrev}
-              onClick={onPrev}
-              className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/20 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer"
-            >
-              <IconChevronLeft size={16} stroke={1.75} />
-            </button>
-          )}
-          {onNext && (
-            <button
-              type="button"
-              aria-label="Suivant"
-              disabled={!hasNext}
-              onClick={onNext}
-              className="w-8 h-8 rounded-full bg-white/12 hover:bg-white/20 backdrop-blur-md text-white flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer"
-            >
-              <IconChevronRight size={16} stroke={1.75} />
-            </button>
-          )}
           {onDownload && (
             <button
               type="button"

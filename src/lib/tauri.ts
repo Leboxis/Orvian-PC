@@ -285,6 +285,7 @@ export const api = {
     return invoke<string>('download_and_open', { transferId, fileId, name, onEvent: channel });
   },
   cancelTransfer: (transferId: string) => invoke<boolean>('cancel_transfer', { transferId }),
+  getLocalThumbnail: (path: string) => invoke<string | null>('get_local_thumbnail', { path }),
   getPreferences: () => invoke<UserPreferences>('get_preferences'),
   savePreferences: (prefs: UserPreferences) => invoke<void>('save_preferences', { prefs }),
   getPinnedSpaces: () => invoke<PinnedSpace[]>('get_pinned_spaces'),

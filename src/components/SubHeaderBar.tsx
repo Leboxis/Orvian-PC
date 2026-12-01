@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Menu } from '@base-ui/react/menu';
 import {
   IconApps,
@@ -54,7 +55,7 @@ const ORIENTATION_OPTIONS: {
   { value: 'square', title: 'Vidéos carrées', icon: IconSquare },
 ];
 
-export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
+export const SubHeaderBar = memo(function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
   const view = useDriveStore((s) => s.view);
   const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
   const sortBy = useDriveStore((s) => s.sortBy);
@@ -265,4 +266,4 @@ export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
       </div>
     </div>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -101,6 +101,62 @@ function ApiErrorToast({
   );
 }
 
+const UploadFab = memo(function UploadFab({
+  onImport,
+  reducedMotion,
+}: {
+  onImport: () => void;
+  reducedMotion: boolean;
+}) {
+  const [hovered, setHovered] = useState(false);
+  const [pulse, setPulse] = useState(0);
+  return (
+    <motion.button
+      type="button"
+      aria-label="Importer"
+      title="Importer des fichiers"
+      onHoverStart={() => setHovered(true)}
+      onHoverEnd={() => setHovered(false)}
+      onClick={() => {
+        setPulse((n) => n + 1);
+        onImport();
+      }}
+      whileHover={reducedMotion ? undefined : { scale: 1.08, y: -2 }}
+      whileTap={reducedMotion ? { opacity: 0.85 } : { scale: 0.91, y: 1 }}
+      transition={{ type: 'spring', stiffness: 460, damping: 22, mass: 0.65 }}
+      style={{ backgroundColor: 'var(--user-accent)' }}
+      className="fixed bottom-5 right-5 z-40 w-11 h-11 rounded-full text-white shadow-lg flex items-center justify-center cursor-pointer overflow-visible gpu-layer"
+    >
+      {!reducedMotion && pulse > 0 && (
+        <motion.span
+          key={pulse}
+          aria-hidden="true"
+          initial={{ scale: 0.95, opacity: 0.45 }}
+          animate={{ scale: 1.65, opacity: 0 }}
+          transition={{ duration: 0.28, ease: [0.23, 1, 0.32, 1] }}
+          style={{ borderColor: 'var(--user-accent)' }}
+          className="pointer-events-none absolute inset-0 rounded-full border-2"
+        />
+      )}
+      <motion.span
+        key={pulse}
+        animate={
+          reducedMotion
+            ? undefined
+            : hovered
+              ? { y: -2.5, rotate: -6, scale: 1.06 }
+              : { y: 0, rotate: 0, scale: 1 }
+        }
+        initial={!reducedMotion && pulse > 0 ? { y: -6, opacity: 0.4, scale: 0.85 } : false}
+        transition={{ type: 'spring', stiffness: 520, damping: 20, mass: 0.55 }}
+        className="flex items-center justify-center"
+      >
+        <IconUpload size={18} stroke={2} />
+      </motion.span>
+    </motion.button>
+  );
+});
+
 const EMPTY_ORIENTATIONS: Record<number, 'landscape' | 'portrait' | 'square'> = {};
 const FOCUS_AUTH_CHECK_THROTTLE_MS = 2 * 60 * 1000;
 
@@ -148,8 +204,6 @@ export default function App() {
   const handleTransferEvent = useDriveStore((s) => s.handleTransferEvent);
 
   const reducedMotion = useReducedMotion();
-  const [uploadHovered, setUploadHovered] = useState(false);
-  const [uploadPulse, setUploadPulse] = useState(0);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
   const [promptModal, setPromptModal] = useState<
@@ -158,8 +212,7 @@ export default function App() {
     | null
   >(null);
 
-  const prefs = usePrefsStore((s) => s.prefs);
-  const pinnedSpaces = usePrefsStore((s) => s.pinnedSpaces);
+  const doubleClickAction = usePrefsStore((s) => s.prefs.double_click_action);
   const personalizeOpen = usePrefsStore((s) => s.personalizeOpen);
   const loadPrefs = usePrefsStore((s) => s.loadPrefs);
   const pinFolder = usePrefsStore((s) => s.pinFolder);
@@ -346,7 +399,7 @@ export default function App() {
               const firstName =
                 ev.payload.paths[0].replace(/\\/g, '/').split('/').filter(Boolean).pop() ??
                 'Importation';
-              st.startOptimisticTransfer(txId, firstName, 'upload');
+              st.startOptimisticTransfer(txId, firstName, 'upload', { localPaths: ev.payload.paths });
               void api
                 .uploadLocalPaths(txId, ev.payload.paths, destId, st.handleTransferEvent)
                 .then(() => useDriveStore.getState().refreshAfterMutation())
@@ -378,9 +431,12 @@ export default function App() {
         }
         return;
       }
-      if (prefs.double_click_action === 'download_open') {
+      if (doubleClickAction === 'download_open') {
         const txId = newTransferId('open');
-        startOptimisticTransfer(txId, item.name, 'download');
+        startOptimisticTransfer(txId, item.name, 'download', {
+          fileId: item.id,
+          inTrash: useDriveStore.getState().view === 'trash',
+        });
         void api
           .downloadAndOpen(txId, item.id, item.name, handleTransferEvent)
           .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
@@ -389,11 +445,11 @@ export default function App() {
       }
     },
     [
+      doubleClickAction,
       handleTransferEvent,
       openFolder,
       openQuickLook,
       openTrashFolder,
-      prefs.double_click_action,
       startOptimisticTransfer,
     ],
   );
@@ -414,7 +470,7 @@ export default function App() {
         : st.rootFolder.id;
     const txId = newTransferId('up');
     const firstName = paths[0].replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? 'Importation';
-    st.startOptimisticTransfer(txId, firstName, 'upload');
+    st.startOptimisticTransfer(txId, firstName, 'upload', { localPaths: paths });
     try {
       await api.uploadLocalPaths(txId, paths, destId, st.handleTransferEvent);
       await useDriveStore.getState().refreshAfterMutation();
@@ -450,6 +506,28 @@ export default function App() {
   const handleContextMenu = useCallback((item: FileItem, pos: { x: number; y: number }) => {
     setCtxMenu({ item, pos });
   }, []);
+
+  const handleRetryCurrent = useCallback(() => {
+    void refreshCurrent();
+  }, [refreshCurrent]);
+
+  const handleOpenEmptyTrash = useCallback(() => {
+    setConfirmEmptyTrash(true);
+  }, []);
+
+  const handleQuickLookDownload = useCallback(
+    (item: FileItem) => {
+      const txId = newTransferId('dl');
+      startOptimisticTransfer(txId, item.name, 'download', {
+        fileId: item.id,
+        inTrash: useDriveStore.getState().view === 'trash',
+      });
+      void api
+        .downloadItems(txId, [[item.id, item.name, item.type === 'dir']], handleTransferEvent)
+        .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
+    },
+    [handleTransferEvent, startOptimisticTransfer],
+  );
 
   const handleEndReached = useCallback(() => {
     void useDriveStore.getState().loadMore();
@@ -598,10 +676,10 @@ export default function App() {
           dragOverlay.active ? 'blur-[10px]' : ''
         }`}
       >
-        <Sidebar onNewFolder={() => void handleNewFolder()} />
+        <Sidebar onNewFolder={handleNewFolder} />
         <div className="flex-1 flex flex-col min-w-0 bg-canvas relative">
           <Topbar />
-          <SubHeaderBar onEmptyTrash={() => setConfirmEmptyTrash(true)} />
+          <SubHeaderBar onEmptyTrash={handleOpenEmptyTrash} />
           <main className="flex-1 min-h-0 overflow-hidden px-6 pb-4">
             {view === 'categories' && activeCategoryId == null && activeCategoryIds.length === 0 ? (
               <SortableCategoryStack
@@ -625,7 +703,7 @@ export default function App() {
                 inTrash={view === 'trash'}
                 scrollKey={activeScrollKey}
                 error={error}
-                onRetry={() => void refreshCurrent()}
+                onRetry={handleRetryCurrent}
                 onOpenItem={handleOpenItem}
                 onContextMenu={handleContextMenu}
                 onDropMove={handleDropMove}
@@ -638,7 +716,7 @@ export default function App() {
                 items={visibleItems}
                 scrollKey={activeScrollKey}
                 error={error}
-                onRetry={() => void refreshCurrent()}
+                onRetry={handleRetryCurrent}
                 onOpenItem={handleOpenItem}
                 onContextMenu={handleContextMenu}
                 onDropMove={handleDropMove}
@@ -652,51 +730,7 @@ export default function App() {
       </div>
 
       {authenticated && (
-        <motion.button
-          type="button"
-          aria-label="Importer"
-          title="Importer des fichiers"
-          onHoverStart={() => setUploadHovered(true)}
-          onHoverEnd={() => setUploadHovered(false)}
-          onClick={() => {
-            setUploadPulse((n) => n + 1);
-            void handleImport();
-          }}
-          whileHover={reducedMotion ? undefined : { scale: 1.08, y: -2 }}
-          whileTap={reducedMotion ? { opacity: 0.85 } : { scale: 0.91, y: 1 }}
-          transition={{ type: 'spring', stiffness: 460, damping: 22, mass: 0.65 }}
-          style={{ backgroundColor: 'var(--user-accent)' }}
-          className="fixed bottom-5 right-5 z-40 w-11 h-11 rounded-full text-white shadow-lg flex items-center justify-center cursor-pointer overflow-visible gpu-layer"
-        >
-          {!reducedMotion && uploadPulse > 0 && (
-            <motion.span
-              key={uploadPulse}
-              aria-hidden="true"
-              initial={{ scale: 0.95, opacity: 0.45 }}
-              animate={{ scale: 1.65, opacity: 0 }}
-              transition={{ duration: 0.28, ease: [0.23, 1, 0.32, 1] }}
-              style={{ borderColor: 'var(--user-accent)' }}
-              className="pointer-events-none absolute inset-0 rounded-full border-2"
-            />
-          )}
-          <motion.span
-            key={uploadPulse}
-            animate={
-              reducedMotion
-                ? undefined
-                : uploadHovered
-                  ? { y: -2.5, rotate: -6, scale: 1.06 }
-                  : { y: 0, rotate: 0, scale: 1 }
-            }
-            initial={
-              !reducedMotion && uploadPulse > 0 ? { y: -6, opacity: 0.4, scale: 0.85 } : false
-            }
-            transition={{ type: 'spring', stiffness: 520, damping: 20, mass: 0.55 }}
-            className="flex items-center justify-center"
-          >
-            <IconUpload size={18} stroke={2} />
-          </motion.span>
-        </motion.button>
+        <UploadFab onImport={() => void handleImport()} reducedMotion={Boolean(reducedMotion)} />
       )}
 
       <AnimatePresence>
@@ -805,16 +839,7 @@ export default function App() {
       />
 
       <Suspense fallback={null}>
-        <QuickLookModal
-          items={visibleItems}
-          onDownload={(item) => {
-            const txId = newTransferId('dl');
-            startOptimisticTransfer(txId, item.name, 'download');
-            void api
-              .downloadItems(txId, [[item.id, item.name, item.type === 'dir']], handleTransferEvent)
-              .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
-          }}
-        />
+        <QuickLookModal items={visibleItems} onDownload={handleQuickLookDownload} />
       </Suspense>
       <TransferPill />
       <UpdateToast />
@@ -944,7 +969,7 @@ export default function App() {
           item={ctxMenu.item}
           position={ctxMenu.pos}
           categories={categories}
-          isPinned={pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)}
+          isPinned={usePrefsStore.getState().pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)}
           inTrash={view === 'trash'}
           selectedCount={
             useDriveStore.getState().selectedIds.has(ctxMenu.item.id)
@@ -965,7 +990,10 @@ export default function App() {
                     boolean,
                   ][]);
             const txId = newTransferId('dl');
-            startOptimisticTransfer(txId, ctxMenu.item.name, 'download');
+            startOptimisticTransfer(txId, ctxMenu.item.name, 'download', {
+              fileId: ctxMenu.item.id,
+              inTrash: view === 'trash',
+            });
             void api
               .downloadItems(txId, targets, handleTransferEvent)
               .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
@@ -996,7 +1024,7 @@ export default function App() {
             setColorModalFolder({
               id: ctxMenu.item.id,
               name: ctxMenu.item.name,
-              color: ctxMenu.item.color || prefs.accent || '#389BFF',
+              color: ctxMenu.item.color || usePrefsStore.getState().prefs.accent || '#389BFF',
             });
           }}
           onToggleFavorite={() => {
@@ -1041,7 +1069,7 @@ export default function App() {
             run();
           }}
           onTogglePin={() => {
-            if (pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)) {
+            if (usePrefsStore.getState().pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)) {
               void unpinFolder(ctxMenu.item.id);
             } else {
               void pinFolder(ctxMenu.item.id, ctxMenu.item.name, ctxMenu.item.color ?? '#FF007A');
@@ -1101,7 +1129,7 @@ export default function App() {
         title={promptModal?.mode === 'rename' ? 'Renommer' : 'Nouveau dossier'}
         placeholder={promptModal?.mode === 'rename' ? 'Nouveau nom' : 'Nom du dossier'}
         initialValue={promptModal?.mode === 'rename' ? promptModal.item.name : ''}
-        initialColor={prefs.accent || '#389BFF'}
+        initialColor={usePrefsStore.getState().prefs.accent || '#389BFF'}
         submitLabel={promptModal?.mode === 'rename' ? 'Renommer' : 'Créer'}
         onCancel={() => setPromptModal(null)}
         onSubmit={async (value, color) => {

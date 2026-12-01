@@ -1,15 +1,24 @@
+import { memo } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { IconArrowLeft, IconMinus, IconSquare, IconX } from '@tabler/icons-react';
 import { useDriveStore } from '../stores/driveStore';
 import { Breadcrumb } from './Breadcrumb';
 import { SearchBar } from './SearchBar';
 
-export function Topbar() {
+export const Topbar = memo(function Topbar() {
   const view = useDriveStore((s) => s.view);
   const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
   const trashBreadcrumbs = useDriveStore((s) => s.trashBreadcrumbs);
-  const categories = useDriveStore((s) => s.categories);
-  const activeCategoryIds = useDriveStore((s) => s.activeCategoryIds);
+  const activeCategoryLabel = useDriveStore((s) => {
+    if (s.view !== 'categories' || s.activeCategoryIds.length === 0) return '';
+    return s.activeCategoryIds
+      .map((id) => s.categories.find((c) => c.id === id)?.name)
+      .filter((n): n is string => Boolean(n))
+      .join(' + ');
+  });
+  const hasActiveCrossCategories = useDriveStore(
+    (s) => s.view === 'categories' && s.activeCategoryIds.length > 0,
+  );
   const searchQuery = useDriveStore((s) => s.searchQuery);
   const navigateBreadcrumb = useDriveStore((s) => s.navigateBreadcrumb);
   const navigateTrashBreadcrumb = useDriveStore((s) => s.navigateTrashBreadcrumb);
@@ -18,17 +27,10 @@ export function Topbar() {
   const openSpecialView = useDriveStore((s) => s.openSpecialView);
   const rootFolder = useDriveStore((s) => s.rootFolder);
 
-  const activeCategoryNames = activeCategoryIds
-    .map((id) => categories.find((c) => c.id === id)?.name)
-    .filter((n): n is string => Boolean(n));
-
   const viewLabels: Record<string, string> = {
     recents: 'Récents',
     favorites: 'Favoris',
-    categories:
-      activeCategoryNames.length > 0
-        ? `Catégories · ${activeCategoryNames.join(' + ')}`
-        : 'Catégories',
+    categories: activeCategoryLabel ? `Catégories · ${activeCategoryLabel}` : 'Catégories',
     trash: 'Corbeille',
     search: `Recherche : ${searchQuery}`,
   };
@@ -46,7 +48,7 @@ export function Topbar() {
   const handleBack = () => {
     if (view === 'trash' && trashBreadcrumbs.length > 1) {
       void navigateTrashBreadcrumb(trashBreadcrumbs.length - 2);
-    } else if (view === 'categories' && activeCategoryIds.length > 0) {
+    } else if (hasActiveCrossCategories) {
       void openSpecialView('categories', null);
     } else if (view !== 'drive') {
       void openFolder(rootFolder.id, rootFolder.name);
@@ -127,4 +129,4 @@ export function Topbar() {
       </div>
     </header>
   );
-}
+});

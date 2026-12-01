@@ -146,7 +146,7 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     }
   });
 
-  it('TransferPill renders minimal progress bar without text and calls cancel_transfer on click', () => {
+  it('TransferPill renders attachment card with file name, progress and cancel_transfer on click', () => {
     invokeMock.mockResolvedValue(true);
     useDriveStore.setState({
       transfers: {
@@ -163,7 +163,8 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
 
     render(<TransferPill />);
     expect(screen.getByTestId('transfer-toast')).toBeInTheDocument();
-    expect(screen.queryByText('archive.zip')).not.toBeInTheDocument();
+    expect(screen.getByText('archive.zip')).toBeInTheDocument();
+    expect(screen.getByText(/50%/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Annuler le transfert/i }));
     expect(invokeMock).toHaveBeenCalledWith('cancel_transfer', { transferId: 'tx-9' });

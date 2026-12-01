@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   IconClock,
   IconCloud,
@@ -26,7 +27,7 @@ interface SidebarProps {
   onNewFolder: () => void;
 }
 
-export function Sidebar({ onNewFolder }: SidebarProps) {
+export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
   const view = useDriveStore((s) => s.view);
   const rootFolder = useDriveStore((s) => s.rootFolder);
   const profile = useDriveStore((s) => s.profile);
@@ -317,4 +318,4 @@ export function Sidebar({ onNewFolder }: SidebarProps) {
       </div>
     </motion.aside>
   );
-}
+});

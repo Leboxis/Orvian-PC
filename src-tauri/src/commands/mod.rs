@@ -1203,6 +1203,127 @@ pub async fn cancel_transfer(
     Ok(state.transfers.cancel(&transfer_id))
 }
 
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+async fn run_ffmpeg_thumb(path: &std::path::Path, seek: Option<&str>) -> Option<Vec<u8>> {
+    let ffmpeg = orvian_core::proxy::resolve_ffmpeg_binary();
+    let mut cmd = tokio::process::Command::new(&ffmpeg);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    if let Some(s) = seek {
+        cmd.args(["-ss", s]);
+    }
+    cmd.arg("-i")
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=96:96:force_original_aspect_ratio=increase,crop=96:96",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "-q:v",
+            "5",
+            "-",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+
+    let output = tokio::time::timeout(std::time::Duration::from_secs(4), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if output.status.success() && !output.stdout.is_empty() {
+        Some(output.stdout)
+    } else {
+        None
+    }
+}
+
+#[tauri::command]
+pub async fn get_local_thumbnail(path: String) -> Result<Option<String>, AppError> {
+    let p = std::path::PathBuf::from(&path);
+    if !p.is_file() {
+        return Ok(None);
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let is_image = matches!(
+        ext.as_str(),
+        "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" | "avif"
+    );
+    let is_video = matches!(
+        ext.as_str(),
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv"
+    );
+
+    if is_image {
+        if let Ok(meta) = tokio::fs::metadata(&p).await {
+            if meta.len() <= 3 * 1024 * 1024 {
+                if let Ok(bytes) = tokio::fs::read(&p).await {
+                    let mime = match ext.as_str() {
+                        "png" => "image/png",
+                        "webp" => "image/webp",
+                        "gif" => "image/gif",
+                        "bmp" => "image/bmp",
+                        "avif" => "image/avif",
+                        _ => "image/jpeg",
+                    };
+                    return Ok(Some(format!("data:{mime};base64,{}", encode_base64(&bytes))));
+                }
+            }
+        }
+        if let Some(jpeg) = run_ffmpeg_thumb(&p, None).await {
+            return Ok(Some(format!("data:image/jpeg;base64,{}", encode_base64(&jpeg))));
+        }
+        return Ok(None);
+    }
+
+    if is_video {
+        let jpeg = match run_ffmpeg_thumb(&p, Some("00:00:00.5")).await {
+            Some(bytes) => Some(bytes),
+            None => run_ffmpeg_thumb(&p, None).await,
+        };
+        if let Some(bytes) = jpeg {
+            return Ok(Some(format!("data:image/jpeg;base64,{}", encode_base64(&bytes))));
+        }
+    }
+
+    Ok(None)
+}
+
 #[tauri::command]
 pub async fn get_preferences(state: State<'_, AppState>) -> Result<UserPreferences, AppError> {
     state.db.get_preferences()

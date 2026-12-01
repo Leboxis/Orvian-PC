@@ -55,6 +55,13 @@ export interface ActiveTransfer {
   total: number;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
   error?: string;
+  localPaths?: string[];
+  fileId?: number;
+  inTrash?: boolean;
+  startedAt?: number;
+  lastProgressAt?: number;
+  lastLoaded?: number;
+  speedBps?: number;
 }
 
 export interface UndoEntry {
@@ -158,7 +165,12 @@ interface DriveState {
   setFocusedId: (id: number | null) => void;
   openQuickLook: (id: number | null) => void;
   openRandomMedia: () => Promise<void>;
-  startOptimisticTransfer: (id: string, name: string, kind: 'upload' | 'download') => void;
+  startOptimisticTransfer: (
+    id: string,
+    name: string,
+    kind: 'upload' | 'download',
+    opts?: { localPaths?: string[]; fileId?: number; inTrash?: boolean },
+  ) => void;
   handleTransferEvent: (ev: TransferEvent) => void;
   dismissTransfer: (id: string) => void;
 }
@@ -1212,18 +1224,37 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
   },
 
-  startOptimisticTransfer: (id, name, kind) =>
-    set((s) => ({
-      transfers: {
-        ...s.transfers,
-        [id]: { id, name, kind, loaded: 0, total: 0, status: 'running' },
-      },
-    })),
+  startOptimisticTransfer: (id, name, kind, opts) =>
+    set((s) => {
+      const now = Date.now();
+      return {
+        transfers: {
+          ...s.transfers,
+          [id]: {
+            id,
+            name,
+            kind,
+            loaded: 0,
+            total: 0,
+            status: 'running',
+            localPaths: opts?.localPaths,
+            fileId: opts?.fileId,
+            inTrash: opts?.inTrash,
+            startedAt: now,
+            lastProgressAt: now,
+            lastLoaded: 0,
+            speedBps: 0,
+          },
+        },
+      };
+    }),
 
   handleTransferEvent: (ev) =>
     set((s) => {
       const next = { ...s.transfers };
+      const now = Date.now();
       if (ev.event === 'Started') {
+        const prev = next[ev.data.id];
         next[ev.data.id] = {
           id: ev.data.id,
           name: ev.data.name,
@@ -1231,8 +1262,28 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           loaded: 0,
           total: ev.data.total,
           status: 'running',
+          localPaths: prev?.localPaths,
+          fileId: prev?.fileId,
+          inTrash: prev?.inTrash,
+          startedAt: now,
+          lastProgressAt: now,
+          lastLoaded: 0,
+          speedBps: prev?.speedBps ?? 0,
         };
       } else if (ev.event === 'Progress') {
+        const prev = next[ev.data.id];
+        const prevLoaded = prev?.lastLoaded ?? prev?.loaded ?? 0;
+        const prevTime = prev?.lastProgressAt ?? prev?.startedAt ?? now;
+        const dtSec = (now - prevTime) / 1000;
+        const deltaBytes = ev.data.loaded - prevLoaded;
+        let speedBps = prev?.speedBps ?? 0;
+        if (dtSec >= 0.15 && deltaBytes > 0) {
+          const instant = deltaBytes / dtSec;
+          speedBps = speedBps > 0 ? speedBps * 0.65 + instant * 0.35 : instant;
+        } else if (prev?.startedAt && ev.data.loaded > 0 && speedBps === 0) {
+          const totalSec = Math.max(0.1, (now - prev.startedAt) / 1000);
+          speedBps = ev.data.loaded / totalSec;
+        }
         next[ev.data.id] = {
           id: ev.data.id,
           name: ev.data.name,
@@ -1240,13 +1291,27 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           loaded: ev.data.loaded,
           total: ev.data.total,
           status: 'running',
+          localPaths: prev?.localPaths,
+          fileId: prev?.fileId,
+          inTrash: prev?.inTrash,
+          startedAt: prev?.startedAt ?? now,
+          lastProgressAt: dtSec >= 0.15 ? now : prevTime,
+          lastLoaded: dtSec >= 0.15 ? ev.data.loaded : prevLoaded,
+          speedBps,
         };
       } else if (ev.event === 'Completed') {
         const cur = next[ev.data.id];
-        if (cur) next[ev.data.id] = { ...cur, loaded: cur.total || cur.loaded, status: 'completed' };
+        if (cur) {
+          next[ev.data.id] = {
+            ...cur,
+            loaded: cur.total || cur.loaded,
+            status: 'completed',
+          };
+        }
       } else if (ev.event === 'Failed') {
         const cur = next[ev.data.id];
         next[ev.data.id] = {
+          ...cur,
           id: ev.data.id,
           name: cur?.name ?? 'Transfert',
           kind: cur?.kind ?? 'upload',

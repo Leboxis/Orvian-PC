@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { IconDownload, IconFolder, IconFolderFilled, IconRefresh, IconTrash, IconX } from '@tabler/icons-react';
 import { motion } from 'motion/react';
@@ -7,8 +8,13 @@ import { useUpdateStore } from '../stores/updateStore';
 
 const ACCENTS = ['#FF007A', '#389BFF', '#10B981', '#8B5CF6', '#E85D22'];
 
-export function PersonalizeDrawer() {
+export const PersonalizeDrawer = memo(function PersonalizeDrawer() {
   const open = usePrefsStore((s) => s.personalizeOpen);
+  if (!open) return null;
+  return <PersonalizeDrawerContent />;
+});
+
+function PersonalizeDrawerContent() {
   const setOpen = usePrefsStore((s) => s.setPersonalizeOpen);
   const prefs = usePrefsStore((s) => s.prefs);
   const pinnedSpaces = usePrefsStore((s) => s.pinnedSpaces);
@@ -23,8 +29,6 @@ export function PersonalizeDrawer() {
   const updateProgress = useUpdateStore((s) => s.progress);
   const checkForUpdate = useUpdateStore((s) => s.checkForUpdate);
   const installAndRestart = useUpdateStore((s) => s.installAndRestart);
-
-  if (!open) return null;
 
   const pickDownloadDir = async () => {
     const dir = await openDialog({ directory: true, multiple: false });

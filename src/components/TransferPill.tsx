@@ -1,9 +1,268 @@
-import { useEffect } from 'react';
-import { IconCheck, IconDownload, IconUpload, IconX } from '@tabler/icons-react';
-import { api } from '../lib/tauri';
-import { useDriveStore } from '../stores/driveStore';
+import { memo, useEffect, useState } from 'react';
+import { IconCheck, IconX } from '@tabler/icons-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { classifyPreview, formatBytes, getExtension } from '../lib/format';
+import { api, thumbUrl } from '../lib/tauri';
+import { useDriveStore, type ActiveTransfer } from '../stores/driveStore';
 
-export function TransferPill() {
+const localThumbCache = new Map<string, string | null>();
+
+function resolveLocalPath(tx: ActiveTransfer): string | null {
+  const paths = tx.localPaths;
+  if (!paths || paths.length === 0) return null;
+  const target = tx.name.toLowerCase();
+  for (const p of paths) {
+    const base = p.replace(/\\/g, '/').split('/').filter(Boolean).pop()?.toLowerCase();
+    if (base === target) return p;
+  }
+  return paths[0];
+}
+
+function formatSpeed(bps: number | undefined): string | null {
+  if (!bps || !Number.isFinite(bps) || bps <= 0) return null;
+  return `${formatBytes(bps)}/s`;
+}
+
+function badgePalette(name: string): { bg: string; fold: string; fg: string; label: string } {
+  const ext = getExtension(name).toUpperCase().slice(0, 4) || 'FILE';
+  const kind = classifyPreview(name);
+  if (kind === 'pdf') {
+    return {
+      bg: 'rgba(239, 68, 68, 0.16)',
+      fold: 'rgba(239, 68, 68, 0.34)',
+      fg: '#F87171',
+      label: 'PDF',
+    };
+  }
+  if (kind === 'video') {
+    return {
+      bg: 'rgba(56, 189, 248, 0.16)',
+      fold: 'rgba(56, 189, 248, 0.34)',
+      fg: '#38BDF8',
+      label: ext,
+    };
+  }
+  if (kind === 'image') {
+    return {
+      bg: 'rgba(244, 114, 182, 0.16)',
+      fold: 'rgba(244, 114, 182, 0.34)',
+      fg: '#F472B6',
+      label: ext,
+    };
+  }
+  if (kind === 'audio') {
+    return {
+      bg: 'rgba(167, 139, 250, 0.16)',
+      fold: 'rgba(167, 139, 250, 0.34)',
+      fg: '#A78BFA',
+      label: ext,
+    };
+  }
+  if (kind === 'text') {
+    return {
+      bg: 'rgba(16, 185, 129, 0.16)',
+      fold: 'rgba(16, 185, 129, 0.34)',
+      fg: '#34D399',
+      label: ext,
+    };
+  }
+  return {
+    bg: 'rgba(148, 163, 184, 0.16)',
+    fold: 'rgba(148, 163, 184, 0.32)',
+    fg: '#94A3B8',
+    label: ext,
+  };
+}
+
+const TransferAttachmentCard = memo(function TransferAttachmentCard({
+  tx,
+  onDismiss,
+}: {
+  tx: ActiveTransfer;
+  onDismiss: (id: string) => void;
+}) {
+  const isUpload = tx.kind === 'upload';
+  const localPath = isUpload ? resolveLocalPath(tx) : null;
+  const previewKind = classifyPreview(tx.name);
+  const remoteThumb =
+    !isUpload &&
+    tx.fileId != null &&
+    (previewKind === 'image' || previewKind === 'video' || previewKind === 'pdf')
+      ? thumbUrl(tx.fileId, previewKind === 'image', Boolean(tx.inTrash))
+      : null;
+
+  const [localThumb, setLocalThumb] = useState<string | null>(() =>
+    localPath && localThumbCache.has(localPath) ? (localThumbCache.get(localPath) ?? null) : null,
+  );
+  const [imgErr, setImgErr] = useState(false);
+  const reducedMotion = useReducedMotion();
+
+  useEffect(() => {
+    setImgErr(false);
+  }, [remoteThumb, localPath]);
+
+  useEffect(() => {
+    if (!localPath) {
+      setLocalThumb(null);
+      return;
+    }
+    if (localThumbCache.has(localPath)) {
+      setLocalThumb(localThumbCache.get(localPath) ?? null);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getLocalThumbnail(localPath)
+      .then((dataUrl) => {
+        localThumbCache.set(localPath, dataUrl ?? null);
+        if (!cancelled) setLocalThumb(dataUrl ?? null);
+      })
+      .catch(() => {
+        localThumbCache.set(localPath, null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [localPath]);
+
+  const activeThumb = !imgErr ? (isUpload ? localThumb : remoteThumb) : null;
+
+  const isDone = tx.status === 'completed';
+  const isFailed = tx.status === 'failed' || tx.status === 'cancelled';
+  const indeterminate = tx.status === 'running' && tx.total === 0;
+  const pct = isDone
+    ? 100
+    : tx.total > 0
+      ? Math.min(100, Math.round((tx.loaded / tx.total) * 100))
+      : 0;
+  const speedText = tx.status === 'running' ? formatSpeed(tx.speedBps) : null;
+  const sizeText = tx.total > 0 ? formatBytes(tx.total) : null;
+  const palette = badgePalette(tx.name);
+
+  let subtitle: string;
+  if (isDone) {
+    const verb = isUpload ? 'Envoyé' : 'Téléchargé';
+    subtitle = sizeText ? `${verb} · ${sizeText}` : verb;
+  } else if (tx.status === 'failed') {
+    subtitle = isUpload ? "Échec de l'envoi" : 'Échec du téléchargement';
+  } else if (tx.status === 'cancelled') {
+    subtitle = 'Annulé';
+  } else if (indeterminate) {
+    subtitle = 'Préparation…';
+  } else {
+    const parts = [`${pct}%`];
+    if (sizeText) parts.push(sizeText);
+    if (speedText) parts.push(speedText);
+    subtitle = parts.join(' · ');
+  }
+
+  return (
+    <motion.div
+      data-testid="transfer-toast"
+      title={tx.error ? `${tx.name} — ${tx.error}` : tx.name}
+      initial={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={reducedMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+      transition={
+        reducedMotion
+          ? { duration: 0.12 }
+          : { type: 'spring', stiffness: 460, damping: 34 }
+      }
+      className={`group relative overflow-hidden rounded-[16px] bg-surface/95 backdrop-blur-md border shadow-[var(--shadow-popover)] pl-2.5 pr-2.5 pt-2 pb-2.5 flex items-center gap-3 w-[290px] ${
+        isFailed ? 'border-rose-500/40' : 'border-border-default'
+      }`}
+    >
+      {/* Thumbnail or KokonutUI folded-corner document badge */}
+      <div className="relative w-10 h-10 rounded-[10px] overflow-hidden shrink-0 flex items-center justify-center">
+        {activeThumb ? (
+          <img
+            src={activeThumb}
+            alt={tx.name}
+            onError={() => setImgErr(true)}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <div
+            style={{ backgroundColor: palette.bg }}
+            className="relative w-full h-full flex items-end justify-center pb-1.5"
+          >
+            <span
+              aria-hidden="true"
+              style={{ backgroundColor: palette.fold }}
+              className="absolute top-0 right-0 w-3 h-3 rounded-bl-[4px]"
+            />
+            <span
+              style={{ color: palette.fg }}
+              className="text-[9.5px] font-bold tracking-[0.04em] leading-none"
+            >
+              {palette.label}
+            </span>
+          </div>
+        )}
+        {isDone && (
+          <span className="absolute inset-0 bg-black/45 flex items-center justify-center">
+            <IconCheck size={16} stroke={2.5} className="text-emerald-400" />
+          </span>
+        )}
+      </div>
+
+      {/* File name + progress/size/speed metadata */}
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-semibold text-ink truncate leading-snug">
+          {tx.name}
+        </div>
+        <div
+          className={`text-[11.5px] tabular-data truncate leading-snug mt-0.5 ${
+            isFailed ? 'text-rose-400' : isDone ? 'text-emerald-400' : 'text-ink-muted'
+          }`}
+        >
+          {subtitle}
+        </div>
+      </div>
+
+      {/* Cancel / Dismiss action */}
+      {tx.status === 'running' ? (
+        <button
+          type="button"
+          aria-label="Annuler le transfert"
+          title="Annuler"
+          onClick={() => void api.cancelTransfer(tx.id)}
+          className="w-6 h-6 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
+        >
+          <IconX size={13} stroke={2} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          aria-label="Fermer la notification"
+          onClick={() => onDismiss(tx.id)}
+          className="w-6 h-6 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
+        >
+          <IconX size={13} stroke={2} />
+        </button>
+      )}
+
+      {/* Discreet fluid bottom progress bar */}
+      <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-tray/70 overflow-hidden">
+        <div
+          className={`h-full transition-[width] duration-200 ease-out ${
+            indeterminate ? 'animate-pulse w-2/5' : ''
+          }`}
+          style={{
+            width: indeterminate ? undefined : `${pct}%`,
+            backgroundColor: isFailed
+              ? '#f43f5e'
+              : isDone
+                ? '#10b981'
+                : 'var(--user-accent)',
+          }}
+        />
+      </div>
+    </motion.div>
+  );
+});
+
+export const TransferPill = memo(function TransferPill() {
   const transfers = useDriveStore((s) => s.transfers);
   const dismissTransfer = useDriveStore((s) => s.dismissTransfer);
 
@@ -15,7 +274,6 @@ export function TransferPill() {
       if (tx.status === 'completed' || tx.status === 'cancelled') {
         timers.push(window.setTimeout(() => dismissTransfer(tx.id), 3000));
       } else if (tx.status === 'failed') {
-        // Failures stay long enough to be read, then clean themselves up.
         timers.push(window.setTimeout(() => dismissTransfer(tx.id), 8000));
       }
     }
@@ -27,72 +285,12 @@ export function TransferPill() {
   if (list.length === 0) return null;
 
   return (
-    <div className="fixed bottom-5 right-20 z-[70] flex flex-col gap-2 w-48 pointer-events-auto">
-      {list.map((tx) => {
-        const isDone = tx.status === 'completed';
-        const isFailed = tx.status === 'failed' || tx.status === 'cancelled';
-        const indeterminate = tx.status === 'running' && tx.total === 0;
-        const pct = isDone
-          ? 100
-          : tx.total > 0
-            ? Math.min(100, Math.round((tx.loaded / tx.total) * 100))
-            : 0;
-
-        return (
-          <div
-            key={tx.id}
-            data-testid="transfer-toast"
-            title={tx.error ? `${tx.name} — ${tx.error}` : tx.name}
-            className={`h-9 px-3 rounded-full bg-surface/95 backdrop-blur-md border shadow-xl flex items-center gap-2.5 ${
-              isFailed ? 'border-rose-500/40' : 'border-border-default'
-            }`}
-          >
-            {isDone ? (
-              <IconCheck size={14} stroke={2} className="text-emerald-400 shrink-0" />
-            ) : tx.kind === 'upload' ? (
-              <IconUpload size={14} stroke={1.75} className="text-ink-secondary shrink-0" />
-            ) : (
-              <IconDownload size={14} stroke={1.75} className="text-ink-secondary shrink-0" />
-            )}
-
-            <div className="h-1.5 flex-1 rounded-full bg-tray overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-[width] duration-150 ${
-                  indeterminate ? 'animate-pulse w-1/2' : ''
-                }`}
-                style={{
-                  width: indeterminate ? undefined : `${pct}%`,
-                  backgroundColor: isFailed
-                    ? '#f43f5e'
-                    : isDone
-                      ? '#10b981'
-                      : 'var(--user-accent)',
-                }}
-              />
-            </div>
-
-            {tx.status === 'running' ? (
-              <button
-                type="button"
-                aria-label="Annuler le transfert"
-                onClick={() => void api.cancelTransfer(tx.id)}
-                className="w-4 h-4 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer shrink-0"
-              >
-                <IconX size={11} stroke={2} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                aria-label="Fermer la notification"
-                onClick={() => dismissTransfer(tx.id)}
-                className="w-4 h-4 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer shrink-0"
-              >
-                <IconX size={11} stroke={2} />
-              </button>
-            )}
-          </div>
-        );
-      })}
+    <div className="fixed bottom-5 right-20 z-[70] flex flex-col items-end gap-2 pointer-events-auto">
+      <AnimatePresence initial={false}>
+        {list.map((tx) => (
+          <TransferAttachmentCard key={tx.id} tx={tx} onDismiss={dismissTransfer} />
+        ))}
+      </AnimatePresence>
     </div>
   );
-}
+});

@@ -71,7 +71,7 @@ impl MediaProxy {
     }
 }
 
-fn resolve_ffmpeg_binary() -> PathBuf {
+pub fn resolve_ffmpeg_binary() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for name in ["ffmpeg.exe", "ffmpeg-x86_64-pc-windows-msvc.exe"] {

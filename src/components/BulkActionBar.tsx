@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { Menu } from '@base-ui/react/menu';
 import {
   IconCheck,
@@ -33,7 +33,16 @@ interface BulkActionBarProps {
   onPermanentDelete: () => void;
 }
 
-export function BulkActionBar({
+export const BulkActionBar = memo(function BulkActionBar(props: BulkActionBarProps) {
+  const hasBulk = useDriveStore((s) => s.selectedIds.size >= 2);
+  return (
+    <AnimatePresence>
+      {hasBulk && <BulkActionBarContent key="bulk-bar" {...props} />}
+    </AnimatePresence>
+  );
+});
+
+function BulkActionBarContent({
   visibleItems,
   categories,
   inTrash,
@@ -49,12 +58,14 @@ export function BulkActionBar({
 }: BulkActionBarProps) {
   const selectedIds = useDriveStore((s) => s.selectedIds);
   const selectedItems = useMemo(
-    () => (selectedIds.size >= 2 ? visibleItems.filter((i) => selectedIds.has(i.id)) : []),
+    () => visibleItems.filter((i) => selectedIds.has(i.id)),
     [visibleItems, selectedIds],
   );
   const totalCount = visibleItems.length;
   const count = selectedItems.length;
   const allFavorites = count > 0 && selectedItems.every((i) => i.is_favorite);
+
+  if (count < 2) return null;
 
   const categoryCoverage = (catId: number): 'all' | 'some' | 'none' => {
     let hits = 0;
@@ -72,17 +83,15 @@ export function BulkActionBar({
     'h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors active:scale-[0.96] cursor-pointer';
 
   return (
-    <AnimatePresence>
-      {count >= 2 && (
-        <motion.div
-          role="toolbar"
-          aria-label="Actions sur la sélection"
-          initial={{ opacity: 0, y: 16, scale: 0.96 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 12, scale: 0.96 }}
-          transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-surface/95 backdrop-blur-md border border-border-default shadow-2xl"
-        >
+    <motion.div
+      role="toolbar"
+      aria-label="Actions sur la sélection"
+      initial={{ opacity: 0, y: 16, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 12, scale: 0.96 }}
+      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+      className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-surface/95 backdrop-blur-md border border-border-default shadow-2xl"
+    >
           <span className="pl-2 pr-1 text-[12.5px] font-semibold text-ink tabular-data whitespace-nowrap">
             {count} sélectionnés
           </span>
@@ -217,8 +226,6 @@ export function BulkActionBar({
           >
             <IconX size={15} stroke={1.75} />
           </button>
-        </motion.div>
-      )}
-    </AnimatePresence>
+    </motion.div>
   );
 }

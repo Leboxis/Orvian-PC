@@ -115,7 +115,7 @@ interface FileListProps {
   loadingMore?: boolean;
 }
 
-export function FileList({
+export const FileList = memo(function FileList({
   items,
   scrollKey,
   error,
@@ -163,12 +163,15 @@ export function FileList({
     [onDropMove],
   );
 
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+
   const handleRowClick = useCallback(
     (item: FileItem, e: MouseEvent) => {
       if (e.shiftKey) {
         selectRange(
           item.id,
-          items.map((i) => i.id),
+          itemsRef.current.map((i) => i.id),
         );
         return;
       }
@@ -179,7 +182,7 @@ export function FileList({
       selectOnly(item.id);
       onOpenItem(item);
     },
-    [items, onOpenItem, selectOnly, selectRange, toggleSelect],
+    [onOpenItem, selectOnly, selectRange, toggleSelect],
   );
 
   const handleRowDoubleClick = useCallback(() => {
@@ -275,4 +278,4 @@ export function FileList({
       </div>
     </SmoothScroll>
   );
-}
+});

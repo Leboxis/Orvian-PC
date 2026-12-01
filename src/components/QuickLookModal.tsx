@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertTriangle,
   IconCheck,
@@ -47,7 +47,13 @@ interface QuickLookModalProps {
   onDownload: (item: FileItem) => void;
 }
 
-export function QuickLookModal({ items, onDownload }: QuickLookModalProps) {
+export const QuickLookModal = memo(function QuickLookModal(props: QuickLookModalProps) {
+  const isOpen = useDriveStore((s) => s.quickLookId != null);
+  if (!isOpen) return null;
+  return <QuickLookModalContent {...props} />;
+});
+
+function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
   const quickLookId = useDriveStore((s) => s.quickLookId);
   const quickLookAdHoc = useDriveStore((s) => s.quickLookAdHoc);
   const categories = useDriveStore((s) => s.categories);

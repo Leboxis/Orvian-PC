@@ -162,6 +162,7 @@ pub fn run() {
             commands::download_items,
             commands::download_and_open,
             commands::cancel_transfer,
+            commands::get_local_thumbnail,
             commands::get_preferences,
             commands::save_preferences,
             commands::get_pinned_spaces,

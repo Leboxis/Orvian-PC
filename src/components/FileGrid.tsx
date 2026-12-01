@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFolderOpen } from '@tabler/icons-react';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
@@ -25,7 +25,7 @@ interface FileGridProps {
   loadingMore?: boolean;
 }
 
-export function FileGrid({
+export const FileGrid = memo(function FileGrid({
   items,
   categories,
   inTrash = false,
@@ -67,7 +67,11 @@ export function FileGrid({
     else preloadImageViewer();
   }, []);
 
-  const prefs = usePrefsStore((s) => s.prefs);
+  const cardWidth = usePrefsStore((s) => s.prefs.card_width);
+  const cardAspect = usePrefsStore((s) => s.prefs.card_aspect);
+  const showSize = usePrefsStore((s) => s.prefs.show_size);
+  const showCategories = usePrefsStore((s) => s.prefs.show_categories);
+  const showExtension = usePrefsStore((s) => s.prefs.show_extension);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -108,7 +112,7 @@ export function FileGrid({
   }, [items]);
 
   const gap = 12;
-  const cols = Math.max(1, Math.floor((containerWidth + gap) / (prefs.card_width + gap)));
+  const cols = Math.max(1, Math.floor((containerWidth + gap) / (cardWidth + gap)));
   const rowCount = Math.ceil(items.length / cols);
 
   const setVisibleColumns = useDriveStore((s) => s.setVisibleColumns);
@@ -119,22 +123,22 @@ export function FileGrid({
   const estimatedRowHeight = useMemo(() => {
     const cardW = (containerWidth - gap * (cols - 1)) / cols;
     const thumbH =
-      prefs.card_aspect === '1:1'
+      cardAspect === '1:1'
         ? cardW
-        : prefs.card_aspect === '16:10'
+        : cardAspect === '16:10'
           ? cardW * 0.625
           : cardW * 0.75;
     const metaH =
       30 +
-      (prefs.show_size ? 16 : 0) +
-      (prefs.show_categories ? 16 : 0);
+      (showSize ? 16 : 0) +
+      (showCategories ? 16 : 0);
     return Math.max(150, Math.round(thumbH + metaH + gap));
   }, [
     containerWidth,
     cols,
-    prefs.card_aspect,
-    prefs.show_size,
-    prefs.show_categories,
+    cardAspect,
+    showSize,
+    showCategories,
   ]);
 
   const virtualizer = useVirtualizer({
@@ -285,10 +289,10 @@ export function FileGrid({
                     categoryIds={catIdsById.get(item.id) ?? EMPTY_CAT_IDS}
                     categoryMap={categoryMap}
                     inTrash={inTrash}
-                    aspect={prefs.card_aspect}
-                    showSize={prefs.show_size}
-                    showCategories={prefs.show_categories}
-                    showExtension={prefs.show_extension}
+                    aspect={cardAspect}
+                    showSize={showSize}
+                    showCategories={showCategories}
+                    showExtension={showExtension}
                     selected={selectedIds.has(item.id)}
                     focused={focusedId === item.id}
                     onClick={handleCardClick}
@@ -311,4 +315,4 @@ export function FileGrid({
       </div>
     </SmoothScroll>
   );
-}
+});
