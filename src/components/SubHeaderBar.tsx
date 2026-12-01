@@ -7,6 +7,7 @@ import {
   IconChevronDown,
   IconFile,
   IconFilter,
+  IconFilterOff,
   IconFolder,
   IconMovie,
   IconPhoto,
@@ -63,6 +64,7 @@ export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
   const videoOrientationFilter = useDriveStore((s) => s.videoOrientationFilter);
   const setFileTypeFilter = useDriveStore((s) => s.setFileTypeFilter);
   const setVideoOrientationFilter = useDriveStore((s) => s.setVideoOrientationFilter);
+  const resetFilters = useDriveStore((s) => s.resetFilters);
   const itemsCount = useDriveStore((s) => s.items.length);
   const trashCount = useDriveStore((s) => s.trashCount);
   const selectedCount = useDriveStore((s) => s.selectedIds.size);
@@ -208,6 +210,22 @@ export function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
                   );
                 })}
               </div>
+
+              {filterActive && (
+                <>
+                  <div className="h-px bg-border-subtle" />
+                  <button
+                    type="button"
+                    aria-label="Réinitialiser les filtres"
+                    title="Réinitialiser les filtres"
+                    onClick={() => void resetFilters()}
+                    className="w-full h-7 px-2.5 rounded-[8px] bg-tray border border-border-subtle hover:border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink flex items-center justify-center gap-1.5 transition-colors active:scale-[0.94] cursor-pointer"
+                  >
+                    <IconFilterOff size={13} stroke={1.75} />
+                    <span>Tout effacer</span>
+                  </button>
+                </>
+              )}
             </Menu.Popup>
           </Menu.Positioner>
         </Menu.Portal>

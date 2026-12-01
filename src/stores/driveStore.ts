@@ -133,6 +133,7 @@ interface DriveState {
   setSort: (field: SortField, dir?: 'asc' | 'desc') => Promise<void>;
   setFileTypeFilter: (filter: FileTypeFilter) => Promise<void>;
   setVideoOrientationFilter: (orientation: VideoOrientationFilter) => Promise<void>;
+  resetFilters: () => Promise<void>;
   recordVideoOrientation: (fileId: number, width: number, height: number) => void;
   resolveVisibleVideoOrientations: () => Promise<void>;
   setViewMode: (mode: 'grid' | 'list') => void;
@@ -978,6 +979,17 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
     if (orientation !== 'all') {
       await get().resolveVisibleVideoOrientations();
+    }
+  },
+
+  resetFilters: async () => {
+    if (get().fileTypeFilter === 'all' && get().videoOrientationFilter === 'all') return;
+    set({ fileTypeFilter: 'all', videoOrientationFilter: 'all' });
+    const { view, searchQuery, activeCategoryIds } = get();
+    if (view === 'search' && searchQuery.trim()) {
+      await get().runRemoteSearch(searchQuery);
+    } else if (view === 'categories' && activeCategoryIds.length > 1) {
+      await get().openCrossCategories(activeCategoryIds, true);
     }
   },
 
