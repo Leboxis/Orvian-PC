@@ -34,6 +34,13 @@ Les éléments ci-dessous sont couverts par des tests simulés (wiremock côté 
 - **Pagination par décalage pour le shuffle** : l'API kDrive ne documente que la pagination séquentielle par curseur (`cursor` + `has_more`). Si un essai réel montrait qu'elle accepte un saut direct à une position arbitraire (paramètre `offset`, ou avance rapide du curseur sans consommer les pages), le shuffle pourrait tirer un index au hasard et récupérer **un seul élément en une requête** au lieu de paginer tout le dossier (le cache d'IDs limite déjà ce besoin, mais le décalage éliminerait le coût du tout premier tirage dans les très gros dossiers).
   - **Vérification** : tester sur un gros dossier (plusieurs milliers de fichiers) si `offset` (ou équivalent) fonctionne sur `GET /3/drive/{drive_id}/files/{file_id}/files` ; sinon vérifier si un curseur de la page 1 peut servir de point d'entrée à la page N sans récupérer les pages intermédiaires.
 
+## Feuille de route (à faire)
+
+- **Navigation par onglets** — ouvrir plusieurs dossiers en onglets (comme un navigateur), pour copier/déplacer entre dossiers sans naviguer en zigzag.
+- **Couleur de dossier personnalisée** — un clic droit sur un dossier → palette de couleurs. Le modèle `FileItem` expose déjà `color` et l'API kDrive supporte la couleur des dossiers ; reste à brancher l'UI et la commande d'update.
+- **Statistiques du Drive** — une page « Espace » avec répartition par type (photos/vidéos/documents), évolution dans le temps et plus gros dossiers, plus dynamique que le simple compteur actuel.
+- **Export d'une sélection en ZIP** — `build_archive` est déjà implémenté côté Rust (`orvian-core`) : brancher l'action « Télécharger en ZIP » dans la sélection multiple/BulkActionBar et suivre la tâche asynchrone (`poll_async_task`).
+
 ## Statut
 
 Projet en développement actif. Branche de travail courante : `vibe/filter-reset-button-285ed7` (PR #1 : bouton de réinitialisation des filtres + cache shuffle).
