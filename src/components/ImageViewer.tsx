@@ -267,7 +267,7 @@ export function ImageViewer({
       setUpscalingScale(scale);
       setUpscaleError(null);
       setExportState('idle');
-      setUpscaleProgress(`SPAN ×${scale}…`);
+      setUpscaleProgress(`${scale === 4 ? 'Omni-SR' : 'SPAN'} ×${scale}…`);
       try {
         const res = await api.upscaleImage(fileId, scale, (ev) => {
           if (upscaleJobRef.current !== jobId) return;
@@ -720,7 +720,7 @@ export function ImageViewer({
                     type="button"
                     aria-label="Améliorer la résolution (IA)"
                     aria-expanded={upscaleMenuOpen}
-                    title="Améliorer la résolution (SPAN IA)"
+                    title="Améliorer la résolution (IA)"
                     onClick={() => setUpscaleMenuOpen((o) => !o)}
                     className={`h-8 px-2.5 rounded-[8px] flex items-center gap-1.5 text-[12px] font-medium transition-colors active:scale-95 cursor-pointer ${
                       upscaleMenuOpen || upscaled
@@ -735,11 +735,11 @@ export function ImageViewer({
                   {upscaleMenuOpen && (
                     <div
                       role="dialog"
-                      aria-label="Options d'amélioration SPAN"
+                      aria-label="Options d'amélioration IA"
                       className="absolute bottom-11 left-1/2 -translate-x-1/2 z-40 w-52 rounded-[12px] bg-[#1C1C1F]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 space-y-1"
                     >
                       <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-[0.05em] text-white/50">
-                        Upscale local SPAN
+                        Upscale local IA
                       </div>
                       <button
                         type="button"
@@ -755,7 +755,7 @@ export function ImageViewer({
                         className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] text-[12.5px] text-white/90 hover:text-white hover:bg-white/12 transition-colors cursor-pointer"
                       >
                         <span className="font-medium">×4 Ultra</span>
-                        <span className="text-[11px] text-white/50">SPAN 4×</span>
+                        <span className="text-[11px] text-white/50">Omni-SR 4×</span>
                       </button>
                     </div>
                   )}

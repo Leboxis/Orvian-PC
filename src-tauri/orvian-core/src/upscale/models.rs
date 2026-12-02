@@ -50,18 +50,18 @@ pub const SPAN_X2: ModelSpec = ModelSpec {
     sha256: "c62d8a06c1c80101f51e5dcbe103b1bd5cbdcf312dac330ebabbaa6d45202fce",
 };
 
-pub const SPAN_X4: ModelSpec = ModelSpec {
+pub const OMNI_SR_X4: ModelSpec = ModelSpec {
     scale: UpscaleScale::X4,
-    filename: "4xPurePhoto-span.onnx",
-    url: "https://huggingface.co/kortique/photoview-ai-models/resolve/main/permissive/4xPurePhoto-span.onnx",
-    expected_bytes: 1_718_958,
-    sha256: "5e84a28fe6dbea15639f78e01ef9ccd8513f7326e835a023c3d3785fffa012c6",
+    filename: "epoch994_OmniSR.onnx",
+    url: "https://huggingface.co/notaneimu/onnx-image-models/resolve/main/epoch994_OmniSR.onnx",
+    expected_bytes: 5_584_000,
+    sha256: "4e40c2a8d6e75f83ad773db5614aad7af18035dc95c366378b8884bc8cee5f60",
 };
 
 pub fn model_spec(scale: UpscaleScale) -> &'static ModelSpec {
     match scale {
         UpscaleScale::X2 => &SPAN_X2,
-        UpscaleScale::X4 => &SPAN_X4,
+        UpscaleScale::X4 => &OMNI_SR_X4,
     }
 }
 
@@ -116,7 +116,7 @@ where
         .send()
         .await?
         .error_for_status()
-        .map_err(|e| AppError::Network(format!("Téléchargement modèle SPAN échoué: {e}")))?;
+        .map_err(|e| AppError::Network(format!("Téléchargement du modèle échoué: {e}")))?;
 
     let total = resp.content_length().unwrap_or(spec.expected_bytes).max(1);
     let mut file = tokio::fs::File::create(&part_path).await?;

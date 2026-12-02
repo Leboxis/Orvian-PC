@@ -194,7 +194,7 @@ impl Upscaler {
                 let outputs = cached
                     .session
                     .run(ort::inputs![input_tensor])
-                    .map_err(|e| AppError::Io(format!("Inférence SPAN échouée: {e}")))?;
+                    .map_err(|e| AppError::Io(format!("Inférence ONNX échouée: {e}")))?;
 
                 let (_, out_slice) = outputs[0]
                     .try_extract_tensor::<f32>()
