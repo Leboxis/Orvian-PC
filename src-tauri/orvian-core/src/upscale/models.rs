@@ -55,7 +55,7 @@ pub const OMNI_SR_X4: ModelSpec = ModelSpec {
     filename: "epoch994_OmniSR.onnx",
     url: "https://huggingface.co/notaneimu/onnx-image-models/resolve/main/epoch994_OmniSR.onnx",
     expected_bytes: 5_584_000,
-    sha256: "4e40c2a8d6e75f83ad773db5614aad7af18035dc95c366378b8884bc8cee5f60",
+    sha256: "4e40c2a8d6e75f83ad773db514faad7af18035dc95c366378b8884bc8cee5f60",
 };
 
 pub fn model_spec(scale: UpscaleScale) -> &'static ModelSpec {
