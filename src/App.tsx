@@ -20,6 +20,7 @@ const QuickLookModal = lazy(() =>
 );
 import { Sidebar } from './components/Sidebar';
 import { SortableCategoryStack } from './components/SortableCategoryStack';
+import { StorageView } from './components/StorageView';
 import { SubHeaderBar } from './components/SubHeaderBar';
 import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
@@ -679,9 +680,11 @@ export default function App() {
         <Sidebar onNewFolder={handleNewFolder} />
         <div className="flex-1 flex flex-col min-w-0 bg-canvas relative">
           <Topbar />
-          <SubHeaderBar onEmptyTrash={handleOpenEmptyTrash} />
+          {view !== 'storage' && <SubHeaderBar onEmptyTrash={handleOpenEmptyTrash} />}
           <main className="flex-1 min-h-0 overflow-hidden px-6 pb-4">
-            {view === 'categories' && activeCategoryId == null && activeCategoryIds.length === 0 ? (
+            {view === 'storage' ? (
+              <StorageView />
+            ) : view === 'categories' && activeCategoryId == null && activeCategoryIds.length === 0 ? (
               <SortableCategoryStack
                 categories={categories}
                 onOpenCategory={(id) => void openSpecialView('categories', id)}
@@ -1208,9 +1211,13 @@ export default function App() {
           const target = colorModalFolder;
           setColorModalFolder(null);
           useDriveStore.getState().optimisticColor([target.id], newColor);
+          void usePrefsStore.getState().updatePinnedFolderColor(target.id, newColor);
           try {
             await api.setFolderColor(target.id, newColor);
           } catch (err) {
+            if (target.color) {
+              void usePrefsStore.getState().updatePinnedFolderColor(target.id, target.color);
+            }
             useDriveStore.getState().setApiError({
               message: `Impossible de modifier la couleur : ${toErrorMessage(err)}`,
             });

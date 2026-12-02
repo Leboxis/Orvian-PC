@@ -783,6 +783,134 @@ impl KDriveClient {
         })
     }
 
+    pub async fn list_largest_files(&self, limit: u32) -> Result<Vec<FileItem>, AppError> {
+        let mut active_limit = limit;
+        loop {
+            let req = self
+                .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/largest"))?
+                .query(&[
+                    ("with", FAVORITES_WITH_FIELDS),
+                    ("limit", &active_limit.to_string()),
+                ]);
+            match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
+                Ok((mut files, _, _)) => {
+                    files.retain(|f| f.kind != "dir");
+                    normalize_items(&mut files);
+                    return Ok(files);
+                }
+                Err(AppError::Api {
+                    status: 400 | 422, ..
+                }) if active_limit > 200 => {
+                    active_limit = 200;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    pub async fn list_largest_by_types(
+        &self,
+        types: &[&str],
+        limit: u32,
+    ) -> Result<Vec<FileItem>, AppError> {
+        let mut req = self
+            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/search"))?
+            .query(&[
+                ("with", FAVORITES_WITH_FIELDS),
+                ("limit", &limit.to_string()),
+                ("order_by[]", "size"),
+                ("order_for[size]", "desc"),
+            ]);
+        for t in types {
+            req = req.query(&[("types[]", *t)]);
+        }
+        let (mut files, _, _): (Vec<FileItem>, _, _) =
+            self.parse_envelope(req.send().await?).await?;
+        files.retain(|f| f.kind != "dir");
+        normalize_items(&mut files);
+        Ok(files)
+    }
+
+    pub async fn get_size_statistics(&self, days: u64) -> Result<Vec<StorageHistoryPoint>, AppError> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let from = now.saturating_sub((days * 86_400) as i64);
+        let resp = self
+            .authed(
+                Method::GET,
+                &format!("/2/drive/{DRIVE_ID}/statistics/sizes"),
+            )?
+            .query(&[
+                ("from", from.to_string()),
+                ("until", now.to_string()),
+                ("interval", "24".to_string()),
+                ("metrics[]", "files".to_string()),
+                ("metrics[]", "trash".to_string()),
+                ("metrics[]", "versions".to_string()),
+            ])
+            .send()
+            .await?;
+        let (val, _, _): (Value, _, _) = self.parse_envelope(resp).await?;
+        let mut points = Vec::new();
+        if let Some(arr) = val.as_array() {
+            for entry in arr {
+                let ts = entry
+                    .get("date")
+                    .or_else(|| entry.get("timestamp"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let files_b = entry.get("files").and_then(|v| v.as_u64()).unwrap_or(0);
+                let trash_b = entry.get("trash").and_then(|v| v.as_u64()).unwrap_or(0);
+                let versions_b = entry.get("versions").and_then(|v| v.as_u64()).unwrap_or(0);
+                if ts > 0 || files_b > 0 {
+                    points.push(StorageHistoryPoint {
+                        timestamp: ts,
+                        files_bytes: files_b,
+                        trash_bytes: trash_b,
+                        versions_bytes: versions_b,
+                    });
+                }
+            }
+        } else if let Some(obj) = val.as_object() {
+            let labels = obj.get("labels").and_then(|v| v.as_array());
+            let series = obj
+                .get("series")
+                .or_else(|| obj.get("datasets"))
+                .and_then(|v| v.as_array());
+            if let (Some(labels), Some(series)) = (labels, series) {
+                let extract = |name: &str| -> Vec<u64> {
+                    series
+                        .iter()
+                        .find(|s| {
+                            s.get("name")
+                                .or_else(|| s.get("label"))
+                                .and_then(|v| v.as_str())
+                                .map(|n| n.eq_ignore_ascii_case(name))
+                                .unwrap_or(false)
+                        })
+                        .and_then(|s| s.get("data").and_then(|d| d.as_array()))
+                        .map(|arr| arr.iter().map(|v| v.as_u64().unwrap_or(0)).collect())
+                        .unwrap_or_default()
+                };
+                let f_vals = extract("files");
+                let t_vals = extract("trash");
+                let v_vals = extract("versions");
+                for (i, lbl) in labels.iter().enumerate() {
+                    let ts = lbl.as_i64().unwrap_or(from + (i as i64) * 86_400);
+                    points.push(StorageHistoryPoint {
+                        timestamp: ts,
+                        files_bytes: f_vals.get(i).copied().unwrap_or(0),
+                        trash_bytes: t_vals.get(i).copied().unwrap_or(0),
+                        versions_bytes: v_vals.get(i).copied().unwrap_or(0),
+                    });
+                }
+            }
+        }
+        Ok(points)
+    }
+
     pub async fn list_activities(
         &self,
         cursor: Option<&str>,

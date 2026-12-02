@@ -26,6 +26,7 @@ export interface StackRow {
   detail?: string;
   to?: string;
   trailing?: ReactNode;
+  action?: ReactNode;
   content?: ReactNode;
   onSelect?: () => void;
   selected?: boolean;
@@ -213,17 +214,28 @@ function RowView({
     );
   }
 
-  return (
+  const buttonEl = (
     <button
       type="button"
       aria-pressed={row.selected}
       data-row={row.id}
       onClick={onClick}
-      className={className}
+      className={`${className} ${row.action ? 'flex-1 min-w-0' : ''}`}
     >
       {content}
     </button>
   );
+
+  if (row.action) {
+    return (
+      <div className="flex items-center">
+        {buttonEl}
+        <div className="pr-2 shrink-0 flex items-center">{row.action}</div>
+      </div>
+    );
+  }
+
+  return buttonEl;
 }
 
 function Page({

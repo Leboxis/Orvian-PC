@@ -169,6 +169,7 @@ pub fn run() {
             commands::save_pinned_spaces,
             commands::get_cache_stats,
             commands::clear_thumb_cache,
+            commands::get_storage_analytics,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Orvian");

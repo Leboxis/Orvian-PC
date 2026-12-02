@@ -1,6 +1,6 @@
 import { memo, useEffect } from 'react';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { IconFolderFilled, IconTrash } from '@tabler/icons-react';
+import { IconFolderFilled, IconRefresh, IconTrash } from '@tabler/icons-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { formatBytes } from '../lib/format';
 import { usePrefsStore } from '../stores/prefsStore';
@@ -145,9 +145,28 @@ function PersonalizeDrawerContent() {
               label: 'Mises à jour',
               detail: updateDetail,
               to: 'updates',
+              action: (
+                <button
+                  type="button"
+                  aria-label="Rechercher les mises à jour"
+                  title="Rechercher les mises à jour"
+                  disabled={
+                    updateStatus === 'checking' ||
+                    updateStatus === 'downloading' ||
+                    updateStatus === 'installing'
+                  }
+                  onClick={() => void checkForUpdate(false)}
+                  className="w-7 h-7 rounded-[8px] flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-surface-hover active:scale-[0.94] disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  <IconRefresh
+                    size={14.5}
+                    stroke={1.75}
+                    className={updateStatus === 'checking' ? 'animate-spin' : ''}
+                  />
+                </button>
+              ),
             },
           ],
-          footer: 'Orvian · kDrive 871043',
         },
       ],
     },

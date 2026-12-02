@@ -61,6 +61,7 @@ interface PrefsState {
   savePinnedSpaces: (spaces: PinnedSpace[]) => Promise<void>;
   pinFolder: (folderId: number, label: string, color?: string) => Promise<void>;
   unpinFolder: (folderId: number) => Promise<void>;
+  updatePinnedFolderColor: (folderId: number, color: string) => Promise<void>;
   refreshCacheStats: () => Promise<void>;
   clearThumbCache: () => Promise<void>;
 }
@@ -138,6 +139,15 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
     const next = get()
       .pinnedSpaces.filter((s) => s.folder_id !== folderId)
       .map((s, idx) => ({ ...s, sort_order: idx }));
+    await get().savePinnedSpaces(next);
+  },
+
+  updatePinnedFolderColor: async (folderId, color) => {
+    const existing = get().pinnedSpaces;
+    if (!existing.some((s) => s.folder_id === folderId)) return;
+    const next = existing.map((s) =>
+      s.folder_id === folderId ? { ...s, color } : s,
+    );
     await get().savePinnedSpaces(next);
   },
 

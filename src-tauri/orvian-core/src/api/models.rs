@@ -213,3 +213,31 @@ pub struct ApiEnvelope<T> {
     #[serde(default)]
     pub has_more: Option<bool>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StorageCategoryStats {
+    pub key: String,
+    pub label: String,
+    pub color: String,
+    pub total_bytes: u64,
+    pub file_count: u64,
+    pub top_files: Vec<FileItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StorageHistoryPoint {
+    pub timestamp: i64,
+    pub files_bytes: u64,
+    pub trash_bytes: u64,
+    pub versions_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StorageAnalytics {
+    pub drive_size: u64,
+    pub used_size: u64,
+    pub analyzed_bytes: u64,
+    pub analyzed_files: u64,
+    pub categories: Vec<StorageCategoryStats>,
+    pub history: Vec<StorageHistoryPoint>,
+}

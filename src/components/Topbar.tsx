@@ -33,6 +33,7 @@ export const Topbar = memo(function Topbar() {
     categories: activeCategoryLabel ? `Catégories · ${activeCategoryLabel}` : 'Catégories',
     trash: 'Corbeille',
     search: `Recherche : ${searchQuery}`,
+    storage: 'Stockage',
   };
 
   const withWindow = (fn: (win: ReturnType<typeof getCurrentWindow>) => Promise<void>) => {

@@ -10,7 +10,16 @@ import {
   type UserProfile,
 } from '../lib/tauri';
 
-export type NavView = 'drive' | 'recents' | 'favorites' | 'categories' | 'trash' | 'search';
+export type NavView = 'drive' | 'recents' | 'favorites' | 'categories' | 'trash' | 'search' | 'storage';
+
+export interface FolderOrigin {
+  view: 'favorites' | 'recents' | 'categories' | 'search';
+  categoryId: number | null;
+  categoryIds: number[];
+  searchQuery: string;
+}
+
+export const FAVORITES_ROOT_CRUMB_ID = -2;
 export type SortField = 'default' | 'added_at' | 'last_modified_at' | 'name' | 'size' | 'type';
 export type FileTypeFilter = 'all' | 'video' | 'image' | 'dir' | 'other';
 export type VideoOrientation = 'landscape' | 'portrait' | 'square';
@@ -81,6 +90,7 @@ interface DriveState {
   activeCategoryIds: number[];
   rootFolder: BreadcrumbNode;
   breadcrumbs: BreadcrumbNode[];
+  folderOrigin: FolderOrigin | null;
   trashBreadcrumbs: BreadcrumbNode[];
   trashCount: number;
   undoStack: UndoEntry[];
@@ -112,13 +122,19 @@ interface DriveState {
   setSessionData: (profile: UserProfile, drive: DriveInfo) => void;
   bootstrap: () => Promise<void>;
   resolveDefaultRoot: () => Promise<void>;
-  openFolder: (dirId: number, name?: string, forceRefresh?: boolean) => Promise<void>;
+  openFolder: (
+    dirId: number,
+    name?: string,
+    forceRefresh?: boolean,
+    resetOrigin?: boolean,
+  ) => Promise<void>;
+  openStorageView: () => void;
   prefetchFolder: (dirId: number) => void;
   prefetchCommonViews: () => void;
   navigateBreadcrumb: (index: number) => Promise<void>;
   goUp: () => Promise<void>;
   openSpecialView: (
-    view: Exclude<NavView, 'drive' | 'search'>,
+    view: Exclude<NavView, 'drive' | 'search' | 'storage'>,
     categoryId?: number | null,
     forceRefresh?: boolean,
   ) => Promise<void>;
@@ -289,6 +305,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   activeCategoryIds: [],
   rootFolder: { id: 1, name: 'Mon Drive' },
   breadcrumbs: [{ id: 1, name: 'Mon Drive' }],
+  folderOrigin: null,
   trashBreadcrumbs: [{ id: 0, name: 'Corbeille' }],
   trashCount: 0,
   undoStack: [],
@@ -445,11 +462,62 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     prefetchSpecial('favorites', 'favorites', FAVORITES_INITIAL_LIMIT);
   },
 
-  openFolder: async (dirId, name, forceRefresh = false) => {
-    const { sortBy, sortDir, breadcrumbs, rootFolder } = get();
+  openStorageView: () => {
+    set({
+      view: 'storage',
+      folderOrigin: null,
+      selectedIds: new Set(),
+      focusedId: null,
+      localFilter: '',
+      error: null,
+    });
+  },
+
+  openFolder: async (dirId, name, forceRefresh = false, resetOrigin = false) => {
+    const {
+      view,
+      sortBy,
+      sortDir,
+      breadcrumbs,
+      rootFolder,
+      folderOrigin,
+      activeCategoryId,
+      activeCategoryIds,
+      searchQuery,
+    } = get();
     let nextCrumbs = breadcrumbs;
-    if (dirId === rootFolder.id) {
-      nextCrumbs = [rootFolder];
+    let nextOrigin: FolderOrigin | null = folderOrigin;
+
+    if (dirId === rootFolder.id || resetOrigin) {
+      nextOrigin = null;
+      nextCrumbs =
+        dirId === rootFolder.id
+          ? [rootFolder]
+          : [rootFolder, { id: dirId, name: name ?? 'Dossier' }];
+    } else if (
+      view === 'favorites' ||
+      view === 'recents' ||
+      view === 'categories' ||
+      view === 'search'
+    ) {
+      const originLabel =
+        view === 'favorites'
+          ? 'Favoris'
+          : view === 'recents'
+            ? 'Récents'
+            : view === 'categories'
+              ? 'Catégories'
+              : `Recherche : ${searchQuery}`;
+      nextOrigin = {
+        view,
+        categoryId: activeCategoryId,
+        categoryIds: activeCategoryIds,
+        searchQuery,
+      };
+      nextCrumbs = [
+        { id: FAVORITES_ROOT_CRUMB_ID, name: originLabel },
+        { id: dirId, name: name ?? 'Dossier' },
+      ];
     } else if (name) {
       const idx = breadcrumbs.findIndex((b) => b.id === dirId);
       nextCrumbs = idx >= 0 ? breadcrumbs.slice(0, idx + 1) : [...breadcrumbs, { id: dirId, name }];
@@ -462,6 +530,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       activeCategoryId: null,
       activeCategoryIds: [],
       breadcrumbs: nextCrumbs,
+      folderOrigin: nextOrigin,
       items: cached ? cached.files : [],
       hasMore: false,
       nextCursor: null,
@@ -501,9 +570,21 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   navigateBreadcrumb: async (index) => {
-    const target = get().breadcrumbs[index];
+    const { breadcrumbs, folderOrigin } = get();
+    const target = breadcrumbs[index];
     if (!target) return;
-    set({ breadcrumbs: get().breadcrumbs.slice(0, index + 1) });
+    if (index === 0 && folderOrigin) {
+      set({ folderOrigin: null });
+      if (folderOrigin.view === 'categories' && folderOrigin.categoryIds.length > 1) {
+        await get().openCrossCategories(folderOrigin.categoryIds);
+      } else if (folderOrigin.view === 'search') {
+        await get().runRemoteSearch(folderOrigin.searchQuery);
+      } else {
+        await get().openSpecialView(folderOrigin.view, folderOrigin.categoryId);
+      }
+      return;
+    }
+    set({ breadcrumbs: breadcrumbs.slice(0, index + 1) });
     await get().openFolder(target.id);
   },
 
@@ -520,6 +601,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     const isFresh = Boolean(cached && Date.now() - cached.fetchedAt < VIEW_CACHE_TTL_MS);
     set({
       view,
+      folderOrigin: null,
       activeCategoryId: categoryId,
       activeCategoryIds: categoryId != null ? [categoryId] : [],
       trashBreadcrumbs: view === 'trash' ? [{ id: 0, name: 'Corbeille' }] : get().trashBreadcrumbs,
@@ -892,6 +974,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       await get().openCrossCategories(activeCategoryIds, true);
     } else if (view === 'trash' && (trashBreadcrumbs.at(-1)?.id ?? 0) > 0) {
       await get().openTrashFolder(trashBreadcrumbs.at(-1)!.id, undefined, true);
+    } else if (view === 'storage') {
+      return;
     } else {
       await get().openSpecialView(view, activeCategoryId, true);
     }

@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { IconChevronRight, IconDots, IconFolder, IconHome } from '@tabler/icons-react';
+import { IconChevronRight, IconDots, IconFolder, IconHome, IconStar } from '@tabler/icons-react';
 import { AnimatePresence, motion } from 'motion/react';
-import type { BreadcrumbNode } from '../stores/driveStore';
+import { FAVORITES_ROOT_CRUMB_ID, type BreadcrumbNode } from '../stores/driveStore';
 
 interface BreadcrumbProps {
   items: BreadcrumbNode[];
@@ -96,9 +96,12 @@ export function Breadcrumb({ items, onNavigate }: BreadcrumbProps) {
                             : 'text-ink-secondary hover:text-ink hover:bg-surface-hover'
                         }`}
                       >
-                        {entry.index === 0 && (
-                          <IconHome size={12} stroke={1.75} className="shrink-0" />
-                        )}
+                        {entry.index === 0 &&
+                          (entry.node.id === FAVORITES_ROOT_CRUMB_ID ? (
+                            <IconStar size={12} stroke={1.75} className="shrink-0" />
+                          ) : (
+                            <IconHome size={12} stroke={1.75} className="shrink-0" />
+                          ))}
                         <span className="truncate max-w-28">{entry.node.name}</span>
                       </button>
                     )}

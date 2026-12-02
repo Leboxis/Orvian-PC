@@ -37,6 +37,7 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
   const trashCount = useDriveStore((s) => s.trashCount);
   const openFolder = useDriveStore((s) => s.openFolder);
   const openSpecialView = useDriveStore((s) => s.openSpecialView);
+  const openStorageView = useDriveStore((s) => s.openStorageView);
   const setViewMode = useDriveStore((s) => s.setViewMode);
   const refreshCurrent = useDriveStore((s) => s.refreshCurrent);
 
@@ -87,6 +88,7 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
         title={collapsed ? (showTrashBadge ? `${label} (${trashCount})` : label) : undefined}
         onClick={() => {
           if (id === 'drive') void openFolder(rootFolder.id, rootFolder.name);
+          else if (id === 'storage') openStorageView();
           else if (id !== 'search') void openSpecialView(id);
         }}
         className={`${navItemClass(active)} relative`}
@@ -192,7 +194,7 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
                   key={sp.folder_id}
                   type="button"
                   title={collapsed ? sp.label : undefined}
-                  onClick={() => void openFolder(sp.folder_id, sp.label)}
+                  onClick={() => void openFolder(sp.folder_id, sp.label, false, true)}
                   className={navItemClass(false)}
                 >
                   <IconFolderFilled size={17} style={{ color: sp.color }} className="shrink-0" />
@@ -251,8 +253,31 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
           </div>
         )}
 
-        {!collapsed && (
-          <div className="w-full text-left rounded-[12px] bg-tray border border-border-subtle px-3 py-2.5 select-none">
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={() => openStorageView()}
+            aria-label="Stockage"
+            title="Stockage"
+            className={`w-full h-9 rounded-[10px] flex items-center justify-center transition-colors active:scale-[0.96] cursor-pointer ${
+              view === 'storage'
+                ? 'bg-surface-active text-ink'
+                : 'text-ink-secondary hover:bg-surface-hover hover:text-ink'
+            }`}
+          >
+            <IconCloud size={17} stroke={1.75} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => openStorageView()}
+            aria-label="Ouvrir l'analyse du stockage"
+            className={`w-full text-left rounded-[12px] bg-tray border px-3 py-2.5 select-none transition-colors active:scale-[0.985] cursor-pointer ${
+              view === 'storage'
+                ? 'border-[var(--user-accent)]/60 bg-surface-active/60'
+                : 'border-border-subtle hover:border-border-default hover:bg-surface-hover/50'
+            }`}
+          >
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="flex items-center gap-1.5 text-[12px] font-medium text-ink tracking-[-0.01em]">
                 <IconCloud size={14} stroke={1.75} className="text-ink-secondary shrink-0" />
@@ -278,7 +303,7 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
                 Cache {formatBytes(cacheStats.disk_bytes)}
               </span>
             </div>
-          </div>
+          </button>
         )}
 
         <button

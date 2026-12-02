@@ -118,6 +118,31 @@ export interface TrashCount {
   directories: number;
 }
 
+export interface StorageCategoryStats {
+  key: string;
+  label: string;
+  color: string;
+  total_bytes: number;
+  file_count: number;
+  top_files: FileItem[];
+}
+
+export interface StorageHistoryPoint {
+  timestamp: number;
+  files_bytes: number;
+  trash_bytes: number;
+  versions_bytes: number;
+}
+
+export interface StorageAnalytics {
+  drive_size: number;
+  used_size: number;
+  analyzed_bytes: number;
+  analyzed_files: number;
+  categories: StorageCategoryStats[];
+  history: StorageHistoryPoint[];
+}
+
 export type TransferEvent =
   | {
       event: 'Started';
@@ -295,6 +320,7 @@ export const api = {
   savePinnedSpaces: (spaces: PinnedSpace[]) => invoke<void>('save_pinned_spaces', { spaces }),
   getCacheStats: () => invoke<CacheStats>('get_cache_stats'),
   clearThumbCache: () => invoke<number>('clear_thumb_cache'),
+  getStorageAnalytics: () => invoke<StorageAnalytics>('get_storage_analytics'),
 };
 
 export function thumbUrl(fileId: number, isImage = false, inTrash = false): string {
