@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "orvian"
-version = "0.1.12"
+version = "0.1.13"
 description = "Orvian — Personal 120Hz Infomaniak kDrive Client"
 authors = ["Orvian"]
 edition = "2021"

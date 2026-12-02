@@ -267,7 +267,7 @@ export function ImageViewer({
       setUpscalingScale(scale);
       setUpscaleError(null);
       setExportState('idle');
-      setUpscaleProgress(`${scale === 4 ? 'Omni-SR' : 'SPAN'} ×${scale}…`);
+      setUpscaleProgress(`${scale === 4 ? 'Real-ESRGAN' : 'SPAN'} ×${scale}…`);
       try {
         const res = await api.upscaleImage(fileId, scale, (ev) => {
           if (upscaleJobRef.current !== jobId) return;
@@ -755,7 +755,7 @@ export function ImageViewer({
                         className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] text-[12.5px] text-white/90 hover:text-white hover:bg-white/12 transition-colors cursor-pointer"
                       >
                         <span className="font-medium">×4 Ultra</span>
-                        <span className="text-[11px] text-white/50">Omni-SR 4×</span>
+                        <span className="text-[11px] text-white/50">Real-ESRGAN 4×</span>
                       </button>
                     </div>
                   )}

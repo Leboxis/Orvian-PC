@@ -54,20 +54,20 @@ pub const SPAN_X2: ModelSpec = ModelSpec {
     supports_directml: true,
 };
 
-pub const OMNI_SR_X4: ModelSpec = ModelSpec {
+pub const REALESR_X4: ModelSpec = ModelSpec {
     scale: UpscaleScale::X4,
-    filename: "epoch994_OmniSR.onnx",
-    url: "https://huggingface.co/notaneimu/onnx-image-models/resolve/main/epoch994_OmniSR.onnx",
-    expected_bytes: 5_584_000,
-    sha256: "4e40c2a8d6e75f83ad773db514faad7af18035dc95c366378b8884bc8cee5f60",
-    dim_multiple: 8,
-    supports_directml: false,
+    filename: "realesr-general-x4v3.onnx",
+    url: "https://huggingface.co/CoderViking/realesr-general-x4v3-onnx/resolve/main/realesr-general-x4v3.onnx",
+    expected_bytes: 4_866_417,
+    sha256: "1940a93ee08283a0a7286183186357b1688fe9fa8ede74604b424586aaddf112",
+    dim_multiple: 1,
+    supports_directml: true,
 };
 
 pub fn model_spec(scale: UpscaleScale) -> &'static ModelSpec {
     match scale {
         UpscaleScale::X2 => &SPAN_X2,
-        UpscaleScale::X4 => &OMNI_SR_X4,
+        UpscaleScale::X4 => &REALESR_X4,
     }
 }
 
