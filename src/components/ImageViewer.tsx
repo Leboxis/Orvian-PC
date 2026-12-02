@@ -352,9 +352,9 @@ export function ImageViewer({
     };
   }, []);
 
-  // Non-passive wheel listener for smooth cursor-anchored zoom
+  // Non-passive wheel listener for smooth cursor-anchored zoom (scoped to image stage so chrome popovers scroll natively)
   useEffect(() => {
-    const el = containerRef.current;
+    const el = stageRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();

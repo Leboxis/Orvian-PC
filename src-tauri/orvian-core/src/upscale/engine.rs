@@ -1,7 +1,8 @@
 use crate::error::AppError;
 use crate::upscale::color::{
-    compute_tiles, decode_preserving_color, encode_png_with_icc, extract_tile_nchw, upscale_alpha,
-    validate_output_dimensions, TileAccumulator, OVERLAP, TILE_SIZE,
+    align_up, compute_tiles, crop_nchw, decode_preserving_color, encode_png_with_icc,
+    extract_tile_nchw_padded, upscale_alpha, validate_output_dimensions, TileAccumulator, OVERLAP,
+    TILE_SIZE,
 };
 use crate::upscale::models::{ensure_model_downloaded, model_spec, UpscaleScale};
 use ort::environment::Environment;
@@ -170,11 +171,12 @@ impl Upscaler {
             let factor = scale.factor();
             let (out_w, out_h) = validate_output_dimensions(decoded.width, decoded.height, factor)?;
 
-            let session_arc = get_or_load_session(&sessions, scale, &model_path)?;
+            let session_arc =
+                get_or_load_session(&sessions, scale, &model_path, spec.supports_directml)?;
             let mut cached = session_arc
                 .lock()
                 .map_err(|_| AppError::Io("Session ONNX verrouillée.".into()))?;
-            let backend = cached.backend.clone();
+            let mut backend = cached.backend.clone();
 
             let tiles = compute_tiles(decoded.width, decoded.height, TILE_SIZE, OVERLAP);
             let total_tiles = tiles.len();
@@ -184,31 +186,57 @@ impl Upscaler {
                 if cancel_bg.load(Ordering::Relaxed) {
                     return Err(AppError::Cancelled);
                 }
-                let input_data = extract_tile_nchw(&decoded, tile);
-                let input_tensor = Tensor::from_array((
-                    [1usize, 3, tile.h as usize, tile.w as usize],
-                    input_data,
-                ))
-                .map_err(|e| AppError::Io(format!("Tenseur d'entrée ONNX invalide: {e}")))?;
+                let pad_w = align_up(tile.w, spec.dim_multiple);
+                let pad_h = align_up(tile.h, spec.dim_multiple);
+                let input_data = extract_tile_nchw_padded(&decoded, tile, pad_w, pad_h);
+                let run_tile = |session: &mut Session, data: Vec<f32>| -> Result<Vec<f32>, AppError> {
+                    let input_tensor = Tensor::from_array((
+                        [1usize, 3, pad_h as usize, pad_w as usize],
+                        data,
+                    ))
+                    .map_err(|e| AppError::Io(format!("Tenseur d'entrée ONNX invalide: {e}")))?;
 
-                let outputs = cached
-                    .session
-                    .run(ort::inputs![input_tensor])
-                    .map_err(|e| AppError::Io(format!("Inférence ONNX échouée: {e}")))?;
+                    let outputs = session
+                        .run(ort::inputs![input_tensor])
+                        .map_err(|e| AppError::Io(format!("Inférence ONNX échouée: {e}")))?;
 
-                let (_, out_slice) = outputs[0]
-                    .try_extract_tensor::<f32>()
-                    .map_err(|e| AppError::Io(format!("Extraction tenseur ONNX échouée: {e}")))?;
+                    let (_, out_slice) = outputs[0]
+                        .try_extract_tensor::<f32>()
+                        .map_err(|e| AppError::Io(format!("Extraction tenseur ONNX échouée: {e}")))?;
 
-                let expected_len = 3 * (tile.w * factor) as usize * (tile.h * factor) as usize;
-                if out_slice.len() != expected_len {
-                    return Err(AppError::Io(format!(
-                        "Sortie ONNX inattendue ({} valeurs, attendu {expected_len}).",
-                        out_slice.len()
-                    )));
-                }
+                    let expected_len = 3 * (pad_w * factor) as usize * (pad_h * factor) as usize;
+                    if out_slice.len() != expected_len {
+                        return Err(AppError::Io(format!(
+                            "Sortie ONNX inattendue ({} valeurs, attendu {expected_len}).",
+                            out_slice.len()
+                        )));
+                    }
+                    if pad_w != tile.w || pad_h != tile.h {
+                        Ok(crop_nchw(
+                            out_slice,
+                            (pad_w * factor) as usize,
+                            (pad_h * factor) as usize,
+                            (tile.w * factor) as usize,
+                            (tile.h * factor) as usize,
+                        ))
+                    } else {
+                        Ok(out_slice.to_vec())
+                    }
+                };
 
-                acc.blend_tile(tile, factor, OVERLAP, out_slice);
+                let out_vec = match run_tile(&mut cached.session, input_data.clone()) {
+                    Ok(v) => v,
+                    Err(_) if cached.backend != "CPU" => {
+                        let cpu = load_cpu_session(&model_path)?;
+                        cached.session = cpu.session;
+                        cached.backend = cpu.backend;
+                        backend = cached.backend.clone();
+                        run_tile(&mut cached.session, input_data)?
+                    }
+                    Err(e) => return Err(e),
+                };
+
+                acc.blend_tile(tile, factor, OVERLAP, &out_vec);
 
                 let done = idx + 1;
                 let percent = ((done * 100) / total_tiles.max(1)).min(100) as u8;
@@ -268,6 +296,7 @@ fn get_or_load_session(
     sessions: &Arc<Mutex<HashMap<UpscaleScale, Arc<Mutex<CachedSession>>>>>,
     scale: UpscaleScale,
     model_path: &Path,
+    supports_directml: bool,
 ) -> Result<Arc<Mutex<CachedSession>>, AppError> {
     if let Ok(map) = sessions.lock() {
         if let Some(existing) = map.get(&scale) {
@@ -275,7 +304,7 @@ fn get_or_load_session(
         }
     }
 
-    let loaded = load_session(model_path)?;
+    let loaded = load_session(model_path, supports_directml)?;
     let arc = Arc::new(Mutex::new(loaded));
     if let Ok(mut map) = sessions.lock() {
         map.insert(scale, arc.clone());
@@ -283,21 +312,28 @@ fn get_or_load_session(
     Ok(arc)
 }
 
-fn load_session(model_path: &Path) -> Result<CachedSession, AppError> {
+fn load_session(model_path: &Path, supports_directml: bool) -> Result<CachedSession, AppError> {
     let env = ort_environment()?;
-    let dml_attempt = (|| -> Result<Session, ort::Error> {
-        let mut builder = Session::builder(env)?;
-        builder = builder.with_execution_providers([DirectML::default().build()])?;
-        builder.commit_from_file(model_path)
-    })();
+    if supports_directml {
+        let dml_attempt = (|| -> Result<Session, ort::Error> {
+            let mut builder = Session::builder(env)?;
+            builder = builder.with_execution_providers([DirectML::default().build()])?;
+            builder.commit_from_file(model_path)
+        })();
 
-    if let Ok(session) = dml_attempt {
-        return Ok(CachedSession {
-            session,
-            backend: "GPU (DirectML)".to_string(),
-        });
+        if let Ok(session) = dml_attempt {
+            return Ok(CachedSession {
+                session,
+                backend: "GPU (DirectML)".to_string(),
+            });
+        }
     }
 
+    load_cpu_session(model_path)
+}
+
+fn load_cpu_session(model_path: &Path) -> Result<CachedSession, AppError> {
+    let env = ort_environment()?;
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().min(8))
         .unwrap_or(4);

@@ -40,6 +40,8 @@ pub struct ModelSpec {
     pub url: &'static str,
     pub expected_bytes: u64,
     pub sha256: &'static str,
+    pub dim_multiple: u32,
+    pub supports_directml: bool,
 }
 
 pub const SPAN_X2: ModelSpec = ModelSpec {
@@ -48,6 +50,8 @@ pub const SPAN_X2: ModelSpec = ModelSpec {
     url: "https://huggingface.co/kortique/photoview-ai-models/resolve/main/permissive/nomosuni_span_x2.onnx",
     expected_bytes: 1_656_604,
     sha256: "c62d8a06c1c80101f51e5dcbe103b1bd5cbdcf312dac330ebabbaa6d45202fce",
+    dim_multiple: 1,
+    supports_directml: true,
 };
 
 pub const OMNI_SR_X4: ModelSpec = ModelSpec {
@@ -56,6 +60,8 @@ pub const OMNI_SR_X4: ModelSpec = ModelSpec {
     url: "https://huggingface.co/notaneimu/onnx-image-models/resolve/main/epoch994_OmniSR.onnx",
     expected_bytes: 5_584_000,
     sha256: "4e40c2a8d6e75f83ad773db514faad7af18035dc95c366378b8884bc8cee5f60",
+    dim_multiple: 8,
+    supports_directml: false,
 };
 
 pub fn model_spec(scale: UpscaleScale) -> &'static ModelSpec {
@@ -194,6 +200,8 @@ mod tests {
             url,
             expected_bytes: payload.len() as u64,
             sha256: sha,
+            dim_multiple: 1,
+            supports_directml: true,
         };
 
         let dir = tempfile::tempdir().unwrap();
@@ -229,6 +237,8 @@ mod tests {
             url,
             expected_bytes: 9,
             sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+            dim_multiple: 8,
+            supports_directml: false,
         };
 
         let dir = tempfile::tempdir().unwrap();

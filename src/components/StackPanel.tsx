@@ -44,6 +44,7 @@ export interface StackSection {
 export interface StackPage {
   title: string;
   sections: StackSection[];
+  footer?: ReactNode;
 }
 
 export interface StackPanelProps {
@@ -270,6 +271,7 @@ function Page({
           )}
         </section>
       ))}
+      {page.footer}
     </div>
   );
 }

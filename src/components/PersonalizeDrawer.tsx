@@ -1,4 +1,5 @@
-import { memo, useEffect } from 'react';
+import { memo, useEffect, useState } from 'react';
+import { getVersion } from '@tauri-apps/api/app';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { IconFolderFilled, IconRefresh, IconTrash } from '@tabler/icons-react';
 import { motion, useReducedMotion } from 'motion/react';
@@ -48,6 +49,19 @@ function PersonalizeDrawerContent() {
   const checkForUpdate = useUpdateStore((s) => s.checkForUpdate);
   const installAndRestart = useUpdateStore((s) => s.installAndRestart);
   const reducedMotion = useReducedMotion();
+  const [appVersion, setAppVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void getVersion()
+      .then((v) => {
+        if (active) setAppVersion(v);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -169,6 +183,11 @@ function PersonalizeDrawerContent() {
           ],
         },
       ],
+      footer: appVersion ? (
+        <p className="pt-1 text-center text-[11.5px] text-ink-muted tabular-data">
+          Orvian v{appVersion}
+        </p>
+      ) : undefined,
     },
 
     appearance: {

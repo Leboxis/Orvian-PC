@@ -132,20 +132,56 @@ fn axis_starts(len: u32, tile: u32, step: u32) -> Vec<u32> {
     starts
 }
 
+pub fn align_up(v: u32, multiple: u32) -> u32 {
+    if multiple <= 1 {
+        return v;
+    }
+    ((v + multiple - 1) / multiple) * multiple
+}
+
 pub fn extract_tile_nchw(img: &DecodedImage, tile: &TileSpec) -> Vec<f32> {
-    let plane = (tile.w as usize) * (tile.h as usize);
+    extract_tile_nchw_padded(img, tile, tile.w, tile.h)
+}
+
+pub fn extract_tile_nchw_padded(
+    img: &DecodedImage,
+    tile: &TileSpec,
+    pad_w: u32,
+    pad_h: u32,
+) -> Vec<f32> {
+    let pw = pad_w.max(tile.w) as usize;
+    let ph = pad_h.max(tile.h) as usize;
+    let plane = pw * ph;
     let mut out = vec![0.0f32; 3 * plane];
     let img_w = img.width as usize;
+    let max_dx = (tile.w as usize).saturating_sub(1);
+    let max_dy = (tile.h as usize).saturating_sub(1);
 
-    for dy in 0..tile.h as usize {
-        let src_row = (tile.y as usize + dy) * img_w;
-        let dst_row = dy * (tile.w as usize);
-        for dx in 0..tile.w as usize {
-            let src_idx = (src_row + tile.x as usize + dx) * 3;
+    for dy in 0..ph {
+        let src_row = (tile.y as usize + dy.min(max_dy)) * img_w;
+        let dst_row = dy * pw;
+        for dx in 0..pw {
+            let src_idx = (src_row + tile.x as usize + dx.min(max_dx)) * 3;
             let dst_idx = dst_row + dx;
             out[dst_idx] = img.rgb[src_idx];
             out[plane + dst_idx] = img.rgb[src_idx + 1];
             out[2 * plane + dst_idx] = img.rgb[src_idx + 2];
+        }
+    }
+    out
+}
+
+pub fn crop_nchw(data: &[f32], src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> Vec<f32> {
+    let src_plane = src_w * src_h;
+    let dst_plane = dst_w * dst_h;
+    let mut out = vec![0.0f32; 3 * dst_plane];
+    for c in 0..3 {
+        let s_base = c * src_plane;
+        let d_base = c * dst_plane;
+        for y in 0..dst_h {
+            let s_off = s_base + y * src_w;
+            let d_off = d_base + y * dst_w;
+            out[d_off..d_off + dst_w].copy_from_slice(&data[s_off..s_off + dst_w]);
         }
     }
     out
@@ -375,5 +411,19 @@ mod tests {
             validate_output_dimensions(4096, 4096, 4).unwrap(),
             (16_384, 16_384)
         );
+    }
+
+    #[test]
+    fn padded_extract_and_crop_preserves_non_multiple_tile() {
+        assert_eq!(align_up(65, 8), 72);
+        assert_eq!(align_up(64, 8), 64);
+        assert_eq!(align_up(65, 1), 65);
+        let tile = TileSpec { x: 0, y: 0, w: 65, h: 67 };
+        let rgb: Vec<f32> = (0..(65 * 67 * 3)).map(|i| (i % 251) as f32 / 250.0).collect();
+        let img = DecodedImage { width: 65, height: 67, rgb, alpha: None, icc_profile: None };
+        let padded = extract_tile_nchw_padded(&img, &tile, align_up(tile.w, 8), align_up(tile.h, 8));
+        assert_eq!(padded.len(), 3 * 72 * 72);
+        let cropped = crop_nchw(&padded, 72, 72, 65, 67);
+        assert_eq!(cropped, extract_tile_nchw(&img, &tile));
     }
 }
