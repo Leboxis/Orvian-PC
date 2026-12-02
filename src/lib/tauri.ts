@@ -100,6 +100,24 @@ export interface QuickLookInfo {
   transcode_url: string;
 }
 
+export type UpscaleEvent =
+  | { event: 'DownloadingModel'; data: { percent: number } }
+  | { event: 'Running'; data: { tile: number; total_tiles: number; percent: number; backend: string } }
+  | { event: 'Encoding' };
+
+export interface UpscaleResult {
+  token: string;
+  preview_url: string;
+  width: number;
+  height: number;
+  orig_width: number;
+  orig_height: number;
+  scale: 2 | 4;
+  backend: string;
+  elapsed_ms: number;
+  bytes_len: number;
+}
+
 export interface TextPreviewResult {
   too_large: boolean;
   size: number;
@@ -321,6 +339,31 @@ export const api = {
   getCacheStats: () => invoke<CacheStats>('get_cache_stats'),
   clearThumbCache: () => invoke<number>('clear_thumb_cache'),
   getStorageAnalytics: () => invoke<StorageAnalytics>('get_storage_analytics'),
+  upscaleImage: (fileId: number, scale: 2 | 4, onEvent: (ev: UpscaleEvent) => void) => {
+    const channel = new Channel<UpscaleEvent>();
+    channel.onmessage = onEvent;
+    return invoke<UpscaleResult>('upscale_image', { fileId, scale, onEvent: channel });
+  },
+  cancelUpscale: () => invoke<void>('cancel_upscale'),
+  saveUpscaledLocal: (token: string, destPath: string) =>
+    invoke<void>('save_upscaled_local', { token, destPath }),
+  uploadUpscaledKdrive: (
+    token: string,
+    parentId: number,
+    filename: string,
+    transferId: string,
+    onEvent: (ev: TransferEvent) => void,
+  ) => {
+    const channel = new Channel<TransferEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>('upload_upscaled_kdrive', {
+      token,
+      parentId,
+      filename,
+      transferId,
+      onEvent: channel,
+    });
+  },
 };
 
 export function thumbUrl(fileId: number, isImage = false, inTrash = false): string {

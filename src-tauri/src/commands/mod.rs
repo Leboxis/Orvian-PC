@@ -7,6 +7,7 @@ use orvian_core::auth;
 use orvian_core::cache::db::{PinnedSpace, UserPreferences};
 use orvian_core::error::AppError;
 use orvian_core::transfers::TransferEvent;
+use orvian_core::upscale::{UpscaleEvent, UpscaleScale};
 use orvian_core::DRIVE_ID;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -1560,4 +1561,126 @@ pub async fn get_storage_analytics(
         categories,
         history,
     })
+}
+
+#[derive(Serialize)]
+pub struct UpscaleResult {
+    pub token: String,
+    pub preview_url: String,
+    pub width: u32,
+    pub height: u32,
+    pub orig_width: u32,
+    pub orig_height: u32,
+    pub scale: u8,
+    pub backend: String,
+    pub elapsed_ms: u64,
+    pub bytes_len: u64,
+}
+
+#[tauri::command]
+pub async fn upscale_image(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_id: u64,
+    scale: u8,
+    on_event: Channel<UpscaleEvent>,
+) -> Result<UpscaleResult, AppError> {
+    let parsed_scale = UpscaleScale::from_u8(scale)?;
+    let raw_bytes = handle_auth_err(&app, state.client.fetch_raw_file_bytes(file_id).await)?;
+    let out = state
+        .upscaler
+        .upscale_bytes(raw_bytes, parsed_scale, move |ev| {
+            let _ = on_event.send(ev);
+        })
+        .await?;
+    let preview_url = state.proxy.url_for_upscaled(&out.token);
+    Ok(UpscaleResult {
+        token: out.token,
+        preview_url,
+        width: out.width,
+        height: out.height,
+        orig_width: out.orig_width,
+        orig_height: out.orig_height,
+        scale: out.scale,
+        backend: out.backend,
+        elapsed_ms: out.elapsed_ms,
+        bytes_len: out.bytes_len,
+    })
+}
+
+#[tauri::command]
+pub async fn cancel_upscale(state: State<'_, AppState>) -> Result<(), AppError> {
+    state.upscaler.cancel_active();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_upscaled_local(
+    state: State<'_, AppState>,
+    token: String,
+    dest_path: String,
+) -> Result<(), AppError> {
+    let trimmed = dest_path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput("Chemin de destination vide.".into()));
+    }
+    let src = state.upscaler.resolve_cached_path(&token)?;
+    tokio::fs::copy(&src, PathBuf::from(trimmed)).await?;
+    Ok(())
+}
+
+fn sanitize_upscaled_filename(name: &str) -> Result<String, AppError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+    {
+        return Err(AppError::InvalidInput("Nom de fichier invalide.".into()));
+    }
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub async fn upload_upscaled_kdrive(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    token: String,
+    parent_id: u64,
+    filename: String,
+    transfer_id: String,
+    on_event: Channel<TransferEvent>,
+) -> Result<(), AppError> {
+    let src = state.upscaler.resolve_cached_path(&token)?;
+    let safe_name = sanitize_upscaled_filename(&filename)?;
+    let conflict = state.db.get_preferences()?.conflict_policy;
+
+    let stage_dir = std::env::temp_dir().join(format!("orvian-up-{token}"));
+    tokio::fs::create_dir_all(&stage_dir).await?;
+    let staged_file = stage_dir.join(&safe_name);
+    tokio::fs::copy(&src, &staged_file).await?;
+
+    let res = handle_auth_err(
+        &app,
+        state
+            .transfers
+            .upload_paths(
+                transfer_id,
+                vec![staged_file],
+                parent_id,
+                conflict,
+                move |ev| {
+                    let _ = on_event.send(ev);
+                },
+            )
+            .await,
+    );
+
+    let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+    if res.is_ok() {
+        let _ = state.db.invalidate_directory_files(parent_id);
+        let _ = state.db.invalidate_special_views();
+    }
+    res
 }

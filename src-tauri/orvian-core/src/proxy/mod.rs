@@ -22,6 +22,7 @@ use tokio_util::io::ReaderStream;
 struct ProxyState {
     client: Arc<KDriveClient>,
     nonce: String,
+    upscale_cache_dir: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -37,7 +38,7 @@ pub struct MediaProxy {
 }
 
 impl MediaProxy {
-    pub async fn start(client: Arc<KDriveClient>) -> Result<Self, AppError> {
+    pub async fn start(client: Arc<KDriveClient>, upscale_cache_dir: PathBuf) -> Result<Self, AppError> {
         let mut bytes = [0u8; 16];
         rand::rng().fill(&mut bytes);
         let nonce: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -45,9 +46,11 @@ impl MediaProxy {
         let state = ProxyState {
             client,
             nonce: nonce.clone(),
+            upscale_cache_dir,
         };
         let app = Router::new()
             .route("/media/{file_id}", get(handle_media).head(handle_media))
+            .route("/upscaled/{token}", get(handle_upscaled).head(handle_upscaled))
             .with_state(state);
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -62,6 +65,13 @@ impl MediaProxy {
     pub fn url_for_file(&self, file_id: u64, mode: &str) -> String {
         format!(
             "http://127.0.0.1:{}/media/{file_id}?mode={mode}&nonce={}",
+            self.port, self.nonce
+        )
+    }
+
+    pub fn url_for_upscaled(&self, token: &str) -> String {
+        format!(
+            "http://127.0.0.1:{}/upscaled/{token}?nonce={}",
             self.port, self.nonce
         )
     }
@@ -312,6 +322,34 @@ async fn handle_media(
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
 }
 
+async fn handle_upscaled(
+    State(state): State<ProxyState>,
+    Path(token): Path<String>,
+    Query(q): Query<MediaQuery>,
+) -> Response {
+    if q.nonce.as_deref() != Some(state.nonce.as_str()) {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    if crate::upscale::Upscaler::validate_token(&token).is_err() {
+        return (StatusCode::BAD_REQUEST, "Invalid token").into_response();
+    }
+    let path = state.upscale_cache_dir.join(format!("{token}.png"));
+    let Ok(file) = tokio::fs::File::open(&path).await else {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    };
+    let len = file.metadata().await.map(|m| m.len()).ok();
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "image/png")
+        .header("cache-control", "private, max-age=3600");
+    if let Some(n) = len {
+        builder = builder.header("content-length", n.to_string());
+    }
+    builder
+        .body(Body::from_stream(ReaderStream::new(file)))
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,7 +360,7 @@ mod tests {
     async fn test_proxy_rejects_missing_or_wrong_nonce_with_403() {
         let server = MockServer::start().await;
         let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
-        let proxy = MediaProxy::start(client).await.unwrap();
+        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
 
         let resp = reqwest::get(format!(
             "http://127.0.0.1:{}/media/99?nonce=wrong",
@@ -362,7 +400,7 @@ mod tests {
             .await;
 
         let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
-        let proxy = MediaProxy::start(client).await.unwrap();
+        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
         let url = proxy.url_for_file(99, "download");
 
         let resp = reqwest::Client::new()

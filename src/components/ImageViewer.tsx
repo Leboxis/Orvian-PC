@@ -1,25 +1,39 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   IconAlertTriangle,
+  IconCheck,
   IconChevronLeft,
   IconChevronRight,
+  IconCloudUpload,
+  IconDeviceFloppy,
   IconDownload,
   IconLoader2,
   IconMaximize,
   IconMinimize,
+  IconSparkles,
   IconX,
   IconZoomIn,
   IconZoomOut,
 } from '@tabler/icons-react';
+import { save } from '@tauri-apps/plugin-dialog';
 import { useReducedMotion } from 'motion/react';
 import { CopyButton } from './CopyButton';
 import { MediaActions } from './MediaActions';
-import type { Category } from '../lib/tauri';
+import { api, type Category, type UpscaleResult } from '../lib/tauri';
+
+export function buildUpscaledFilename(title: string, scale: 2 | 4): string {
+  const dot = title.lastIndexOf('.');
+  const stem = dot > 0 ? title.slice(0, dot) : title;
+  return `${stem}_${scale}x.png`;
+}
 
 interface ImageViewerProps {
   src: string;
   fallbackSrc?: string;
   title: string;
+  fileId?: number;
+  parentId?: number | null;
+  onUploadedToDrive?: () => void;
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
   categories?: Category[];
@@ -53,6 +67,9 @@ export function ImageViewer({
   src,
   fallbackSrc,
   title,
+  fileId,
+  parentId,
+  onUploadedToDrive,
   isFavorite = false,
   onToggleFavorite,
   categories = [],
@@ -95,6 +112,16 @@ export function ImageViewer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [catMenuOpen, setCatMenuOpen] = useState(false);
+
+  const [upscaleMenuOpen, setUpscaleMenuOpen] = useState(false);
+  const [upscalingScale, setUpscalingScale] = useState<2 | 4 | null>(null);
+  const [upscaleProgress, setUpscaleProgress] = useState<string>('');
+  const [upscaled, setUpscaled] = useState<UpscaleResult | null>(null);
+  const [showEnhanced, setShowEnhanced] = useState(true);
+  const [upscaleError, setUpscaleError] = useState<string | null>(null);
+  const [exportState, setExportState] = useState<'idle' | 'saving' | 'saved' | 'uploading' | 'uploaded'>('idle');
+  const upscaleJobRef = useRef(0);
+  const upscaleMenuRef = useRef<HTMLDivElement>(null);
 
   const clampPan = useCallback((scale: number, x: number, y: number): [number, number] => {
     if (scale <= 1.001) return [0, 0];
@@ -203,6 +230,7 @@ export function ImageViewer({
       cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
     }
+    upscaleJobRef.current += 1;
     stateRef.current = { scale: 1, x: 0, y: 0, targetScale: 1, targetX: 0, targetY: 0 };
     applyTransform();
     setActiveSrc(src);
@@ -211,7 +239,111 @@ export function ImageViewer({
     setLoadError(false);
     setZoomPct(100);
     setIsDragging(false);
-  }, [src, applyTransform]);
+    setUpscaleMenuOpen(false);
+    setUpscalingScale(null);
+    setUpscaleProgress('');
+    setUpscaled(null);
+    setShowEnhanced(true);
+    setUpscaleError(null);
+    setExportState('idle');
+  }, [src, fileId, applyTransform]);
+
+  useEffect(() => {
+    if (!upscaleMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (upscaleMenuRef.current && !upscaleMenuRef.current.contains(e.target as Node)) {
+        setUpscaleMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [upscaleMenuOpen]);
+
+  const handleStartUpscale = useCallback(
+    async (scale: 2 | 4) => {
+      if (fileId == null || upscalingScale != null) return;
+      const jobId = ++upscaleJobRef.current;
+      setUpscaleMenuOpen(false);
+      setUpscalingScale(scale);
+      setUpscaleError(null);
+      setExportState('idle');
+      setUpscaleProgress(`SPAN ×${scale}…`);
+      try {
+        const res = await api.upscaleImage(fileId, scale, (ev) => {
+          if (upscaleJobRef.current !== jobId) return;
+          if (ev.event === 'DownloadingModel') {
+            setUpscaleProgress(`Modèle ×${scale} · ${ev.data.percent}%`);
+          } else if (ev.event === 'Running') {
+            const dev = ev.data.backend.includes('GPU') ? 'GPU' : 'CPU';
+            setUpscaleProgress(`×${scale} · ${ev.data.percent}% · ${dev}`);
+          } else if (ev.event === 'Encoding') {
+            setUpscaleProgress(`Encodage PNG…`);
+          }
+        });
+        if (upscaleJobRef.current !== jobId) return;
+        setUpscaled(res);
+        setShowEnhanced(true);
+      } catch (err) {
+        if (upscaleJobRef.current !== jobId) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!msg.toLowerCase().includes('cancelled')) {
+          setUpscaleError(msg);
+        }
+      } finally {
+        if (upscaleJobRef.current === jobId) {
+          setUpscalingScale(null);
+          setUpscaleProgress('');
+        }
+      }
+    },
+    [fileId, upscalingScale],
+  );
+
+  const handleCancelUpscale = useCallback(() => {
+    upscaleJobRef.current += 1;
+    setUpscalingScale(null);
+    setUpscaleProgress('');
+    void api.cancelUpscale().catch(() => {});
+  }, []);
+
+  const handleSaveUpscaledLocal = useCallback(async () => {
+    if (!upscaled || exportState === 'saving' || exportState === 'uploading') return;
+    setExportState('saving');
+    setUpscaleError(null);
+    try {
+      const dest = await save({
+        defaultPath: buildUpscaledFilename(title, upscaled.scale),
+        filters: [{ name: 'Image PNG', extensions: ['png'] }],
+      });
+      if (!dest) {
+        setExportState('idle');
+        return;
+      }
+      await api.saveUpscaledLocal(upscaled.token, dest);
+      setExportState('saved');
+      window.setTimeout(() => setExportState((cur) => (cur === 'saved' ? 'idle' : cur)), 2400);
+    } catch (err) {
+      setUpscaleError(err instanceof Error ? err.message : String(err));
+      setExportState('idle');
+    }
+  }, [exportState, title, upscaled]);
+
+  const handleUploadUpscaledKdrive = useCallback(async () => {
+    if (!upscaled || parentId == null || exportState === 'saving' || exportState === 'uploading') return;
+    setExportState('uploading');
+    setUpscaleError(null);
+    try {
+      const filename = buildUpscaledFilename(title, upscaled.scale);
+      const transferId = `upscale-${Date.now()}`;
+      await api.uploadUpscaledKdrive(upscaled.token, parentId, filename, transferId, () => {});
+      setExportState('uploaded');
+      onUploadedToDrive?.();
+      window.setTimeout(() => setExportState((cur) => (cur === 'uploaded' ? 'idle' : cur)), 2600);
+    } catch (err) {
+      setUpscaleError(err instanceof Error ? err.message : String(err));
+      setExportState('idle');
+    }
+  }, [exportState, onUploadedToDrive, parentId, title, upscaled]);
 
   useEffect(() => {
     return () => {
@@ -337,7 +469,17 @@ export function ImageViewer({
     revealControls();
   };
 
-  const showChrome = controlsVisible || zoomPct > 100 || !loaded || loadError || catMenuOpen;
+  const showChrome =
+    controlsVisible ||
+    zoomPct > 100 ||
+    !loaded ||
+    loadError ||
+    catMenuOpen ||
+    upscaleMenuOpen ||
+    upscalingScale != null ||
+    upscaled != null ||
+    upscaleError != null;
+  const displayedSrc = upscaled && showEnhanced ? upscaled.preview_url : activeSrc;
 
   return (
     <div
@@ -366,7 +508,7 @@ export function ImageViewer({
         {!loadError && (
           <img
             ref={imgRef}
-            src={activeSrc}
+            src={displayedSrc}
             alt={title}
             draggable={false}
             decoding="async"
@@ -553,7 +695,153 @@ export function ImageViewer({
               <IconMaximize size={16} stroke={1.75} />
             )}
           </button>
+
+          {fileId != null && (
+            <>
+              <div className="h-4 w-px bg-white/15 mx-0.5" />
+
+              {upscalingScale != null ? (
+                <div className="flex items-center gap-1.5 pl-2 pr-1 h-8 rounded-[8px] bg-white/12 text-white text-[12px] font-medium tabular-data">
+                  <IconLoader2 size={14} stroke={2} className="animate-spin shrink-0" />
+                  <span className="whitespace-nowrap">{upscaleProgress}</span>
+                  <button
+                    type="button"
+                    aria-label="Annuler l'amélioration"
+                    title="Annuler"
+                    onClick={handleCancelUpscale}
+                    className="w-6 h-6 rounded-[6px] flex items-center justify-center text-white/80 hover:text-white hover:bg-white/15 cursor-pointer"
+                  >
+                    <IconX size={13} stroke={2} />
+                  </button>
+                </div>
+              ) : (
+                <div ref={upscaleMenuRef} className="relative flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Améliorer la résolution (IA)"
+                    aria-expanded={upscaleMenuOpen}
+                    title="Améliorer la résolution (SPAN IA)"
+                    onClick={() => setUpscaleMenuOpen((o) => !o)}
+                    className={`h-8 px-2.5 rounded-[8px] flex items-center gap-1.5 text-[12px] font-medium transition-colors active:scale-95 cursor-pointer ${
+                      upscaleMenuOpen || upscaled
+                        ? 'bg-white/22 text-white'
+                        : 'text-white/90 hover:text-white hover:bg-white/15'
+                    }`}
+                  >
+                    <IconSparkles size={15} stroke={1.75} />
+                    <span>{upscaled ? `×${upscaled.scale}` : 'IA'}</span>
+                  </button>
+
+                  {upscaleMenuOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Options d'amélioration SPAN"
+                      className="absolute bottom-11 left-1/2 -translate-x-1/2 z-40 w-52 rounded-[12px] bg-[#1C1C1F]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-1.5 space-y-1"
+                    >
+                      <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-[0.05em] text-white/50">
+                        Upscale local SPAN
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleStartUpscale(2)}
+                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] text-[12.5px] text-white/90 hover:text-white hover:bg-white/12 transition-colors cursor-pointer"
+                      >
+                        <span className="font-medium">×2 Rapide</span>
+                        <span className="text-[11px] text-white/50">SPAN 2×</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleStartUpscale(4)}
+                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-[8px] text-[12.5px] text-white/90 hover:text-white hover:bg-white/12 transition-colors cursor-pointer"
+                      >
+                        <span className="font-medium">×4 Ultra</span>
+                        <span className="text-[11px] text-white/50">SPAN 4×</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {upscaled && (
+                    <>
+                      <div className="flex items-center rounded-[8px] bg-black/35 p-0.5 border border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => setShowEnhanced(false)}
+                          className={`h-7 px-2 rounded-[6px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+                            !showEnhanced ? 'bg-white/20 text-white' : 'text-white/65 hover:text-white'
+                          }`}
+                        >
+                          Original
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowEnhanced(true)}
+                          className={`h-7 px-2 rounded-[6px] text-[11.5px] font-medium transition-colors cursor-pointer ${
+                            showEnhanced ? 'bg-white/20 text-white' : 'text-white/65 hover:text-white'
+                          }`}
+                        >
+                          Amélioré ×{upscaled.scale}
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        aria-label="Enregistrer l'image améliorée sur le PC"
+                        title={`Enregistrer (${upscaled.width}×${upscaled.height})`}
+                        disabled={exportState === 'saving' || exportState === 'uploading'}
+                        onClick={() => void handleSaveUpscaledLocal()}
+                        className="h-8 px-2.5 rounded-[8px] flex items-center gap-1.5 text-[12px] font-medium text-white/90 hover:text-white hover:bg-white/15 disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        {exportState === 'saving' ? (
+                          <IconLoader2 size={14} stroke={2} className="animate-spin" />
+                        ) : exportState === 'saved' ? (
+                          <IconCheck size={14} stroke={2.2} className="text-emerald-400" />
+                        ) : (
+                          <IconDeviceFloppy size={15} stroke={1.75} />
+                        )}
+                        <span>{exportState === 'saved' ? 'Enregistré' : 'Enregistrer'}</span>
+                      </button>
+
+                      {parentId != null && (
+                        <button
+                          type="button"
+                          aria-label="Envoyer l'image améliorée sur kDrive"
+                          title="Envoyer sur kDrive dans le même dossier"
+                          disabled={exportState === 'saving' || exportState === 'uploading'}
+                          onClick={() => void handleUploadUpscaledKdrive()}
+                          className="h-8 px-2.5 rounded-[8px] flex items-center gap-1.5 text-[12px] font-medium text-white/90 hover:text-white hover:bg-white/15 disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          {exportState === 'uploading' ? (
+                            <IconLoader2 size={14} stroke={2} className="animate-spin" />
+                          ) : exportState === 'uploaded' ? (
+                            <IconCheck size={14} stroke={2.2} className="text-emerald-400" />
+                          ) : (
+                            <IconCloudUpload size={15} stroke={1.75} />
+                          )}
+                          <span>{exportState === 'uploaded' ? 'Envoyé' : 'kDrive'}</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </>
+          )}
         </div>
+
+        {upscaleError && (
+          <div className="absolute bottom-18 left-1/2 -translate-x-1/2 max-w-md px-3 py-1.5 rounded-[9px] bg-rose-950/90 border border-rose-400/30 text-rose-100 text-[12px] flex items-center gap-2 shadow-xl">
+            <IconAlertTriangle size={14} stroke={2} className="text-rose-300 shrink-0" />
+            <span className="truncate">{upscaleError}</span>
+            <button
+              type="button"
+              aria-label="Fermer l'erreur"
+              onClick={() => setUpscaleError(null)}
+              className="text-rose-200/80 hover:text-white cursor-pointer"
+            >
+              <IconX size={13} stroke={2} />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

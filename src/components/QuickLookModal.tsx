@@ -350,6 +350,9 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
             src={info.media_url}
             fallbackSrc={info.preview_url}
             title={item.name}
+            fileId={item.id}
+            parentId={item.parent_id ?? null}
+            onUploadedToDrive={() => void useDriveStore.getState().refreshCurrent()}
             isFavorite={item.is_favorite}
             onToggleFavorite={handleToggleFavorite}
             categories={categories}

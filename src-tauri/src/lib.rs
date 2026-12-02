@@ -7,6 +7,7 @@ use orvian_core::cache::db::CacheDb;
 use orvian_core::proxy::MediaProxy;
 use orvian_core::thumbs::ThumbCache;
 use orvian_core::transfers::TransferManager;
+use orvian_core::upscale::Upscaler;
 use orvian_core::INFOMANIAK_API_BASE;
 use state::AppState;
 use std::sync::Arc;
@@ -99,9 +100,17 @@ pub fn run() {
                 prefs.thumb_cache_mb * 1024 * 1024,
                 client.clone(),
             ));
+            let upscale_cache_dir = data_dir.join("upscale_cache");
+            let upscaler = Arc::new(Upscaler::new(
+                data_dir.join("models"),
+                upscale_cache_dir.clone(),
+            ));
             let proxy = Arc::new(
-                tauri::async_runtime::block_on(MediaProxy::start(client.clone()))
-                    .expect("failed to start QuickLook media proxy"),
+                tauri::async_runtime::block_on(MediaProxy::start(
+                    client.clone(),
+                    upscale_cache_dir,
+                ))
+                .expect("failed to start QuickLook media proxy"),
             );
             let transfers = Arc::new(TransferManager::new(client.clone()));
 
@@ -111,6 +120,7 @@ pub fn run() {
                 thumbs,
                 proxy,
                 transfers,
+                upscaler,
             });
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
@@ -170,6 +180,10 @@ pub fn run() {
             commands::get_cache_stats,
             commands::clear_thumb_cache,
             commands::get_storage_analytics,
+            commands::upscale_image,
+            commands::cancel_upscale,
+            commands::save_upscaled_local,
+            commands::upload_upscaled_kdrive,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Orvian");

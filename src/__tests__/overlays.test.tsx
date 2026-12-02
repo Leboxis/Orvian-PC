@@ -9,6 +9,12 @@ vi.mock('@tauri-apps/api/core', () => ({
   },
 }));
 
+const saveDialogMock = vi.fn();
+vi.mock('@tauri-apps/plugin-dialog', () => ({
+  save: (...args: unknown[]) => saveDialogMock(...args),
+}));
+
+import { ImageViewer, buildUpscaledFilename } from '../components/ImageViewer';
 import { QuickLookModal } from '../components/QuickLookModal';
 import { SearchBar } from '../components/SearchBar';
 import { TransferPill } from '../components/TransferPill';
@@ -207,5 +213,54 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     fireEvent.click(screen.getByRole('button', { name: /Restaurer/i }));
     expect(onRestore).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(/Mettre à la corbeille/i)).not.toBeInTheDocument();
+  });
+
+  it('ImageViewer runs SPAN x2 upscale, toggles Before/After, and offers Save/kDrive export', async () => {
+    expect(buildUpscaledFilename('vacation.photo.jpg', 2)).toBe('vacation.photo_2x.png');
+    expect(buildUpscaledFilename('portrait.webp', 4)).toBe('portrait_4x.png');
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'upscale_image') {
+        return {
+          token: '0123456789abcdef0123456789abcdef',
+          preview_url: 'http://127.0.0.1:9999/upscaled/0123456789abcdef0123456789abcdef?nonce=x',
+          width: 1600,
+          height: 1200,
+          orig_width: 800,
+          orig_height: 600,
+          scale: 2,
+          backend: 'GPU (DirectML)',
+          elapsed_ms: 420,
+          bytes_len: 123456,
+        };
+      }
+      return null;
+    });
+
+    render(
+      <ImageViewer
+        src="http://127.0.0.1:9999/media/102?mode=download&nonce=x"
+        title="photo.jpg"
+        fileId={102}
+        parentId={55}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Améliorer la résolution/i }));
+    fireEvent.click(screen.getByRole('button', { name: /×2 Rapide/i }));
+
+    const enhancedBtn = await screen.findByRole('button', { name: /Amélioré ×2/i });
+    expect(enhancedBtn).toBeInTheDocument();
+    const img = screen.getByRole('img', { name: 'photo.jpg' }) as HTMLImageElement;
+    expect(img.src).toContain('/upscaled/0123456789abcdef0123456789abcdef');
+
+    fireEvent.click(screen.getByRole('button', { name: /^Original$/i }));
+    expect(img.src).toContain('/media/102');
+
+    fireEvent.click(enhancedBtn);
+    expect(img.src).toContain('/upscaled/0123456789abcdef0123456789abcdef');
+
+    expect(screen.getByRole('button', { name: /Enregistrer l'image améliorée/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Envoyer l'image améliorée sur kDrive/i })).toBeInTheDocument();
   });
 });

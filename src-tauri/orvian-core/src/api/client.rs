@@ -1256,6 +1256,27 @@ impl KDriveClient {
         Ok((bytes, ct))
     }
 
+    pub async fn fetch_raw_file_bytes(&self, file_id: u64) -> Result<Vec<u8>, AppError> {
+        let resp = self
+            .authed(
+                Method::GET,
+                &format!("/2/drive/{DRIVE_ID}/files/{file_id}/download"),
+            )?
+            .send()
+            .await?;
+        if resp.status().as_u16() == 401 {
+            return Err(AppError::AuthRequired);
+        }
+        if !resp.status().is_success() {
+            return Err(AppError::Api {
+                code: "download_error".into(),
+                description: format!("HTTP {}", resp.status()),
+                status: resp.status().as_u16(),
+            });
+        }
+        Ok(resp.bytes().await?.to_vec())
+    }
+
     pub fn authed_at(
         &self,
         method: Method,
