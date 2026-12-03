@@ -293,6 +293,8 @@ function flushPendingOrientations() {
 }
 
 const batchUploadPaths = new Map<string, string[]>();
+let viewRequestSeq = 0;
+let isPaginated = false;
 
 export const useDriveStore = create<DriveState>((set, get) => ({
   authenticated: false,
@@ -333,7 +335,63 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   transfers: {},
   apiError: null,
 
-  setAuthenticated: (authenticated) => set({ authenticated, authChecked: true }),
+  setAuthenticated: (authenticated) => {
+    if (authenticated) {
+      set({ authenticated: true, authChecked: true });
+      return;
+    }
+    viewRequestSeq += 1;
+    isPaginated = false;
+    memoryViewCache.clear();
+    inflightPrefetches.clear();
+    inflightSpecialPrefetches.clear();
+    batchUploadPaths.clear();
+    if (undoToastTimer != null) {
+      window.clearTimeout(undoToastTimer);
+      undoToastTimer = null;
+    }
+    if (orientationFlushTimer != null) {
+      window.clearTimeout(orientationFlushTimer);
+      orientationFlushTimer = null;
+    }
+    try {
+      window.localStorage.removeItem(DEFAULT_ROOT_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    set({
+      authenticated: false,
+      authChecked: true,
+      profile: null,
+      driveInfo: null,
+      categories: [],
+      view: 'drive',
+      activeCategoryId: null,
+      activeCategoryIds: [],
+      rootFolder: { id: 1, name: 'Mon Drive' },
+      breadcrumbs: [{ id: 1, name: 'Mon Drive' }],
+      folderOrigin: null,
+      trashBreadcrumbs: [{ id: 0, name: 'Corbeille' }],
+      trashCount: 0,
+      undoStack: [],
+      undoToast: null,
+      items: [],
+      loading: false,
+      loadingMore: false,
+      hasMore: false,
+      nextCursor: null,
+      error: null,
+      selectedIds: new Set(),
+      focusedId: null,
+      localFilter: '',
+      searchQuery: '',
+      quickLookId: null,
+      quickLookAdHoc: null,
+      videoOrientations: {},
+      transfers: {},
+      apiError: null,
+    });
+  },
 
   setSessionData: (profile, driveInfo) =>
     set({ authenticated: true, authChecked: true, profile, driveInfo }),
@@ -522,6 +580,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       const idx = breadcrumbs.findIndex((b) => b.id === dirId);
       nextCrumbs = idx >= 0 ? breadcrumbs.slice(0, idx + 1) : [...breadcrumbs, { id: dirId, name }];
     }
+    const reqSeq = ++viewRequestSeq;
+    isPaginated = false;
     const cacheKey = `folder:${dirId}:${sortBy}:${sortDir}`;
     const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
     const isFresh = Boolean(cached && Date.now() - cached.fetchedAt < VIEW_CACHE_TTL_MS);
@@ -538,6 +598,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       loadingMore: false,
       error: null,
       selectedIds: new Set(),
+      focusedId: null,
       localFilter: '',
     });
     if (isFresh && cached) {
@@ -554,14 +615,16 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         cursor: page?.cursor ?? null,
         hasMore: Boolean(page?.has_more),
       });
+      if (reqSeq !== viewRequestSeq) return;
       const latest = get();
       if (latest.view === 'drive' && latest.breadcrumbs.at(-1)?.id === dirId) {
         set({ items: files, loading: false, error: null });
-      }
-      for (const sub of files.filter((f) => f.type === 'dir').slice(0, 2)) {
-        get().prefetchFolder(sub.id);
+        for (const sub of files.filter((f) => f.type === 'dir').slice(0, 2)) {
+          get().prefetchFolder(sub.id);
+        }
       }
     } catch (e) {
+      if (reqSeq !== viewRequestSeq) return;
       const latest = get();
       if (latest.view === 'drive' && latest.breadcrumbs.at(-1)?.id === dirId) {
         set({ loading: false, error: String(e) });
@@ -595,6 +658,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   openSpecialView: async (view, categoryId = null, forceRefresh = false) => {
+    const reqSeq = ++viewRequestSeq;
+    isPaginated = false;
     const { sortBy, sortDir } = get();
     const cacheKey = specialCacheKey(view, categoryId, sortBy, sortDir);
     const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
@@ -612,11 +677,16 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       nextCursor: cached ? cached.cursor : null,
       error: null,
       selectedIds: new Set(),
+      focusedId: null,
       localFilter: '',
     });
     if (view === 'categories' && categoryId == null) {
       const cats = await api.listCategories().catch(() => get().categories);
-      set({ categories: cats ?? [], items: [], loading: false });
+      if (reqSeq === viewRequestSeq) {
+        set({ categories: cats ?? [], items: [], loading: false });
+      } else {
+        set({ categories: cats ?? [] });
+      }
       return;
     }
     if (isFresh) {
@@ -646,6 +716,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
       cacheView(cacheKey, { files, cursor: nextCursor, hasMore });
+      if (reqSeq !== viewRequestSeq) return;
       const latest = get();
       if (latest.view === view && latest.activeCategoryId === categoryId) {
         set({
@@ -660,6 +731,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         void get().refreshTrashCount();
       }
     } catch (e) {
+      if (reqSeq !== viewRequestSeq) return;
       const latest = get();
       if (latest.view === view && latest.activeCategoryId === categoryId) {
         set({ loading: false, error: String(e) });
@@ -677,6 +749,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       await get().openSpecialView('categories', unique[0], forceRefresh);
       return;
     }
+    const reqSeq = ++viewRequestSeq;
+    isPaginated = false;
     const { fileTypeFilter, videoOrientationFilter, sortBy, sortDir } = get();
     const cacheKey = `categories-cross:${unique.join('&')}:${sortBy}:${sortDir}:${fileTypeFilter}:${videoOrientationFilter}`;
     const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
@@ -692,6 +766,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       nextCursor: cached ? cached.cursor : null,
       error: null,
       selectedIds: new Set(),
+      focusedId: null,
       localFilter: '',
     });
     if (isFresh) return;
@@ -702,6 +777,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
       cacheView(cacheKey, { files, cursor: nextCursor, hasMore });
+      if (reqSeq !== viewRequestSeq) return;
       const latest = get();
       if (
         latest.view === 'categories' &&
@@ -710,6 +786,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         set({ items: files, hasMore, nextCursor, loading: false, error: null });
       }
     } catch (e) {
+      if (reqSeq !== viewRequestSeq) return;
       const latest = get();
       if (
         latest.view === 'categories' &&
@@ -727,6 +804,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       await get().openSpecialView('trash', null, forceRefresh);
       return;
     }
+    const reqSeq = ++viewRequestSeq;
+    isPaginated = false;
     if (name) {
       const idx = trashBreadcrumbs.findIndex((b) => b.id === dirId);
       nextCrumbs =
@@ -745,6 +824,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       nextCursor: cached ? cached.cursor : null,
       error: null,
       selectedIds: new Set(),
+      focusedId: null,
       localFilter: '',
     });
     if (isFresh) return;
@@ -760,11 +840,13 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
       cacheView(cacheKey, { files, cursor: nextCursor, hasMore });
+      if (reqSeq !== viewRequestSeq) return;
       const latest = get();
       if (latest.view === 'trash' && latest.trashBreadcrumbs.at(-1)?.id === dirId) {
         set({ items: files, hasMore, nextCursor, loading: false, error: null });
       }
     } catch (e) {
+      if (reqSeq !== viewRequestSeq) return;
       const latest = get();
       if (latest.view === 'trash' && latest.trashBreadcrumbs.at(-1)?.id === dirId) {
         set({ loading: false, error: String(e) });
@@ -796,7 +878,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
 
   emptyTrash: async () => {
     await api.emptyTrash();
-    invalidateMemoryKeys((k) => k === 'trash' || k.startsWith('trash-dir:'));
+    invalidateMemoryKeys(
+      (k) => k === 'trash' || k.startsWith('trash:') || k.startsWith('trash-dir:'),
+    );
     set((s) => ({
       trashCount: 0,
       trashBreadcrumbs: [{ id: 0, name: 'Corbeille' }],
@@ -863,6 +947,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   loadMore: async () => {
+    const reqSeq = viewRequestSeq;
     const {
       view,
       activeCategoryId,
@@ -873,7 +958,6 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       loadingMore,
       hasMore,
       nextCursor,
-      items,
       sortBy,
       sortDir,
     } = get();
@@ -912,21 +996,26 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       } else if (view === 'search' && searchQuery.trim()) {
         page = await api.searchFiles(searchQuery.trim(), null, nextCursor, 100, types);
       }
+      if (reqSeq !== viewRequestSeq) return;
       if (!page) {
         set({ loadingMore: false });
         return;
       }
-      const existingIds = new Set(items.map((i) => i.id));
+      const currentItems = get().items;
+      const existingIds = new Set(currentItems.map((i) => i.id));
       const rawFresh = (page.files ?? []).filter((f) => !existingIds.has(f.id));
       const fresh = view === 'recents' ? rawFresh.slice(0, 24) : rawFresh;
+      isPaginated = true;
       set({
-        items: sortItems([...items, ...fresh], sortBy, sortDir),
+        items: sortItems([...currentItems, ...fresh], sortBy, sortDir),
         hasMore: Boolean(page.has_more && page.cursor && fresh.length > 0),
         nextCursor: page.cursor ?? null,
         loadingMore: false,
       });
     } catch {
-      set({ loadingMore: false });
+      if (reqSeq === viewRequestSeq) {
+        set({ loadingMore: false });
+      }
     }
   },
 
@@ -937,20 +1026,26 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   runRemoteSearch: async (query) => {
     const trimmed = query.trim();
     if (!trimmed) return;
+    const reqSeq = ++viewRequestSeq;
+    isPaginated = false;
     set({
       view: 'search',
+      folderOrigin: null,
       searchQuery: trimmed,
+      items: [],
       loading: true,
       loadingMore: false,
       hasMore: false,
       nextCursor: null,
       error: null,
       selectedIds: new Set(),
+      focusedId: null,
     });
     try {
       const { fileTypeFilter, videoOrientationFilter } = get();
       const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
       const page = await api.searchFiles(trimmed, null, null, 100, types);
+      if (reqSeq !== viewRequestSeq) return;
       set({
         items: page?.files ?? [],
         hasMore: Boolean(page?.has_more && page?.cursor),
@@ -958,6 +1053,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         loading: false,
       });
     } catch (e) {
+      if (reqSeq !== viewRequestSeq) return;
       set({ loading: false, error: String(e) });
     }
   },
@@ -1059,6 +1155,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     invalidateMemoryKeys(
       (k) =>
         k === 'recents' ||
+        k.startsWith('recents:') ||
         k === 'favorites' ||
         k.startsWith('favorites:') ||
         k === 'trash' ||
@@ -1103,17 +1200,20 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   applyCachedSpecialView: (key, page) => {
-    const files = page.files ?? [];
+    const rawFiles = page.files ?? [];
+    const files = key === 'recents' ? rawFiles.slice(0, 24) : rawFiles;
     cacheView(key, {
       files,
       cursor: page.cursor ?? null,
       hasMore: Boolean(page.has_more && page.cursor),
     });
     const latest = get();
+    if (latest.activeCategoryIds.length > 1) return;
+    if (latest.view === 'trash' && latest.trashBreadcrumbs.length > 1) return;
     if (
       activeCacheKey(latest.view, latest.activeCategoryId) === key &&
       latest.sortBy === 'default' &&
-      latest.items.length <= files.length
+      !isPaginated
     ) {
       set({
         items: files,

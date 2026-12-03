@@ -92,6 +92,7 @@ export function FolderPickerModal({
       await onConfirm(currentDir.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
       setSubmitting(false);
     }
   };
@@ -147,8 +148,9 @@ export function FolderPickerModal({
             <button
               type="button"
               aria-label="Dossier parent"
+              disabled={submitting}
               onClick={() => setTrail((prev) => prev.slice(0, -1))}
-              className="w-6 h-6 rounded-[7px] bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink cursor-pointer shrink-0"
+              className="w-6 h-6 rounded-[7px] bg-tray border border-border-subtle flex items-center justify-center text-ink-secondary hover:text-ink cursor-pointer shrink-0 disabled:opacity-50"
             >
               <IconArrowLeft size={13} stroke={1.75} />
             </button>
@@ -158,8 +160,9 @@ export function FolderPickerModal({
               {idx > 0 && <IconChevronRight size={12} className="text-ink-muted" />}
               <button
                 type="button"
+                disabled={submitting}
                 onClick={() => setTrail((prev) => prev.slice(0, idx + 1))}
-                className={`px-1.5 py-0.5 rounded-[6px] transition-colors cursor-pointer ${
+                className={`px-1.5 py-0.5 rounded-[6px] transition-colors cursor-pointer disabled:opacity-50 ${
                   idx === trail.length - 1
                     ? 'font-medium text-ink bg-tray'
                     : 'hover:text-ink hover:bg-surface-hover'
@@ -185,8 +188,9 @@ export function FolderPickerModal({
               <button
                 key={dir.id}
                 type="button"
+                disabled={submitting}
                 onClick={() => setTrail((prev) => [...prev, { id: dir.id, name: dir.name }])}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[8px] text-[13px] text-ink-secondary hover:bg-surface-hover hover:text-ink transition-colors cursor-pointer text-left"
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[8px] text-[13px] text-ink-secondary hover:bg-surface-hover hover:text-ink transition-colors cursor-pointer text-left disabled:opacity-50"
               >
                 <span className="flex items-center gap-2.5 min-w-0">
                   <IconFolderFilled

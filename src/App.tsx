@@ -482,26 +482,32 @@ export default function App() {
 
   const handleDropMove = useCallback(async (destDirId: number, draggedId: number | null) => {
     const st = useDriveStore.getState();
-    const base =
-      draggedId != null && !st.selectedIds.has(draggedId) ? [draggedId] : Array.from(st.selectedIds);
+    if (st.view === 'trash' || draggedId == null) return;
+    const base = !st.selectedIds.has(draggedId) ? [draggedId] : Array.from(st.selectedIds);
     const ids = base.filter((id) => id !== destDirId);
     if (ids.length === 0) return;
-    st.optimisticRemove(ids, { invalidateDestId: destDirId });
-    try {
-      const res = await api.moveItems(ids, destDirId);
-      if (res?.cancel_ids?.length) {
-        useDriveStore.getState().recordUndo('Déplacement', res.cancel_ids);
-      }
-      if (res?.failed?.length) {
+    const runMove = async () => {
+      useDriveStore.getState().optimisticRemove(ids, { invalidateDestId: destDirId });
+      try {
+        const res = await api.moveItems(ids, destDirId);
+        if (res?.cancel_ids?.length) {
+          useDriveStore.getState().recordUndo('Déplacement', res.cancel_ids);
+        }
+        if (res?.failed?.length) {
+          useDriveStore.getState().setApiError({
+            message: `${res.failed.length} élément(s) n'ont pas pu être déplacés.`,
+          });
+          await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
+        }
+      } catch (err) {
+        useDriveStore.getState().setApiError({
+          message: `Impossible de déplacer : ${toErrorMessage(err)}`,
+          retry: () => void runMove(),
+        });
         await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
       }
-    } catch (err) {
-      useDriveStore.getState().setApiError({
-        message: `Impossible de déplacer : ${toErrorMessage(err)}`,
-        retry: () => void handleDropMove(destDirId, draggedId),
-      });
-      await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
-    }
+    };
+    await runMove();
   }, []);
 
   const handleContextMenu = useCallback((item: FileItem, pos: { x: number; y: number }) => {
@@ -586,7 +592,13 @@ export default function App() {
       const st = keyStateRef.current;
       const store = useDriveStore.getState();
       if (e.defaultPrevented) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
       if (e.target instanceof HTMLElement && e.target.isContentEditable) return;
       // A modal owns the keyboard while open: grid shortcuts must stay inert behind it.
       if (st.modalOpen) return;
@@ -597,40 +609,55 @@ export default function App() {
         return;
       }
 
-      if (e.key === 'Backspace') {
+      if (st.view === 'storage' || (st.view === 'categories' && store.activeCategoryId == null)) {
+        return;
+      }
+
+      const onInteractive =
+        e.target instanceof HTMLButtonElement ||
+        e.target instanceof HTMLAnchorElement ||
+        (e.target instanceof HTMLElement && e.target.closest('[role="menu"]') !== null);
+      const noMods = !e.ctrlKey && !e.metaKey && !e.altKey;
+
+      if (e.key === 'Backspace' && noMods) {
         e.preventDefault();
         if (st.view === 'trash' && store.trashBreadcrumbs.length > 1) {
           void store.navigateTrashBreadcrumb(store.trashBreadcrumbs.length - 2);
         } else if (st.view === 'drive') {
           void goUp();
         }
-      } else if (e.key === ' ' && store.focusedId != null) {
+      } else if (e.key === ' ' && noMods && !onInteractive && store.focusedId != null) {
         e.preventDefault();
         const item = st.visibleItems.find((i) => i.id === store.focusedId);
         if (item && item.type !== 'dir') openQuickLook(item.id);
-      } else if (e.key === 'Enter' && store.focusedId != null) {
+      } else if (e.key === 'Enter' && noMods && !onInteractive && store.focusedId != null) {
         const item = st.visibleItems.find((i) => i.id === store.focusedId);
         if (item) handleOpenItem(item);
-      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowDown') && noMods && !onInteractive) {
         e.preventDefault();
         const idx = st.visibleItems.findIndex((i) => i.id === store.focusedId);
         const step = e.key === 'ArrowDown' && store.viewMode === 'grid' ? store.visibleColumns : 1;
-        const next = st.visibleItems[
-          Math.min(st.visibleItems.length - 1, (idx < 0 ? 0 : idx) + step)
-        ];
+        const nextIdx = idx < 0 ? 0 : Math.min(st.visibleItems.length - 1, idx + step);
+        const next = st.visibleItems[nextIdx];
         if (next) selectOnly(next.id);
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowUp') && noMods && !onInteractive) {
         e.preventDefault();
         const idx = st.visibleItems.findIndex((i) => i.id === store.focusedId);
         const step = e.key === 'ArrowUp' && store.viewMode === 'grid' ? store.visibleColumns : 1;
-        const prev = st.visibleItems[Math.max(0, (idx < 0 ? 0 : idx) - step)];
+        const prevIdx = idx < 0 ? 0 : Math.max(0, idx - step);
+        const prev = st.visibleItems[prevIdx];
         if (prev) selectOnly(prev.id);
-      } else if (e.key === 'F2' && store.focusedId != null) {
+      } else if (e.key === 'F2' && noMods && st.view !== 'trash' && store.focusedId != null) {
         e.preventDefault();
         const item = st.visibleItems.find((i) => i.id === store.focusedId);
         if (!item) return;
         setPromptModal({ mode: 'rename', item: { id: item.id, name: item.name } });
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'n') {
+      } else if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        st.view !== 'trash' &&
+        e.key.toLowerCase() === 'n'
+      ) {
         e.preventDefault();
         handleNewFolder();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
@@ -639,9 +666,7 @@ export default function App() {
       } else if (e.key === 'Escape' && store.selectedIds.size > 0) {
         store.clearSelection();
       } else if (e.key === 'Delete' && store.selectedIds.size > 0) {
-        const targets = st.visibleItems
-          .filter((i) => store.selectedIds.has(i.id))
-          .map((i) => ({ id: i.id, name: i.name }));
+        const targets = selectedTargets((i) => ({ id: i.id, name: i.name }));
         if (targets.length > 0) {
           setPendingTrash({ items: targets, permanent: st.view === 'trash' });
         }

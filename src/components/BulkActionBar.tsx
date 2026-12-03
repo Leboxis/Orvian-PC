@@ -57,9 +57,10 @@ function BulkActionBarContent({
   onPermanentDelete,
 }: BulkActionBarProps) {
   const selectedIds = useDriveStore((s) => s.selectedIds);
+  const allItems = useDriveStore((s) => s.items);
   const selectedItems = useMemo(
-    () => visibleItems.filter((i) => selectedIds.has(i.id)),
-    [visibleItems, selectedIds],
+    () => allItems.filter((i) => selectedIds.has(i.id)),
+    [allItems, selectedIds],
   );
   const totalCount = visibleItems.length;
   const count = selectedItems.length;

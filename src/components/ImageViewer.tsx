@@ -224,13 +224,25 @@ export function ImageViewer({
     setTargetZoom(1);
   }, [setTargetZoom]);
 
+  const upscalingRef = useRef(false);
+  const exportTimerRef = useRef<number | null>(null);
+
   // Reset image and zoom cleanly whenever the source changes
   useEffect(() => {
     if (rafRef.current) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = 0;
     }
+    if (exportTimerRef.current != null) {
+      window.clearTimeout(exportTimerRef.current);
+      exportTimerRef.current = null;
+    }
     upscaleJobRef.current += 1;
+    if (upscalingRef.current) {
+      upscalingRef.current = false;
+      void api.cancelUpscale().catch(() => {});
+    }
+    draggingRef.current = false;
     stateRef.current = { scale: 1, x: 0, y: 0, targetScale: 1, targetX: 0, targetY: 0 };
     applyTransform();
     setActiveSrc(src);
@@ -255,14 +267,26 @@ export function ImageViewer({
         setUpscaleMenuOpen(false);
       }
     };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setUpscaleMenuOpen(false);
+      }
+    };
     window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onEsc, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onEsc, true);
+    };
   }, [upscaleMenuOpen]);
 
   const handleStartUpscale = useCallback(
     async (scale: 2 | 4) => {
       if (fileId == null || upscalingScale != null) return;
       const jobId = ++upscaleJobRef.current;
+      upscalingRef.current = true;
       setUpscaleMenuOpen(false);
       setUpscalingScale(scale);
       setUpscaleError(null);
@@ -291,6 +315,7 @@ export function ImageViewer({
         }
       } finally {
         if (upscaleJobRef.current === jobId) {
+          upscalingRef.current = false;
           setUpscalingScale(null);
           setUpscaleProgress('');
         }
@@ -301,6 +326,7 @@ export function ImageViewer({
 
   const handleCancelUpscale = useCallback(() => {
     upscaleJobRef.current += 1;
+    upscalingRef.current = false;
     setUpscalingScale(null);
     setUpscaleProgress('');
     void api.cancelUpscale().catch(() => {});
@@ -308,6 +334,7 @@ export function ImageViewer({
 
   const handleSaveUpscaledLocal = useCallback(async () => {
     if (!upscaled || exportState === 'saving' || exportState === 'uploading') return;
+    const jobId = upscaleJobRef.current;
     setExportState('saving');
     setUpscaleError(null);
     try {
@@ -315,14 +342,21 @@ export function ImageViewer({
         defaultPath: buildUpscaledFilename(title, upscaled.scale),
         filters: [{ name: 'Image PNG', extensions: ['png'] }],
       });
+      if (upscaleJobRef.current !== jobId) return;
       if (!dest) {
         setExportState('idle');
         return;
       }
       await api.saveUpscaledLocal(upscaled.token, dest);
+      if (upscaleJobRef.current !== jobId) return;
       setExportState('saved');
-      window.setTimeout(() => setExportState((cur) => (cur === 'saved' ? 'idle' : cur)), 2400);
+      if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+      exportTimerRef.current = window.setTimeout(() => {
+        exportTimerRef.current = null;
+        setExportState((cur) => (cur === 'saved' ? 'idle' : cur));
+      }, 2400);
     } catch (err) {
+      if (upscaleJobRef.current !== jobId) return;
       setUpscaleError(err instanceof Error ? err.message : String(err));
       setExportState('idle');
     }
@@ -330,16 +364,23 @@ export function ImageViewer({
 
   const handleUploadUpscaledKdrive = useCallback(async () => {
     if (!upscaled || parentId == null || exportState === 'saving' || exportState === 'uploading') return;
+    const jobId = upscaleJobRef.current;
     setExportState('uploading');
     setUpscaleError(null);
     try {
       const filename = buildUpscaledFilename(title, upscaled.scale);
       const transferId = `upscale-${Date.now()}`;
       await api.uploadUpscaledKdrive(upscaled.token, parentId, filename, transferId, () => {});
-      setExportState('uploaded');
       onUploadedToDrive?.();
-      window.setTimeout(() => setExportState((cur) => (cur === 'uploaded' ? 'idle' : cur)), 2600);
+      if (upscaleJobRef.current !== jobId) return;
+      setExportState('uploaded');
+      if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+      exportTimerRef.current = window.setTimeout(() => {
+        exportTimerRef.current = null;
+        setExportState((cur) => (cur === 'uploaded' ? 'idle' : cur));
+      }, 2600);
     } catch (err) {
+      if (upscaleJobRef.current !== jobId) return;
       setUpscaleError(err instanceof Error ? err.message : String(err));
       setExportState('idle');
     }
@@ -347,8 +388,14 @@ export function ImageViewer({
 
   useEffect(() => {
     return () => {
+      upscaleJobRef.current += 1;
+      if (upscalingRef.current) {
+        upscalingRef.current = false;
+        void api.cancelUpscale().catch(() => {});
+      }
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
       if (hideTimer.current) window.clearTimeout(hideTimer.current);
+      if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
     };
   }, []);
 
@@ -397,6 +444,7 @@ export function ImageViewer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === '+' || e.key === '=') {
         e.preventDefault();
@@ -514,7 +562,10 @@ export function ImageViewer({
             decoding="async"
             onLoad={() => setLoaded(true)}
             onError={() => {
-              if (fallbackSrc && !usedFallback) {
+              if (upscaled && showEnhanced) {
+                setShowEnhanced(false);
+                setUpscaleError('Aperçu amélioré indisponible');
+              } else if (fallbackSrc && !usedFallback) {
                 setUsedFallback(true);
                 setActiveSrc(fallbackSrc);
               } else {

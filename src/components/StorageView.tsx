@@ -144,7 +144,7 @@ function HistorySparkline({
   const padX = 6;
   const padY = 10;
 
-  const { pathD, areaD, minVal, maxVal, lastPoint } = useMemo(() => {
+  const { pathD, areaD, firstVal, lastVal, lastPoint } = useMemo(() => {
     const totals = history.map((h) => h.files_bytes + h.trash_bytes + h.versions_bytes);
     const maxV = Math.max(...totals, 1);
     const minV = Math.min(...totals, maxV);
@@ -167,8 +167,8 @@ function HistorySparkline({
     return {
       pathD: line,
       areaD: area,
-      minVal: minV,
-      maxVal: maxV,
+      firstVal: totals[0] ?? 0,
+      lastVal: totals[totals.length - 1] ?? 0,
       lastPoint: history[history.length - 1] ?? null,
     };
   }, [history]);
@@ -190,8 +190,8 @@ function HistorySparkline({
           )}
         </svg>
         <div className="flex items-center justify-between text-[11px] text-ink-muted tabular-data mt-1">
-          <span>Il y a 30 jours · {formatBytes(minVal)}</span>
-          <span>Aujourd'hui · {formatBytes(maxVal)}</span>
+          <span>Il y a 30 jours · {formatBytes(firstVal)}</span>
+          <span>Aujourd'hui · {formatBytes(lastVal)}</span>
         </div>
       </div>
 

@@ -1,7 +1,7 @@
 export function formatBytes(bytes: number | null | undefined): string {
-  if (!bytes || bytes <= 0) return '0 o';
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '0 o';
   const units = ['o', 'Ko', 'Mo', 'Go', 'To'];
-  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const idx = Math.max(0, Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1));
   const val = bytes / 1024 ** idx;
   const formatted = idx === 0 ? `${Math.round(val)}` : val.toFixed(1).replace('.', ',');
   return `${formatted} ${units[idx]}`;
@@ -14,8 +14,10 @@ const DATE_FORMATTER = new Intl.DateTimeFormat('fr-FR', {
 });
 
 export function formatDate(unixSeconds: number | null | undefined): string {
-  if (!unixSeconds) return '—';
-  return DATE_FORMATTER.format(new Date(unixSeconds * 1000));
+  if (!unixSeconds || !Number.isFinite(unixSeconds) || unixSeconds <= 0) return '—';
+  const d = new Date(unixSeconds * 1000);
+  if (Number.isNaN(d.getTime())) return '—';
+  return DATE_FORMATTER.format(d);
 }
 
 export function getExtension(name: string): string {

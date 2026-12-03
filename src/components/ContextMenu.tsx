@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   IconCheck,
   IconCopy,
@@ -58,18 +58,44 @@ export function ContextMenu({
   onPermanentDelete,
   onTrash,
 }: ContextMenuProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const [coords, setCoords] = useState(() => ({
+    left: Math.max(8, Math.min(position.x, window.innerWidth - 232)),
+    top: Math.max(8, Math.min(position.y, window.innerHeight - 360)),
+  }));
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    setCoords({
+      left: Math.max(8, Math.min(position.x, window.innerWidth - rect.width - 8)),
+      top: Math.max(8, Math.min(position.y, window.innerHeight - rect.height - 8)),
+    });
+  }, [position.x, position.y]);
+
   useEffect(() => {
-    const close = () => onClose();
+    const close = () => onCloseRef.current();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+      }
     };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('blur', close);
     return () => {
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('blur', close);
     };
-  }, [onClose]);
+  }, []);
 
   const itemCatIds = new Set(
     item.categories.map((c) => c.category_id ?? c.id).filter((x): x is number => typeof x === 'number'),
@@ -80,6 +106,7 @@ export function ContextMenu({
 
   return (
     <motion.div
+      ref={menuRef}
       role="menu"
       initial={{ opacity: 0, scale: 0.95, y: -4 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -87,8 +114,8 @@ export function ContextMenu({
       onClick={(e) => e.stopPropagation()}
       style={{
         position: 'fixed',
-        left: Math.min(position.x, window.innerWidth - 230),
-        top: Math.min(position.y, window.innerHeight - 340),
+        left: coords.left,
+        top: coords.top,
       }}
       className="z-50 w-56 rounded-[12px] bg-surface border border-border-default p-1.5 shadow-2xl"
     >

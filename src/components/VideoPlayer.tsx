@@ -145,22 +145,31 @@ export function VideoPlayer({
   useEffect(() => {
     if (!probeUrl || probedRef.current === probeUrl) return;
     probedRef.current = probeUrl;
+    const controller = new AbortController();
     let cancelled = false;
-    void fetch(probeUrl)
+    void fetch(probeUrl, { signal: controller.signal })
       .then((res) => (res.ok ? res.text() : null))
       .then((text) => {
-        if (cancelled || !text) return;
-        const seconds = Number(text);
-        if (Number.isFinite(seconds) && seconds > 0) setDuration(seconds);
+        if (cancelled) return;
+        const seconds = text ? Number(text) : NaN;
+        if (Number.isFinite(seconds) && seconds > 0) {
+          setDuration(seconds);
+        } else {
+          probedRef.current = null;
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (probedRef.current === probeUrl) probedRef.current = null;
+      });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [probeUrl]);
 
   const retryPlayback = useCallback(() => {
     setPlaybackError(null);
+    probedRef.current = null;
     const v = videoRef.current;
     if (!v) return;
     v.load();
@@ -200,8 +209,8 @@ export function VideoPlayer({
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
-      void v.play();
       setPlaying(true);
+      void v.play()?.catch(() => setPlaying(false));
     } else {
       v.pause();
       setPlaying(false);
@@ -249,8 +258,19 @@ export function VideoPlayer({
     hideTimer.current = window.setTimeout(() => setControlsVisible(false), 2600);
   }, []);
 
+  const scrubCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hideTimer.current) window.clearTimeout(hideTimer.current);
+      scrubCleanupRef.current?.();
+      scrubCleanupRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (e.key === ' ' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -509,17 +529,27 @@ export function VideoPlayer({
             aria-valuenow={Math.round(currentTime)}
             onPointerDown={(e) => {
               e.preventDefault();
+              scrubCleanupRef.current?.();
               setIsSeeking(true);
               seekFromPointer(e.clientX, false);
               const move = (ev: PointerEvent) => seekFromPointer(ev.clientX, false);
-              const up = (ev: PointerEvent) => {
+              const finish = (ev: PointerEvent, commit: boolean) => {
                 setIsSeeking(false);
-                seekFromPointer(ev.clientX, true);
-                window.removeEventListener('pointermove', move);
-                window.removeEventListener('pointerup', up);
+                if (commit) seekFromPointer(ev.clientX, true);
+                cleanup();
               };
+              const onUp = (ev: PointerEvent) => finish(ev, true);
+              const onCancel = (ev: PointerEvent) => finish(ev, false);
+              const cleanup = () => {
+                window.removeEventListener('pointermove', move);
+                window.removeEventListener('pointerup', onUp);
+                window.removeEventListener('pointercancel', onCancel);
+                if (scrubCleanupRef.current === cleanup) scrubCleanupRef.current = null;
+              };
+              scrubCleanupRef.current = cleanup;
               window.addEventListener('pointermove', move);
-              window.addEventListener('pointerup', up);
+              window.addEventListener('pointerup', onUp);
+              window.addEventListener('pointercancel', onCancel);
             }}
             className="group relative flex-1 h-5 flex items-center cursor-pointer touch-none"
           >

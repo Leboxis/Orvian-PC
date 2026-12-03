@@ -123,27 +123,41 @@ export const FileCard = memo(function FileCard({
     <div
       role="gridcell"
       tabIndex={focused ? 0 : -1}
-      draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData('application/x-orvian-file-id', String(id));
-      }}
-      onDragOver={
-        isDir
+      draggable={!inTrash}
+      onDragStart={
+        !inTrash
           ? (e) => {
+              e.dataTransfer.setData('application/x-orvian-file-id', String(id));
+            }
+          : undefined
+      }
+      onDragOver={
+        isDir && !inTrash
+          ? (e) => {
+              if (!e.dataTransfer.types.includes('application/x-orvian-file-id')) return;
               e.preventDefault();
               setDragOver(true);
             }
           : undefined
       }
-      onDragLeave={isDir ? () => setDragOver(false) : undefined}
-      onDrop={
-        isDir
+      onDragLeave={
+        isDir && !inTrash
           ? (e) => {
-              e.preventDefault();
+              if (e.currentTarget.contains(e.relatedTarget as Node)) return;
               setDragOver(false);
+            }
+          : undefined
+      }
+      onDrop={
+        isDir && !inTrash
+          ? (e) => {
               const raw = e.dataTransfer.getData('application/x-orvian-file-id');
-              const draggedId = raw ? Number(raw) : null;
-              onDropMove?.(id, Number.isFinite(draggedId) ? draggedId : null);
+              setDragOver(false);
+              if (!raw) return;
+              e.preventDefault();
+              const draggedId = Number(raw);
+              if (!Number.isFinite(draggedId)) return;
+              onDropMove?.(id, draggedId);
             }
           : undefined
       }

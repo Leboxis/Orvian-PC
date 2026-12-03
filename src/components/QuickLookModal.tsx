@@ -68,7 +68,7 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
         ? quickLookAdHoc
         : null;
 
-  const [info, setInfo] = useState<QuickLookInfo | null>(null);
+  const [loadedInfo, setLoadedInfo] = useState<{ id: number; info: QuickLookInfo } | null>(null);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [tooLarge, setTooLarge] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -81,10 +81,16 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
   const [savedNotice, setSavedNotice] = useState(false);
 
   const itemId = item?.id ?? null;
+  const info = loadedInfo && loadedInfo.id === itemId ? loadedInfo.info : null;
+  const hasPrev = currentIdx > 0;
+  const hasNext = currentIdx >= 0 && currentIdx < previewable.length - 1;
   const itemName = item?.name ?? '';
   const itemMime = item?.mime_type ?? null;
   const itemSizeRef = useRef(item?.size ?? 0);
   itemSizeRef.current = item?.size ?? 0;
+  const activeItemIdRef = useRef<number | null>(itemId);
+  activeItemIdRef.current = itemId;
+  const savedNoticeTimerRef = useRef<number | null>(null);
   const canEditText =
     item != null &&
     classifyPreview(item.name, item.mime_type) === 'text' &&
@@ -92,28 +98,58 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
     !loading &&
     textContent !== null;
 
+  // Prevent keyboard deadlock if the active item disappears from items while QuickLook is open.
+  useEffect(() => {
+    if (quickLookId != null && !item) {
+      openQuickLook(null);
+    }
+  }, [quickLookId, item, openQuickLook]);
+
+  useEffect(() => {
+    return () => {
+      if (savedNoticeTimerRef.current != null) {
+        window.clearTimeout(savedNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleSaveText = useCallback(async () => {
     if (itemId == null || saving || draftContent === textContent) return;
+    const targetId = itemId;
+    const snapshot = draftContent;
     setSaving(true);
     setSaveError(null);
     try {
-      const updated = await api.saveTextFile(itemId, draftContent);
-      setTextContent(draftContent);
+      const updated = await api.saveTextFile(targetId, snapshot);
+      useDriveStore.getState().updateFileItem(updated);
+      if (activeItemIdRef.current !== targetId) return;
+      setTextContent(snapshot);
       setIsEditing(false);
       setSavedNotice(true);
-      useDriveStore.getState().updateFileItem(updated);
-      window.setTimeout(() => setSavedNotice(false), 2400);
+      if (savedNoticeTimerRef.current != null) {
+        window.clearTimeout(savedNoticeTimerRef.current);
+      }
+      savedNoticeTimerRef.current = window.setTimeout(() => {
+        savedNoticeTimerRef.current = null;
+        setSavedNotice(false);
+      }, 2400);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err));
+      if (activeItemIdRef.current === targetId) {
+        setSaveError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setSaving(false);
+      if (activeItemIdRef.current === targetId) {
+        setSaving(false);
+      }
     }
   }, [draftContent, itemId, saving, textContent]);
 
   useEffect(() => {
     if (!item) return;
-    const isVideo = classifyPreview(item.name, item.mime_type) === 'video';
+    const kind = classifyPreview(item.name, item.mime_type);
+    const isMediaSpace = kind === 'video' || kind === 'audio';
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (isEditing) {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
           e.preventDefault();
@@ -128,29 +164,41 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
         }
         return;
       }
-      if (e.key === 'Escape' || (e.key === ' ' && !isVideo)) {
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.key === 'Escape' || (e.key === ' ' && !isMediaSpace)) {
         e.preventDefault();
         openQuickLook(null);
-      } else if (e.key === 'ArrowRight' && currentIdx < previewable.length - 1) {
+      } else if (e.key === 'ArrowRight' && hasNext) {
         e.preventDefault();
         openQuickLook(previewable[currentIdx + 1].id);
-      } else if (e.key === 'ArrowLeft' && currentIdx > 0) {
+      } else if (e.key === 'ArrowLeft' && hasPrev) {
         e.preventDefault();
         openQuickLook(previewable[currentIdx - 1].id);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentIdx, handleSaveText, isEditing, item, openQuickLook, previewable, saving, textContent]);
+  }, [currentIdx, handleSaveText, hasNext, hasPrev, isEditing, item, openQuickLook, previewable, saving, textContent]);
 
   useEffect(() => {
     if (itemId == null) return;
     let cancelled = false;
     const kind = classifyPreview(itemName, itemMime);
+    if (savedNoticeTimerRef.current != null) {
+      window.clearTimeout(savedNoticeTimerRef.current);
+      savedNoticeTimerRef.current = null;
+    }
     setLoading(true);
     setTextContent(null);
     setTooLarge(false);
-    setInfo(null);
+    setLoadedInfo(null);
     setLoadError(null);
     setIsEditing(false);
     setDraftContent('');
@@ -161,7 +209,7 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
       try {
         const ql = await api.getQuicklookInfo(itemId);
         if (cancelled) return;
-        setInfo(ql);
+        setLoadedInfo({ id: itemId, info: ql });
         if (kind === 'text') {
           const res = await api.readTextPreview(itemId, itemSizeRef.current);
           if (cancelled) return;
@@ -299,15 +347,15 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
             onClose={() => openQuickLook(null)}
             onDownload={() => onDownload(item)}
             onPrev={
-              currentIdx > 0 ? () => openQuickLook(previewable[currentIdx - 1].id) : undefined
+              hasPrev ? () => openQuickLook(previewable[currentIdx - 1].id) : undefined
             }
             onNext={
-              currentIdx < previewable.length - 1
+              hasNext
                 ? () => openQuickLook(previewable[currentIdx + 1].id)
                 : undefined
             }
-            hasPrev={currentIdx > 0}
-            hasNext={currentIdx < previewable.length - 1}
+            hasPrev={hasPrev}
+            hasNext={hasNext}
           />
           </Suspense>
         ) : null}
@@ -347,6 +395,7 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
         ) : info ? (
           <Suspense fallback={<IconLoader2 size={28} stroke={1.75} className="animate-spin text-white/70" />}>
           <ImageViewer
+            key={item.id}
             src={info.media_url}
             fallbackSrc={info.preview_url}
             title={item.name}
@@ -361,15 +410,15 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
             onClose={() => openQuickLook(null)}
             onDownload={() => onDownload(item)}
             onPrev={
-              currentIdx > 0 ? () => openQuickLook(previewable[currentIdx - 1].id) : undefined
+              hasPrev ? () => openQuickLook(previewable[currentIdx - 1].id) : undefined
             }
             onNext={
-              currentIdx < previewable.length - 1
+              hasNext
                 ? () => openQuickLook(previewable[currentIdx + 1].id)
                 : undefined
             }
-            hasPrev={currentIdx > 0}
-            hasNext={currentIdx < previewable.length - 1}
+            hasPrev={hasPrev}
+            hasNext={hasNext}
           />
           </Suspense>
         ) : null}

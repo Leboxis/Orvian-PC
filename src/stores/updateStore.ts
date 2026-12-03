@@ -45,8 +45,12 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     set({ status: 'checking', error: null });
     try {
       const update = await check();
+      const prev = pendingUpdate;
       if (update) {
         pendingUpdate = update;
+        if (prev && prev !== update) {
+          void prev.close().catch(() => {});
+        }
         set({
           status: 'available',
           version: update.version,
@@ -57,6 +61,9 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         });
       } else {
         pendingUpdate = null;
+        if (prev) {
+          void prev.close().catch(() => {});
+        }
         set({
           status: silent ? 'idle' : 'up-to-date',
           version: null,
@@ -79,7 +86,8 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   },
 
   installAndRestart: async () => {
-    if (!pendingUpdate) return;
+    const cur = get().status;
+    if (!pendingUpdate || cur === 'downloading' || cur === 'installing') return;
     const update = pendingUpdate;
     set({ status: 'downloading', progress: 0, error: null, dismissed: false });
 
@@ -96,7 +104,9 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
           downloadedBytes += event.data.chunkLength;
           if (totalBytes > 0) {
             const pct = Math.min(100, Math.round((downloadedBytes / totalBytes) * 100));
-            set({ progress: pct });
+            if (pct !== get().progress) {
+              set({ progress: pct });
+            }
           }
         } else if (event.event === 'Finished') {
           set({ status: 'installing', progress: 100 });

@@ -329,7 +329,7 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
                   {profile?.display_name || 'Personnel'}
                 </span>
                 <span className="text-[11px] text-ink-muted truncate leading-tight tabular-data mt-0.5">
-                  kDrive · 871043
+                  {driveInfo ? `kDrive · ${driveInfo.id}` : 'kDrive'}
                 </span>
               </div>
             )}

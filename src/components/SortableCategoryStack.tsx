@@ -116,6 +116,9 @@ export function SortableCategoryStack({
     try {
       await onDeleteCategory(target.id);
       setPendingDelete(null);
+      setSelectedCrossIds((prev) => prev.filter((id) => id !== target.id));
+    } catch {
+      // keep modal open so user can retry or cancel
     } finally {
       setDeleting(false);
     }
@@ -155,19 +158,34 @@ export function SortableCategoryStack({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Enter' && pendingDelete && !deleting) {
+        if (e.target instanceof HTMLButtonElement) return;
         e.preventDefault();
         void confirmDeleteCategory();
         return;
       }
       if (e.key !== 'Escape') return;
-      if (ctxMenu) setCtxMenu(null);
-      else if (pendingDelete && !deleting) setPendingDelete(null);
-      else if (editorModal && !submitting) setEditorModal(null);
-      else if (crossMode) {
+      if (ctxMenu) {
+        e.preventDefault();
+        e.stopPropagation();
+        setCtxMenu(null);
+      } else if (pendingDelete && !deleting) {
+        e.preventDefault();
+        e.stopPropagation();
+        setPendingDelete(null);
+      } else if (editorModal && !submitting) {
+        e.preventDefault();
+        e.stopPropagation();
+        setEditorModal(null);
+      } else if (crossMode) {
+        e.preventDefault();
+        e.stopPropagation();
         setCrossMode(false);
         setSelectedCrossIds([]);
       } else if (rearranging) {
+        e.preventDefault();
+        e.stopPropagation();
         setDrag(null);
         dragIdRef.current = null;
         setRearranging(false);

@@ -119,6 +119,7 @@ impl KDriveClient {
         if let Ok(mut guard) = self.token.write() {
             *guard = token;
         }
+        self.invalidate_shuffle_cache();
     }
 
     pub fn token(&self) -> Option<String> {

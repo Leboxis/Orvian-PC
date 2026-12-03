@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { IconSearch, IconX } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 import { useDriveStore } from '../stores/driveStore';
+import { usePrefsStore } from '../stores/prefsStore';
 
 /**
  * ReactFrame-style sleek expandable top search bar adapted to precision-product-ui.
@@ -48,6 +49,13 @@ export function SearchBar() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (
+        useDriveStore.getState().quickLookId != null ||
+        usePrefsStore.getState().personalizeOpen
+      ) {
+        return;
+      }
       if (
         (e.ctrlKey || e.metaKey) &&
         (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')
@@ -93,6 +101,8 @@ export function SearchBar() {
             setLocalFilter(draftRef.current);
             void runRemoteSearch(draftRef.current.trim());
           } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
             if (timerRef.current != null) window.clearTimeout(timerRef.current);
             setDraftValue('');
             setLocalFilter('');
