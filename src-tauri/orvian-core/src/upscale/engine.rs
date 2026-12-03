@@ -1,6 +1,6 @@
 use crate::error::AppError;
 use crate::upscale::color::{
-    align_up, compute_tiles, crop_nchw, decode_preserving_color, encode_png_with_icc,
+    align_up, compute_tiles, crop_nchw, decode_preserving_color_for_scale, encode_png_with_icc,
     extract_tile_nchw_padded, upscale_alpha, validate_output_dimensions, TileAccumulator, OVERLAP,
     TILE_SIZE,
 };
@@ -167,8 +167,8 @@ impl Upscaler {
         let on_event_bg = on_event.clone();
 
         tokio::task::spawn_blocking(move || {
-            let decoded = decode_preserving_color(&bytes)?;
             let factor = scale.factor();
+            let decoded = decode_preserving_color_for_scale(&bytes, factor)?;
             let (out_w, out_h) = validate_output_dimensions(decoded.width, decoded.height, factor)?;
 
             let session_arc =
@@ -253,17 +253,21 @@ impl Upscaler {
             }
 
             on_event_bg(UpscaleEvent::Encoding);
+            let orig_width = decoded.width;
+            let orig_height = decoded.height;
+            let decoded_alpha = decoded.alpha;
+            let decoded_icc = decoded.icc_profile;
+            drop(decoded.rgb);
             let rgb8 = acc.finalize_rgb8();
-            let alpha_up = decoded
-                .alpha
+            let alpha_up = decoded_alpha
                 .as_deref()
-                .map(|a| upscale_alpha(a, decoded.width, decoded.height, out_w, out_h));
+                .map(|a| upscale_alpha(a, orig_width, orig_height, out_w, out_h));
             let png_bytes = encode_png_with_icc(
                 out_w,
                 out_h,
                 &rgb8,
                 alpha_up.as_deref(),
-                decoded.icc_profile.as_deref(),
+                decoded_icc.as_deref(),
             )?;
 
             std::fs::create_dir_all(&cache_dir)?;
@@ -279,8 +283,8 @@ impl Upscaler {
                 path,
                 width: out_w,
                 height: out_h,
-                orig_width: decoded.width,
-                orig_height: decoded.height,
+                orig_width,
+                orig_height,
                 scale: scale.as_u8(),
                 backend,
                 elapsed_ms: start.elapsed().as_millis() as u64,

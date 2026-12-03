@@ -5,6 +5,7 @@ use orvian_core::thumbs::ThumbCache;
 use orvian_core::transfers::TransferManager;
 use orvian_core::upscale::Upscaler;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 pub struct AppState {
     pub client: Arc<KDriveClient>,
@@ -13,4 +14,5 @@ pub struct AppState {
     pub proxy: Arc<MediaProxy>,
     pub transfers: Arc<TransferManager>,
     pub upscaler: Arc<Upscaler>,
+    pub local_thumb_sem: Arc<Semaphore>,
 }

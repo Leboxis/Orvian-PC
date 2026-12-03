@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::{watch, Semaphore};
 
 const L1_MAX_BYTES: usize = 64 * 1024 * 1024;
 const L1_MAX_ENTRIES: usize = 2048;
@@ -40,7 +40,7 @@ impl RamCache {
 
     fn put(&mut self, key: ThumbKey, val: (Vec<u8>, String)) {
         let sz = val.0.len();
-        if let Some(prev) = self.lru.put(key, val) {
+        if let Some((_, prev)) = self.lru.push(key, val) {
             self.bytes = self.bytes.saturating_sub(prev.0.len());
         }
         self.bytes += sz;
@@ -66,7 +66,7 @@ pub struct ThumbCache {
     evicting: Arc<AtomicBool>,
     client: Arc<KDriveClient>,
     ram: Mutex<RamCache>,
-    inflight: Mutex<HashMap<ThumbKey, Arc<Notify>>>,
+    inflight: Mutex<HashMap<ThumbKey, watch::Sender<bool>>>,
     missing: Mutex<LruCache<ThumbKey, ()>>,
     semaphore: Arc<Semaphore>,
 }
@@ -166,27 +166,42 @@ impl ThumbCache {
             return Ok((bytes, ct));
         }
 
-        // In-flight deduplication so concurrent grid cards share one upstream fetch.
+        // In-flight deduplication via watch channel prevents lost wakeups.
         loop {
             let existing = {
-                let mut map = self.inflight.lock().unwrap();
-                if let Some(n) = map.get(&key) {
-                    Some(n.clone())
+                let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(tx) = map.get(&key) {
+                    Some(tx.subscribe())
                 } else {
-                    map.insert(key, Arc::new(Notify::new()));
+                    let (tx, _) = watch::channel(false);
+                    map.insert(key, tx);
                     None
                 }
             };
 
-            if let Some(notify) = existing {
-                notify.notified().await;
-                if let Some(hit) = self.ram.lock().unwrap().get(&key) {
+            if let Some(mut rx) = existing {
+                let _ = rx.wait_for(|done| *done).await;
+                if let Some(hit) = self.ram.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
                     return Ok(hit);
                 }
+                if self
+                    .missing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&key)
+                    .is_some()
+                {
+                    return Err(Self::unavailable());
+                }
                 if let Ok(bytes) = tokio::fs::read(&path).await {
-                    let ct = Self::detect_content_type(&bytes);
-                    self.ram.lock().unwrap().put(key, (bytes.clone(), ct.clone()));
-                    return Ok((bytes, ct));
+                    if !bytes.is_empty() {
+                        let ct = Self::detect_content_type(&bytes);
+                        self.ram
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .put(key, (bytes.clone(), ct.clone()));
+                        return Ok((bytes, ct));
+                    }
                 }
                 continue;
             }
@@ -195,13 +210,18 @@ impl ThumbCache {
 
         // RAII guard ensures cancelled fetches always remove their inflight key and wake waiters.
         struct InflightGuard<'a> {
-            inflight: &'a Mutex<HashMap<ThumbKey, Arc<Notify>>>,
+            inflight: &'a Mutex<HashMap<ThumbKey, watch::Sender<bool>>>,
             key: ThumbKey,
         }
         impl Drop for InflightGuard<'_> {
             fn drop(&mut self) {
-                if let Some(notify) = self.inflight.lock().unwrap().remove(&self.key) {
-                    notify.notify_waiters();
+                if let Some(tx) = self
+                    .inflight
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.key)
+                {
+                    let _ = tx.send(true);
                 }
             }
         }

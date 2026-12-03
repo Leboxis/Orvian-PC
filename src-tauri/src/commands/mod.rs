@@ -1258,6 +1258,7 @@ async fn run_ffmpeg_thumb(path: &std::path::Path, seek: Option<&str>) -> Option<
             "5",
             "-",
         ])
+        .kill_on_drop(true)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
 
@@ -1273,9 +1274,15 @@ async fn run_ffmpeg_thumb(path: &std::path::Path, seek: Option<&str>) -> Option<
 }
 
 #[tauri::command]
-pub async fn get_local_thumbnail(path: String) -> Result<Option<String>, AppError> {
+pub async fn get_local_thumbnail(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Option<String>, AppError> {
     let p = std::path::PathBuf::from(&path);
-    if !p.is_file() {
+    let Ok(meta) = tokio::fs::metadata(&p).await else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
         return Ok(None);
     }
     let ext = p
@@ -1293,20 +1300,25 @@ pub async fn get_local_thumbnail(path: String) -> Result<Option<String>, AppErro
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv"
     );
 
+    let _permit = state
+        .local_thumb_sem
+        .clone()
+        .acquire_owned()
+        .await
+        .map_err(|_| AppError::Cancelled)?;
+
     if is_image {
-        if let Ok(meta) = tokio::fs::metadata(&p).await {
-            if meta.len() <= 3 * 1024 * 1024 {
-                if let Ok(bytes) = tokio::fs::read(&p).await {
-                    let mime = match ext.as_str() {
-                        "png" => "image/png",
-                        "webp" => "image/webp",
-                        "gif" => "image/gif",
-                        "bmp" => "image/bmp",
-                        "avif" => "image/avif",
-                        _ => "image/jpeg",
-                    };
-                    return Ok(Some(format!("data:{mime};base64,{}", encode_base64(&bytes))));
-                }
+        if meta.len() <= 256 * 1024 {
+            if let Ok(bytes) = tokio::fs::read(&p).await {
+                let mime = match ext.as_str() {
+                    "png" => "image/png",
+                    "webp" => "image/webp",
+                    "gif" => "image/gif",
+                    "bmp" => "image/bmp",
+                    "avif" => "image/avif",
+                    _ => "image/jpeg",
+                };
+                return Ok(Some(format!("data:{mime};base64,{}", encode_base64(&bytes))));
             }
         }
         if let Some(jpeg) = run_ffmpeg_thumb(&p, None).await {

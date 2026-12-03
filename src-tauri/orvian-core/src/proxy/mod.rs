@@ -3,26 +3,137 @@ use crate::error::AppError;
 use crate::DRIVE_ID;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 use rand::Rng;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::process::Command;
+use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
+
+const MAX_FFMPEG_CONCURRENT: usize = 3;
+const MAX_PROBE_STDERR_BYTES: u64 = 256 * 1024;
+const INTERNAL_TOKEN_TTL: Duration = Duration::from_secs(7200);
 
 #[derive(Clone)]
 struct ProxyState {
     client: Arc<KDriveClient>,
     nonce: String,
     upscale_cache_dir: PathBuf,
+    port: u16,
+    internal_tokens: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    ffmpeg_sem: Arc<Semaphore>,
+}
+
+struct InternalTokenGuard {
+    tokens: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
+    token: String,
+}
+
+impl Drop for InternalTokenGuard {
+    fn drop(&mut self) {
+        self.tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.token);
+    }
+}
+
+impl ProxyState {
+    fn issue_internal_token(&self, file_id: u64) -> (String, InternalTokenGuard) {
+        let mut bytes = [0u8; 16];
+        rand::rng().fill(&mut bytes);
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let now = Instant::now();
+        {
+            let mut map = self.internal_tokens.lock().unwrap_or_else(|e| e.into_inner());
+            map.retain(|_, (_, created)| now.duration_since(*created) < INTERNAL_TOKEN_TTL);
+            map.insert(token.clone(), (file_id, now));
+        }
+        let guard = InternalTokenGuard {
+            tokens: self.internal_tokens.clone(),
+            token: token.clone(),
+        };
+        (token, guard)
+    }
+
+    fn resolve_internal_token(&self, token: &str) -> Option<u64> {
+        let now = Instant::now();
+        let map = self.internal_tokens.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(token)
+            .filter(|(_, created)| now.duration_since(*created) < INTERNAL_TOKEN_TTL)
+            .map(|(file_id, _)| *file_id)
+    }
+}
+
+fn allowed_cors_origin(headers: &HeaderMap) -> Option<HeaderValue> {
+    let origin = headers.get("origin")?.to_str().ok()?;
+    let allowed = matches!(
+        origin,
+        "http://tauri.localhost"
+            | "https://tauri.localhost"
+            | "tauri://localhost"
+            | "http://localhost:5173"
+            | "http://127.0.0.1:5173"
+    );
+    allowed.then(|| HeaderValue::from_str(origin).ok()).flatten()
+}
+
+fn with_security_and_cors(
+    mut builder: axum::http::response::Builder,
+    headers: &HeaderMap,
+) -> axum::http::response::Builder {
+    builder = builder
+        .header("x-content-type-options", "nosniff")
+        .header("referrer-policy", "no-referrer");
+    if let Some(origin) = allowed_cors_origin(headers) {
+        builder = builder
+            .header("access-control-allow-origin", origin)
+            .header("vary", "Origin");
+    }
+    builder
+}
+
+fn sanitize_media_content_type(raw: Option<&HeaderValue>) -> (String, bool) {
+    let ct = raw
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("application/octet-stream");
+    let mime = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let is_active = matches!(
+        mime.as_str(),
+        "text/html"
+            | "application/xhtml+xml"
+            | "image/svg+xml"
+            | "application/javascript"
+            | "text/javascript"
+            | "application/x-javascript"
+            | "text/xml"
+            | "application/xml"
+    );
+    if is_active {
+        return ("application/octet-stream".to_string(), true);
+    }
+    let needs_sandbox = !(mime.starts_with("video/")
+        || mime.starts_with("audio/")
+        || mime.starts_with("image/")
+        || mime == "application/pdf");
+    (ct.to_string(), needs_sandbox)
 }
 
 #[derive(Deserialize)]
@@ -43,18 +154,23 @@ impl MediaProxy {
         rand::rng().fill(&mut bytes);
         let nonce: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
 
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+
         let state = ProxyState {
             client,
             nonce: nonce.clone(),
             upscale_cache_dir,
+            port,
+            internal_tokens: Arc::new(Mutex::new(HashMap::new())),
+            ffmpeg_sem: Arc::new(Semaphore::new(MAX_FFMPEG_CONCURRENT)),
         };
         let app = Router::new()
             .route("/media/{file_id}", get(handle_media).head(handle_media))
             .route("/upscaled/{token}", get(handle_upscaled).head(handle_upscaled))
+            .route("/internal/raw/{token}", get(handle_internal_raw).head(handle_internal_raw))
             .with_state(state);
 
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -82,40 +198,107 @@ impl MediaProxy {
 }
 
 pub fn resolve_ffmpeg_binary() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for name in ["ffmpeg.exe", "ffmpeg-x86_64-pc-windows-msvc.exe"] {
-                let candidate = dir.join(name);
-                if candidate.exists() {
-                    return candidate;
+    static FFMPEG_PATH: OnceLock<PathBuf> = OnceLock::new();
+    FFMPEG_PATH
+        .get_or_init(|| {
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    for name in ["ffmpeg.exe", "ffmpeg-x86_64-pc-windows-msvc.exe"] {
+                        let candidate = dir.join(name);
+                        if candidate.exists() {
+                            return candidate;
+                        }
+                    }
+                    if let Some(dev_bin) = dir
+                        .parent()
+                        .and_then(|p| p.parent())
+                        .map(|p| p.join("binaries").join("ffmpeg-x86_64-pc-windows-msvc.exe"))
+                    {
+                        if dev_bin.exists() {
+                            return dev_bin;
+                        }
+                    }
                 }
             }
-            if let Some(dev_bin) = dir
-                .parent()
-                .and_then(|p| p.parent())
-                .map(|p| p.join("binaries").join("ffmpeg-x86_64-pc-windows-msvc.exe"))
-            {
-                if dev_bin.exists() {
-                    return dev_bin;
-                }
+            let cwd_bin = PathBuf::from("src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe");
+            if cwd_bin.exists() {
+                return cwd_bin;
             }
-        }
-    }
-    let cwd_bin = PathBuf::from("src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe");
-    if cwd_bin.exists() {
-        return cwd_bin;
-    }
-    PathBuf::from("ffmpeg")
+            PathBuf::from("ffmpeg")
+        })
+        .clone()
 }
 
-async fn handle_transcode(state: &ProxyState, file_id: u64, start_sec: Option<f64>) -> Response {
-    let Some(token) = state.client.token() else {
+async fn handle_internal_raw(
+    State(state): State<ProxyState>,
+    method: Method,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(file_id) = state.resolve_internal_token(&token) else {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    };
+    let endpoint = format!("/2/drive/{DRIVE_ID}/files/{file_id}/download");
+    let req_method = if method == Method::HEAD {
+        reqwest::Method::HEAD
+    } else {
+        reqwest::Method::GET
+    };
+    let Ok(mut req) = state.client.authed(req_method, &endpoint) else {
         return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
     };
-    let source_url = format!(
-        "{}/2/drive/{DRIVE_ID}/files/{file_id}/download",
-        state.client.base_url()
-    );
+    req = req.header("Accept-Encoding", "identity");
+    if let Some(range) = headers.get("range").and_then(|v| v.to_str().ok()) {
+        req = req.header("Range", range);
+    }
+    let Ok(upstream) = req.send().await else {
+        return (StatusCode::BAD_GATEWAY, "Upstream error").into_response();
+    };
+    let status = StatusCode::from_u16(upstream.status().as_u16())
+        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let mut builder = Response::builder().status(status);
+    for name in ["content-type", "content-length", "content-range", "accept-ranges"] {
+        if let Some(val) = upstream.headers().get(name) {
+            builder = builder.header(name, val);
+        }
+    }
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from_stream(upstream.bytes_stream())
+    };
+    builder
+        .body(body)
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
+}
+
+async fn handle_transcode(
+    state: &ProxyState,
+    method: &Method,
+    file_id: u64,
+    start_sec: Option<f64>,
+    headers: &HeaderMap,
+) -> Response {
+    if state.client.token().is_none() {
+        return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
+    }
+    if *method == Method::HEAD {
+        return with_security_and_cors(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "video/mp4")
+                .header("cache-control", "no-store"),
+            headers,
+        )
+        .body(Body::empty())
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response());
+    }
+    let Ok(permit) = state.ffmpeg_sem.clone().acquire_owned().await else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "Transcoder busy").into_response();
+    };
+    // Pull from loopback proxy with an ephemeral per-request token so the kDrive Bearer never appears in CLI args.
+    let (internal_tok, token_guard) = state.issue_internal_token(file_id);
+    let source_url = format!("http://127.0.0.1:{}/internal/raw/{internal_tok}", state.port);
     let ffmpeg = resolve_ffmpeg_binary();
 
     let mut cmd = Command::new(&ffmpeg);
@@ -134,11 +317,9 @@ async fn handle_transcode(state: &ProxyState, file_id: u64, start_sec: Option<f6
         "1".into(),
         "-reconnect_delay_max".into(),
         "2".into(),
-        "-headers".into(),
-        format!("Authorization: Bearer {token}\r\n"),
     ];
     if let Some(sec) = start_sec {
-        if sec > 0.1 {
+        if sec.is_finite() && sec > 0.1 && sec < 86_400.0 * 7.0 {
             args.push("-ss".into());
             args.push(format!("{sec:.2}"));
         }
@@ -178,45 +359,78 @@ async fn handle_transcode(state: &ProxyState, file_id: u64, start_sec: Option<f6
         return (StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg stdout error").into_response();
     };
 
-    // Keep child alive inside the stream so dropping the HTTP response kills ffmpeg cleanly.
+    // Keep child, semaphore permit, and ephemeral token guard alive for the lifetime of the response stream.
     let stream = futures_util::stream::unfold(
-        (ReaderStream::new(stdout), child),
-        |(mut reader, child)| async move {
+        (
+            ReaderStream::with_capacity(stdout, 64 * 1024),
+            child,
+            permit,
+            token_guard,
+        ),
+        |(mut reader, child, permit, token_guard)| async move {
             use futures_util::StreamExt;
-            reader.next().await.map(|chunk| (chunk, (reader, child)))
+            reader
+                .next()
+                .await
+                .map(|chunk| (chunk, (reader, child, permit, token_guard)))
         },
     );
 
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "video/mp4")
-        .header("cache-control", "no-store")
-        .body(Body::from_stream(stream))
-        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
+    with_security_and_cors(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "video/mp4")
+            .header("cache-control", "no-store"),
+        headers,
+    )
+    .body(Body::from_stream(stream))
+    .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
 }
 
 fn parse_ffmpeg_duration(stderr: &str) -> Option<f64> {
-    let idx = stderr.find("Duration: ")?;
-    let rest = &stderr[idx + "Duration: ".len()..];
-    let stamp = rest.split(',').next()?.trim();
-    let mut parts = stamp.split(':');
-    let hours: f64 = parts.next()?.parse().ok()?;
-    let minutes: f64 = parts.next()?.parse().ok()?;
-    let seconds: f64 = parts.next()?.parse().ok()?;
-    let total = hours * 3600.0 + minutes * 60.0 + seconds;
-    (total.is_finite() && total > 0.0).then_some(total)
+    let mut search = stderr;
+    while let Some(idx) = search.find("Duration: ") {
+        let rest = &search[idx + "Duration: ".len()..];
+        if let Some(stamp) = rest.split(',').next().map(str::trim) {
+            let mut parts = stamp.split(':');
+            if let (Some(h), Some(m), Some(s)) = (parts.next(), parts.next(), parts.next()) {
+                if let (Ok(hours), Ok(minutes), Ok(seconds)) =
+                    (h.parse::<f64>(), m.parse::<f64>(), s.parse::<f64>())
+                {
+                    let total = hours * 3600.0 + minutes * 60.0 + seconds;
+                    if total.is_finite() && total > 0.0 {
+                        return Some(total);
+                    }
+                }
+            }
+        }
+        search = rest;
+    }
+    None
 }
 
 /// Reads the real duration of the upstream media with `ffmpeg -i`, so the player can
 /// seek in transcoded streams whose fragmented MP4 header carries no duration.
-async fn handle_probe(state: &ProxyState, file_id: u64) -> Response {
-    let Some(token) = state.client.token() else {
+async fn handle_probe(state: &ProxyState, method: &Method, file_id: u64, headers: &HeaderMap) -> Response {
+    if state.client.token().is_none() {
         return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
+    }
+    if *method == Method::HEAD {
+        return with_security_and_cors(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/plain; charset=utf-8")
+                .header("cache-control", "no-store"),
+            headers,
+        )
+        .body(Body::empty())
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response());
+    }
+    let Ok(_permit) = state.ffmpeg_sem.clone().acquire_owned().await else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "Probe busy").into_response();
     };
-    let source_url = format!(
-        "{}/2/drive/{DRIVE_ID}/files/{file_id}/download",
-        state.client.base_url()
-    );
+    let (internal_tok, _token_guard) = state.issue_internal_token(file_id);
+    let source_url = format!("http://127.0.0.1:{}/internal/raw/{internal_tok}", state.port);
     let ffmpeg = resolve_ffmpeg_binary();
 
     let mut cmd = Command::new(&ffmpeg);
@@ -225,13 +439,7 @@ async fn handle_probe(state: &ProxyState, file_id: u64) -> Response {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let args: Vec<String> = vec![
-        "-hide_banner".into(),
-        "-headers".into(),
-        format!("Authorization: Bearer {token}\r\n"),
-        "-i".into(),
-        source_url,
-    ];
+    let args: Vec<String> = vec!["-hide_banner".into(), "-i".into(), source_url];
     cmd.kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -241,13 +449,14 @@ async fn handle_probe(state: &ProxyState, file_id: u64) -> Response {
     let Ok(mut child) = cmd.spawn() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg unavailable").into_response();
     };
-    let Some(mut stderr) = child.stderr.take() else {
+    let Some(stderr) = child.stderr.take() else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg stderr error").into_response();
     };
 
     let read = tokio::time::timeout(Duration::from_secs(15), async {
         let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf).await;
+        let mut limited = stderr.take(MAX_PROBE_STDERR_BYTES);
+        let _ = limited.read_to_end(&mut buf).await;
         String::from_utf8_lossy(&buf).to_string()
     })
     .await;
@@ -256,20 +465,34 @@ async fn handle_probe(state: &ProxyState, file_id: u64) -> Response {
 
     match read {
         Ok(text) => match parse_ffmpeg_duration(&text) {
-            Some(seconds) => Response::builder()
-                .status(StatusCode::OK)
-                .header("content-type", "text/plain; charset=utf-8")
-                .header("cache-control", "no-store")
-                .body(Body::from(format!("{seconds:.3}")))
-                .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response()),
-            None => (StatusCode::UNPROCESSABLE_ENTITY, "Duration unavailable").into_response(),
+            Some(seconds) => with_security_and_cors(
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header("content-type", "text/plain; charset=utf-8")
+                    .header("cache-control", "no-store"),
+                headers,
+            )
+            .body(Body::from(format!("{seconds:.3}")))
+            .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response()),
+            None => with_security_and_cors(
+                Response::builder().status(StatusCode::UNPROCESSABLE_ENTITY),
+                headers,
+            )
+            .body(Body::from("Duration unavailable"))
+            .unwrap_or_else(|_| (StatusCode::UNPROCESSABLE_ENTITY, "Duration unavailable").into_response()),
         },
-        Err(_) => (StatusCode::GATEWAY_TIMEOUT, "Probe timeout").into_response(),
+        Err(_) => with_security_and_cors(
+            Response::builder().status(StatusCode::GATEWAY_TIMEOUT),
+            headers,
+        )
+        .body(Body::from("Probe timeout"))
+        .unwrap_or_else(|_| (StatusCode::GATEWAY_TIMEOUT, "Probe timeout").into_response()),
     }
 }
 
 async fn handle_media(
     State(state): State<ProxyState>,
+    method: Method,
     Path(file_id): Path<u64>,
     Query(query): Query<MediaQuery>,
     headers: HeaderMap,
@@ -279,11 +502,11 @@ async fn handle_media(
     }
 
     if query.mode.as_deref() == Some("probe") {
-        return handle_probe(&state, file_id).await;
+        return handle_probe(&state, &method, file_id, &headers).await;
     }
 
     if query.mode.as_deref() == Some("transcode") {
-        return handle_transcode(&state, file_id, query.start).await;
+        return handle_transcode(&state, &method, file_id, query.start, &headers).await;
     }
 
     let endpoint = match query.mode.as_deref() {
@@ -291,7 +514,12 @@ async fn handle_media(
         _ => format!("/2/drive/{DRIVE_ID}/files/{file_id}/download"),
     };
 
-    let Ok(mut req) = state.client.authed(reqwest::Method::GET, &endpoint) else {
+    let req_method = if method == Method::HEAD {
+        reqwest::Method::HEAD
+    } else {
+        reqwest::Method::GET
+    };
+    let Ok(mut req) = state.client.authed(req_method, &endpoint) else {
         return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
     };
     req = req.header("Accept-Encoding", "identity");
@@ -305,27 +533,33 @@ async fn handle_media(
 
     let status = StatusCode::from_u16(upstream.status().as_u16())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let mut builder = Response::builder().status(status);
-    for name in [
-        "content-type",
-        "content-length",
-        "content-range",
-        "accept-ranges",
-    ] {
+    let (safe_ct, needs_sandbox) = sanitize_media_content_type(upstream.headers().get("content-type"));
+    let mut builder = with_security_and_cors(Response::builder().status(status), &headers)
+        .header("content-type", safe_ct);
+    if needs_sandbox {
+        builder = builder.header("content-security-policy", "default-src 'none'; sandbox");
+    }
+    for name in ["content-length", "content-range", "accept-ranges"] {
         if let Some(val) = upstream.headers().get(name) {
             builder = builder.header(name, val);
         }
     }
-    let stream = upstream.bytes_stream();
+    let body = if method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from_stream(upstream.bytes_stream())
+    };
     builder
-        .body(Body::from_stream(stream))
+        .body(body)
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
 }
 
 async fn handle_upscaled(
     State(state): State<ProxyState>,
+    method: Method,
     Path(token): Path<String>,
     Query(q): Query<MediaQuery>,
+    headers: HeaderMap,
 ) -> Response {
     if q.nonce.as_deref() != Some(state.nonce.as_str()) {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
@@ -334,19 +568,37 @@ async fn handle_upscaled(
         return (StatusCode::BAD_REQUEST, "Invalid token").into_response();
     }
     let path = state.upscale_cache_dir.join(format!("{token}.png"));
+    if method == Method::HEAD {
+        let Ok(meta) = tokio::fs::metadata(&path).await else {
+            return (StatusCode::NOT_FOUND, "Not found").into_response();
+        };
+        return with_security_and_cors(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "image/png")
+                .header("cache-control", "private, max-age=3600")
+                .header("content-length", meta.len().to_string()),
+            &headers,
+        )
+        .body(Body::empty())
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response());
+    }
     let Ok(file) = tokio::fs::File::open(&path).await else {
         return (StatusCode::NOT_FOUND, "Not found").into_response();
     };
     let len = file.metadata().await.map(|m| m.len()).ok();
-    let mut builder = Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "image/png")
-        .header("cache-control", "private, max-age=3600");
+    let mut builder = with_security_and_cors(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "image/png")
+            .header("cache-control", "private, max-age=3600"),
+        &headers,
+    );
     if let Some(n) = len {
         builder = builder.header("content-length", n.to_string());
     }
     builder
-        .body(Body::from_stream(ReaderStream::new(file)))
+        .body(Body::from_stream(ReaderStream::with_capacity(file, 64 * 1024)))
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
 }
 

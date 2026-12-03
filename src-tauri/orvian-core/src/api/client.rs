@@ -90,6 +90,12 @@ pub struct KDriveClient {
     shuffle_cache: std::sync::Mutex<HashMap<String, Arc<Vec<FileItem>>>>,
 }
 
+const URL_PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 impl KDriveClient {
     pub fn new(base_url: String, token: Option<String>) -> Result<Self, AppError> {
         let http = Client::builder()
@@ -141,9 +147,40 @@ impl KDriveClient {
         if status == 401 {
             return Err(AppError::AuthRequired);
         }
-        let raw: Value = resp.json().await?;
-        let env: ApiEnvelope<Value> =
-            serde_json::from_value(raw).map_err(|e| AppError::Network(e.to_string()))?;
+        let body = resp.bytes().await?;
+        let raw: Value = match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => {
+                if !(200..300).contains(&status) {
+                    let snippet = String::from_utf8_lossy(&body[..body.len().min(200)])
+                        .trim()
+                        .to_string();
+                    return Err(AppError::Api {
+                        code: format!("http_{status}"),
+                        description: if snippet.is_empty() {
+                            format!("HTTP {status}")
+                        } else {
+                            snippet
+                        },
+                        status,
+                    });
+                }
+                return Err(AppError::Network(format!("Decode error: {e}")));
+            }
+        };
+        let env: ApiEnvelope<Value> = match serde_json::from_value(raw) {
+            Ok(v) => v,
+            Err(e) => {
+                if !(200..300).contains(&status) {
+                    return Err(AppError::Api {
+                        code: format!("http_{status}"),
+                        description: format!("HTTP {status}: {e}"),
+                        status,
+                    });
+                }
+                return Err(AppError::Network(e.to_string()));
+            }
+        };
 
         match env.result.as_str() {
             "success" => {
@@ -1274,7 +1311,53 @@ impl KDriveClient {
                 status: resp.status().as_u16(),
             });
         }
-        Ok(resp.bytes().await?.to_vec())
+        const MAX_RAW_BYTES: u64 = 100 * 1024 * 1024;
+        if let Some(len) = resp.content_length() {
+            if len > MAX_RAW_BYTES {
+                return Err(AppError::InvalidInput(format!(
+                    "Fichier trop volumineux pour le traitement ({len} octets, max 100 Mo)"
+                )));
+            }
+        }
+        let mut out = Vec::with_capacity(
+            resp.content_length()
+                .map(|n| (n as usize).min(MAX_RAW_BYTES as usize))
+                .unwrap_or(0),
+        );
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if (out.len() as u64).saturating_add(chunk.len() as u64) > MAX_RAW_BYTES {
+                return Err(AppError::InvalidInput(
+                    "Fichier trop volumineux pour le traitement (max 100 Mo)".into(),
+                ));
+            }
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
+    }
+
+    fn validate_upload_origin(&self, origin: &str) -> Result<String, AppError> {
+        let trimmed = origin.trim_end_matches('/');
+        if trimmed.eq_ignore_ascii_case(self.base_url.trim_end_matches('/')) {
+            return Ok(trimmed.to_string());
+        }
+        let parsed = url::Url::parse(trimmed)
+            .map_err(|_| AppError::InvalidInput("Invalid upload origin URL".into()))?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| AppError::InvalidInput("Missing host in upload origin".into()))?
+            .to_ascii_lowercase();
+        let allowed_infomaniak = parsed.scheme() == "https"
+            && (host == "infomaniak.com"
+                || host.ends_with(".infomaniak.com")
+                || host.ends_with(".infomaniak.ch"));
+        if !allowed_infomaniak {
+            return Err(AppError::InvalidInput(format!(
+                "Untrusted upload origin rejected: {trimmed}"
+            )));
+        }
+        Ok(trimmed.to_string())
     }
 
     pub fn authed_at(
@@ -1284,7 +1367,10 @@ impl KDriveClient {
         path: &str,
     ) -> Result<RequestBuilder, AppError> {
         let tok = self.token().ok_or(AppError::AuthRequired)?;
-        let base = origin.unwrap_or(&self.base_url).trim_end_matches('/');
+        let base = match origin {
+            Some(o) => self.validate_upload_origin(o)?,
+            None => self.base_url.trim_end_matches('/').to_string(),
+        };
         let url = format!("{base}{path}");
         Ok(self.http.request(method, url).bearer_auth(tok))
     }
@@ -1394,11 +1480,13 @@ impl KDriveClient {
         chunk_number: u32,
         chunk_bytes: bytes::Bytes,
     ) -> Result<(), AppError> {
+        let encoded_token =
+            percent_encoding::utf8_percent_encode(session_token, URL_PATH_SEGMENT);
         let resp = self
             .authed_at(
                 Method::POST,
                 upload_origin,
-                &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}/chunk"),
+                &format!("/3/drive/{DRIVE_ID}/upload/session/{encoded_token}/chunk"),
             )?
             .query(&[
                 ("chunk_number", chunk_number.to_string()),
@@ -1429,11 +1517,13 @@ impl KDriveClient {
         last_modified_at: i64,
     ) -> Result<FileItem, AppError> {
         self.invalidate_shuffle_cache();
+        let encoded_token =
+            percent_encoding::utf8_percent_encode(session_token, URL_PATH_SEGMENT);
         let resp = self
             .authed_at(
                 Method::POST,
                 upload_origin,
-                &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}/finish"),
+                &format!("/3/drive/{DRIVE_ID}/upload/session/{encoded_token}/finish"),
             )?
             .json(&json!({ "last_modified_at": last_modified_at }))
             .send()
@@ -1448,11 +1538,18 @@ impl KDriveClient {
         })
     }
 
-    pub async fn cancel_upload_session(&self, session_token: &str) -> Result<(), AppError> {
+    pub async fn cancel_upload_session(
+        &self,
+        upload_origin: Option<&str>,
+        session_token: &str,
+    ) -> Result<(), AppError> {
+        let encoded_token =
+            percent_encoding::utf8_percent_encode(session_token, URL_PATH_SEGMENT);
         let _ = self
-            .authed(
+            .authed_at(
                 Method::DELETE,
-                &format!("/3/drive/{DRIVE_ID}/upload/session/{session_token}"),
+                upload_origin,
+                &format!("/3/drive/{DRIVE_ID}/upload/session/{encoded_token}"),
             )?
             .send()
             .await;

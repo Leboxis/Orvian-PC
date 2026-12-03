@@ -153,16 +153,32 @@ impl CacheDb {
                 for old_id in existing {
                     if !incoming_ids.contains(&old_id) {
                         pidx.remove((parent_id, old_id)).map_err(db_err)?;
-                        files.remove(old_id).map_err(db_err)?;
+                        let still_owned_here = files
+                            .get(old_id)
+                            .map_err(db_err)?
+                            .and_then(|g| serde_json::from_str::<FileItem>(g.value()).ok())
+                            .map(|f| f.parent_id.is_none() || f.parent_id == Some(parent_id))
+                            .unwrap_or(true);
+                        if still_owned_here {
+                            files.remove(old_id).map_err(db_err)?;
+                        }
                     }
                 }
             }
 
             for item in items {
-                let mut cloned = item.clone();
-                if cloned.parent_id.is_none() {
-                    cloned.parent_id = Some(parent_id);
+                let old_parent = files
+                    .get(item.id)
+                    .map_err(db_err)?
+                    .and_then(|g| serde_json::from_str::<FileItem>(g.value()).ok())
+                    .and_then(|f| f.parent_id);
+                if let Some(old_pid) = old_parent {
+                    if old_pid != parent_id {
+                        pidx.remove((old_pid, item.id)).map_err(db_err)?;
+                    }
                 }
+                let mut cloned = item.clone();
+                cloned.parent_id = Some(parent_id);
                 let json = serde_json::to_string(&cloned).map_err(db_err)?;
                 files.insert(cloned.id, json.as_str()).map_err(db_err)?;
                 pidx.insert((parent_id, cloned.id), ()).map_err(db_err)?;

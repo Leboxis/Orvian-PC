@@ -97,7 +97,7 @@ pub fn run() {
             );
             let thumbs = Arc::new(ThumbCache::new(
                 data_dir.join("thumbs"),
-                prefs.thumb_cache_mb * 1024 * 1024,
+                prefs.thumb_cache_mb.clamp(16, 65_536).saturating_mul(1024 * 1024),
                 client.clone(),
             ));
             let upscale_cache_dir = data_dir.join("upscale_cache");
@@ -113,6 +113,7 @@ pub fn run() {
                 .expect("failed to start QuickLook media proxy"),
             );
             let transfers = Arc::new(TransferManager::new(client.clone()));
+            let local_thumb_sem = Arc::new(tokio::sync::Semaphore::new(3));
 
             app.manage(AppState {
                 client,
@@ -121,6 +122,7 @@ pub fn run() {
                 proxy,
                 transfers,
                 upscaler,
+                local_thumb_sem,
             });
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();

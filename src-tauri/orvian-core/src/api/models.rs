@@ -129,19 +129,18 @@ pub struct UploadSession {
 
 impl UploadSession {
     pub fn resolved_token(&self) -> Option<String> {
-        if let Some(t) = self
-            .session_token
-            .as_deref()
-            .or(self.token.as_deref())
-            .or(self.upload_session_token.as_deref())
-        {
-            if !t.is_empty() {
+        for candidate in [
+            self.session_token.as_deref(),
+            self.token.as_deref(),
+            self.upload_session_token.as_deref(),
+        ] {
+            if let Some(t) = candidate.filter(|s| !s.is_empty()) {
                 return Some(t.to_string());
             }
         }
         if let Some(url) = self.upload_url.as_deref() {
             if let Some(rest) = url.split("/upload/session/").nth(1) {
-                if let Some(tok) = rest.split('/').next() {
+                if let Some(tok) = rest.split(['/', '?', '#']).next() {
                     if !tok.is_empty() {
                         return Some(tok.to_string());
                     }

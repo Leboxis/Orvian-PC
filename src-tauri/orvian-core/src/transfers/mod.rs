@@ -314,11 +314,12 @@ impl TransferManager {
 
             file_tasks.spawn(async move {
                 let _permit = tokio::select! {
+                    biased;
                     _ = batch_cancel.cancelled() => return Err(AppError::Cancelled),
                     p = file_sem.acquire_owned() => p.map_err(|e| AppError::Network(e.to_string()))?,
                 };
                 if file_cancel.is_cancelled() {
-                    return Ok(());
+                    return Err(AppError::Cancelled);
                 }
 
                 active_map
@@ -395,6 +396,7 @@ impl TransferManager {
                                 return Ok(());
                             }
                             Err(AppError::Api { status: 413, .. }) => {
+                                file_loaded.store(0, Ordering::Relaxed);
                                 use_session = true;
                             }
                             Err(e) => return Err(e),
@@ -402,10 +404,13 @@ impl TransferManager {
                     }
 
                     if use_session {
-                        let total_chunks = ((size as usize + CHUNK_SIZE - 1) / CHUNK_SIZE).max(1) as u32;
+                        let mut file = tokio::fs::File::open(&abs_path).await?;
+                        let actual_size = file.metadata().await.map(|m| m.len()).unwrap_or(size);
+                        let total_chunks = actual_size.div_ceil(CHUNK_SIZE as u64).max(1) as u32;
                         let session = tokio::select! {
+                            biased;
                             _ = file_cancel.cancelled() => return Err(AppError::Cancelled),
-                            r = client.start_upload_session(parent_id, &name, size, total_chunks, &conflict, last_modified_at) => r?,
+                            r = client.start_upload_session(parent_id, &name, actual_size, total_chunks, &conflict, last_modified_at) => r?,
                         };
                         if session.result == Some(false) {
                             return Err(AppError::Api {
@@ -421,19 +426,40 @@ impl TransferManager {
                         })?;
                         let upload_origin = session.upload_origin();
 
-                        let mut file = tokio::fs::File::open(&abs_path).await?;
                         let chunk_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_CHUNKS));
                         let mut chunk_tasks = tokio::task::JoinSet::new();
+                        let session_cancel = file_cancel.child_token();
                         let mut chunk_num = 1u32;
 
                         let upload_res: Result<(), AppError> = async {
                             loop {
-                                if file_cancel.is_cancelled() {
+                                if session_cancel.is_cancelled() {
                                     return Err(AppError::Cancelled);
                                 }
-                                let permit = tokio::select! {
-                                    _ = file_cancel.cancelled() => return Err(AppError::Cancelled),
-                                    p = chunk_sem.clone().acquire_owned() => p.map_err(|e| AppError::Network(e.to_string()))?,
+                                // Fail-fast on any completed chunk error while acquiring the next permit.
+                                let permit = loop {
+                                    tokio::select! {
+                                        biased;
+                                        _ = session_cancel.cancelled() => return Err(AppError::Cancelled),
+                                        Some(joined) = chunk_tasks.join_next(), if !chunk_tasks.is_empty() => {
+                                            match joined {
+                                                Ok(Ok(())) => continue,
+                                                Ok(Err(e)) => {
+                                                    session_cancel.cancel();
+                                                    chunk_tasks.abort_all();
+                                                    return Err(e);
+                                                }
+                                                Err(e) => {
+                                                    session_cancel.cancel();
+                                                    chunk_tasks.abort_all();
+                                                    return Err(AppError::Network(e.to_string()));
+                                                }
+                                            }
+                                        }
+                                        p = chunk_sem.clone().acquire_owned() => {
+                                            break p.map_err(|e| AppError::Network(e.to_string()))?;
+                                        }
+                                    }
                                 };
                                 let mut buf = vec![0u8; CHUNK_SIZE];
                                 let mut filled = 0usize;
@@ -455,7 +481,7 @@ impl TransferManager {
                                 chunk_num += 1;
 
                                 let client = client.clone();
-                                let cancel = file_cancel.clone();
+                                let cancel = session_cancel.clone();
                                 let emit = emit.clone();
                                 let loaded = file_loaded.clone();
                                 let upload_origin = upload_origin.clone();
@@ -468,6 +494,7 @@ impl TransferManager {
                                     let mut attempt = 1u32;
                                     loop {
                                         let res = tokio::select! {
+                                            biased;
                                             _ = cancel.cancelled() => return Err(AppError::Cancelled),
                                             r = client.upload_session_chunk(upload_origin.as_deref(), &session_token, c_num, chunk_bytes.clone()) => r,
                                         };
@@ -478,8 +505,8 @@ impl TransferManager {
                                                     id: progress_id,
                                                     name: progress_name,
                                                     kind: "upload".into(),
-                                                    loaded: cur.min(size.saturating_sub(1)),
-                                                    total: size,
+                                                    loaded: cur.min(actual_size.saturating_sub(1)),
+                                                    total: actual_size,
                                                 });
                                                 return Ok(());
                                             }
@@ -487,6 +514,7 @@ impl TransferManager {
                                                 let delay = std::time::Duration::from_millis(700 * u64::from(attempt));
                                                 attempt += 1;
                                                 tokio::select! {
+                                                    biased;
                                                     _ = cancel.cancelled() => return Err(AppError::Cancelled),
                                                     _ = tokio::time::sleep(delay) => {}
                                                 }
@@ -501,10 +529,12 @@ impl TransferManager {
                                 match joined {
                                     Ok(Ok(())) => {}
                                     Ok(Err(e)) => {
+                                        session_cancel.cancel();
                                         chunk_tasks.abort_all();
                                         return Err(e);
                                     }
                                     Err(e) => {
+                                        session_cancel.cancel();
                                         chunk_tasks.abort_all();
                                         return Err(AppError::Network(e.to_string()));
                                     }
@@ -515,13 +545,18 @@ impl TransferManager {
                         .await;
 
                         if let Err(e) = upload_res {
-                            let _ = client.cancel_upload_session(&session_token).await;
+                            let _ = client
+                                .cancel_upload_session(upload_origin.as_deref(), &session_token)
+                                .await;
                             return Err(e);
                         }
 
                         tokio::select! {
+                            biased;
                             _ = file_cancel.cancelled() => {
-                                let _ = client.cancel_upload_session(&session_token).await;
+                                let _ = client
+                                    .cancel_upload_session(upload_origin.as_deref(), &session_token)
+                                    .await;
                                 return Err(AppError::Cancelled);
                             }
                             r = client.finish_upload_session(upload_origin.as_deref(), &session_token, last_modified_at) => { r?; }
@@ -530,16 +565,19 @@ impl TransferManager {
                             id: file_tx_id.clone(),
                             name: name.clone(),
                             kind: "upload".into(),
-                            loaded: size,
-                            total: size,
+                            loaded: actual_size,
+                            total: actual_size,
                         });
                     }
                     Ok(())
                 }
                 .await;
 
-                active_map.lock().unwrap().remove(&file_tx_id);
-                match &upload_outcome {
+                active_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&file_tx_id);
+                match upload_outcome {
                     Ok(()) => {
                         (emit.as_ref())(TransferEvent::Completed {
                             id: file_tx_id,
@@ -560,26 +598,32 @@ impl TransferManager {
                             id: file_tx_id,
                             error: e.to_string(),
                         });
-                        Err(AppError::Network(e.to_string()))
+                        Err(e)
                     }
                 }
             });
         }
 
+        let mut first_err: Option<AppError> = None;
         while let Some(joined) = file_tasks.join_next().await {
             match joined {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
                     cancel.cancel();
-                    file_tasks.abort_all();
-                    return Err(e);
+                    if first_err.is_none() || matches!(e, AppError::AuthRequired) {
+                        first_err = Some(e);
+                    }
                 }
                 Err(e) => {
                     cancel.cancel();
-                    file_tasks.abort_all();
-                    return Err(AppError::Network(e.to_string()));
+                    if first_err.is_none() {
+                        first_err = Some(AppError::Network(e.to_string()));
+                    }
                 }
             }
+        }
+        if let Some(e) = first_err {
+            return Err(e);
         }
         Ok(())
     }

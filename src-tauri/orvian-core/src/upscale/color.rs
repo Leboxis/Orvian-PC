@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::{resize, FilterType};
-use image::{ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageReader, RgbaImage};
+use image::{ColorType, DynamicImage, GrayImage, ImageDecoder, ImageEncoder, ImageReader};
 use std::f32::consts::PI;
 use std::io::Cursor;
 
@@ -44,6 +44,10 @@ pub fn validate_output_dimensions(width: u32, height: u32, scale: u32) -> Result
 }
 
 pub fn decode_preserving_color(bytes: &[u8]) -> Result<DecodedImage, AppError> {
+    decode_preserving_color_for_scale(bytes, 1)
+}
+
+pub fn decode_preserving_color_for_scale(bytes: &[u8], scale: u32) -> Result<DecodedImage, AppError> {
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| AppError::InvalidInput(format!("Format d'image non reconnu: {e}")))?;
@@ -52,9 +56,25 @@ pub fn decode_preserving_color(bytes: &[u8]) -> Result<DecodedImage, AppError> {
         .into_decoder()
         .map_err(|e| AppError::InvalidInput(format!("Impossible de décoder l'image: {e}")))?;
 
+    let (raw_w, raw_h) = decoder.dimensions();
     let icc_profile = decoder.icc_profile().ok().flatten();
     let orientation = decoder.orientation().ok();
     let has_alpha = decoder.color_type().has_alpha();
+    let swaps_axes = matches!(
+        orientation,
+        Some(
+            image::metadata::Orientation::Rotate90
+                | image::metadata::Orientation::Rotate270
+                | image::metadata::Orientation::Rotate90FlipH
+                | image::metadata::Orientation::Rotate270FlipH
+        )
+    );
+    let (eff_w, eff_h) = if swaps_axes {
+        (raw_h, raw_w)
+    } else {
+        (raw_w, raw_h)
+    };
+    validate_output_dimensions(eff_w, eff_h, scale)?;
 
     let mut img = DynamicImage::from_decoder(decoder)
         .map_err(|e| AppError::InvalidInput(format!("Décodage image échoué: {e}")))?;
@@ -66,23 +86,24 @@ pub fn decode_preserving_color(bytes: &[u8]) -> Result<DecodedImage, AppError> {
     let width = img.width();
     let height = img.height();
     let pixel_count = (width as usize) * (height as usize);
+    const INV_255: f32 = 1.0 / 255.0;
     let mut rgb = Vec::with_capacity(pixel_count * 3);
     let alpha = if has_alpha {
-        let rgba = img.to_rgba8();
+        let rgba = img.into_rgba8();
         let mut a = Vec::with_capacity(pixel_count);
         for px in rgba.pixels() {
-            rgb.push(px[0] as f32 / 255.0);
-            rgb.push(px[1] as f32 / 255.0);
-            rgb.push(px[2] as f32 / 255.0);
+            rgb.push(px[0] as f32 * INV_255);
+            rgb.push(px[1] as f32 * INV_255);
+            rgb.push(px[2] as f32 * INV_255);
             a.push(px[3]);
         }
         Some(a)
     } else {
-        let rgb8 = img.to_rgb8();
+        let rgb8 = img.into_rgb8();
         for px in rgb8.pixels() {
-            rgb.push(px[0] as f32 / 255.0);
-            rgb.push(px[1] as f32 / 255.0);
-            rgb.push(px[2] as f32 / 255.0);
+            rgb.push(px[0] as f32 * INV_255);
+            rgb.push(px[1] as f32 * INV_255);
+            rgb.push(px[2] as f32 * INV_255);
         }
         None
     };
@@ -271,13 +292,10 @@ fn build_1d_weights(len: usize, fade_start: bool, fade_end: bool, feather: usize
 }
 
 pub fn upscale_alpha(alpha: &[u8], width: u32, height: u32, out_w: u32, out_h: u32) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(alpha.len() * 4);
-    for &a in alpha {
-        rgba.extend_from_slice(&[a, a, a, 255]);
-    }
-    let img = RgbaImage::from_raw(width, height, rgba).expect("alpha buffer size mismatch");
-    let resized = resize(&img, out_w, out_h, FilterType::CatmullRom);
-    resized.pixels().map(|p| p[0]).collect()
+    let Some(img) = GrayImage::from_raw(width, height, alpha.to_vec()) else {
+        return vec![255u8; (out_w as usize).saturating_mul(out_h as usize)];
+    };
+    resize(&img, out_w, out_h, FilterType::CatmullRom).into_raw()
 }
 
 pub fn encode_png_with_icc(
