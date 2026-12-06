@@ -171,6 +171,9 @@ export default function App() {
   const authenticated = useDriveStore((s) => s.authenticated);
   const authChecked = useDriveStore((s) => s.authChecked);
   const view = useDriveStore((s) => s.view);
+  const searchQuery = useDriveStore((s) => s.searchQuery);
+  const searchScope = useDriveStore((s) => s.searchScope);
+  const isTrashContext = view === 'trash' || (view === 'search' && searchScope === 'trash');
   const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
   const activeCategoryIds = useDriveStore((s) => s.activeCategoryIds);
   const items = useDriveStore((s) => s.items);
@@ -265,7 +268,7 @@ export default function App() {
   }, [items, videoOrientationFilter, resolveVisibleVideoOrientations]);
 
   const visibleItems = useMemo(() => {
-    const q = localFilter.trim().toLowerCase();
+    const q = view === 'search' ? '' : localFilter.trim().toLowerCase();
     const hasType = fileTypeFilter !== 'all';
     const hasOrient = videoOrientationFilter !== 'all';
     if (!q && !hasType && !hasOrient) return items;
@@ -279,7 +282,7 @@ export default function App() {
       if (hasType && itemType !== fileTypeFilter) return false;
       return true;
     });
-  }, [items, localFilter, fileTypeFilter, videoOrientationFilter, videoOrientations]);
+  }, [items, view, localFilter, fileTypeFilter, videoOrientationFilter, videoOrientations]);
 
   useEffect(() => {
     void loadPrefs();
@@ -444,8 +447,10 @@ export default function App() {
 
   const handleOpenItem = useCallback(
     (item: FileItem) => {
+      const st = useDriveStore.getState();
+      const inTrashNow = st.view === 'trash' || (st.view === 'search' && st.searchScope === 'trash');
       if (item.type === 'dir') {
-        if (useDriveStore.getState().view === 'trash') {
+        if (inTrashNow) {
           void openTrashFolder(item.id, item.name);
         } else {
           void openFolder(item.id, item.name);
@@ -456,7 +461,7 @@ export default function App() {
         const txId = newTransferId('open');
         startOptimisticTransfer(txId, item.name, 'download', {
           fileId: item.id,
-          inTrash: useDriveStore.getState().view === 'trash',
+          inTrash: inTrashNow,
         });
         void api
           .downloadAndOpen(txId, item.id, item.name, handleTransferEvent)
@@ -502,7 +507,7 @@ export default function App() {
 
   const handleDropMove = useCallback(async (destDirId: number, draggedId: number | null) => {
     const st = useDriveStore.getState();
-    if (st.view === 'trash' || draggedId == null) return;
+    if (st.view === 'trash' || (st.view === 'search' && st.searchScope === 'trash') || draggedId == null) return;
     const base = !st.selectedIds.has(draggedId) ? [draggedId] : Array.from(st.selectedIds);
     const ids = base.filter((id) => id !== destDirId);
     if (ids.length === 0) return;
@@ -545,9 +550,10 @@ export default function App() {
   const handleQuickLookDownload = useCallback(
     (item: FileItem) => {
       const txId = newTransferId('dl');
+      const st = useDriveStore.getState();
       startOptimisticTransfer(txId, item.name, 'download', {
         fileId: item.id,
-        inTrash: useDriveStore.getState().view === 'trash',
+        inTrash: st.view === 'trash' || (st.view === 'search' && st.searchScope === 'trash'),
       });
       void api
         .downloadItems(txId, [[item.id, item.name, item.type === 'dir']], handleTransferEvent)
@@ -688,7 +694,10 @@ export default function App() {
       } else if (e.key === 'Delete' && store.selectedIds.size > 0) {
         const targets = selectedTargets((i) => ({ id: i.id, name: i.name }));
         if (targets.length > 0) {
-          setPendingTrash({ items: targets, permanent: st.view === 'trash' });
+          setPendingTrash({
+            items: targets,
+            permanent: st.view === 'trash' || (st.view === 'search' && store.searchScope === 'trash'),
+          });
         }
       }
     };
@@ -710,7 +719,9 @@ export default function App() {
           ? `categories-cross:${activeCategoryIds.join('&')}`
           : view === 'categories' && activeCategoryId != null
             ? `category:${activeCategoryId}`
-            : view;
+            : view === 'search'
+              ? `search:${searchScope}:${searchQuery}`
+              : view;
 
   return (
     <div
@@ -754,7 +765,7 @@ export default function App() {
               <FileGrid
                 items={visibleItems}
                 categories={categories}
-                inTrash={view === 'trash'}
+                inTrash={isTrashContext}
                 scrollKey={activeScrollKey}
                 error={error}
                 onRetry={handleRetryCurrent}
@@ -768,7 +779,7 @@ export default function App() {
             ) : (
               <FileList
                 items={visibleItems}
-                inTrash={view === 'trash'}
+                inTrash={isTrashContext}
                 scrollKey={activeScrollKey}
                 error={error}
                 onRetry={handleRetryCurrent}
@@ -815,7 +826,7 @@ export default function App() {
       <BulkActionBar
         visibleItems={visibleItems}
         categories={categories}
-        inTrash={view === 'trash'}
+        inTrash={isTrashContext}
         onSelectAll={() => useDriveStore.getState().setSelection(visibleItems.map((i) => i.id))}
         onClear={() => useDriveStore.getState().clearSelection()}
         onMove={() => {
@@ -1031,7 +1042,7 @@ export default function App() {
           position={ctxMenu.pos}
           categories={categories}
           isPinned={usePrefsStore.getState().pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)}
-          inTrash={view === 'trash'}
+          inTrash={isTrashContext}
           selectedCount={
             useDriveStore.getState().selectedIds.has(ctxMenu.item.id)
               ? useDriveStore.getState().selectedIds.size
@@ -1053,7 +1064,7 @@ export default function App() {
             const txId = newTransferId('dl');
             startOptimisticTransfer(txId, ctxMenu.item.name, 'download', {
               fileId: ctxMenu.item.id,
-              inTrash: view === 'trash',
+              inTrash: isTrashContext,
             });
             void api
               .downloadItems(txId, targets, handleTransferEvent)

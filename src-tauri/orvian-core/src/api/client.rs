@@ -855,6 +855,8 @@ impl KDriveClient {
         cursor: Option<&str>,
         limit: u32,
         types: Option<&[String]>,
+        order_by: Option<&str>,
+        order_dir: Option<&str>,
     ) -> Result<PagedFiles, AppError> {
         let path = match scope {
             Some("favorites") => format!("/3/drive/{DRIVE_ID}/files/search/favorites"),
@@ -867,6 +869,15 @@ impl KDriveClient {
             ("with", FILE_WITH_FIELDS),
             ("limit", &limit.to_string()),
         ]);
+        if let Some(ob) = order_by {
+            if !ob.is_empty() && ob != "default" {
+                let od = order_dir.unwrap_or("desc");
+                req = req.query(&[
+                    ("order_by[]", ob),
+                    (&format!("order_for[{ob}]"), od),
+                ]);
+            }
+        }
         if let Some(ts) = types {
             for t in ts {
                 req = req.query(&[("types[]", t.as_str())]);
@@ -1627,6 +1638,7 @@ impl KDriveClient {
         dir_id: Option<u64>,
         category_id: Option<u64>,
         query: Option<&str>,
+        search_scope: Option<&str>,
         limit: u32,
     ) -> Result<Vec<FileItem>, AppError> {
         let mut all: Vec<FileItem> = Vec::new();
@@ -1659,7 +1671,7 @@ impl KDriveClient {
                     if q.trim().is_empty() {
                         break;
                     }
-                    self.search_files(q, None, cursor.as_deref(), limit, None)
+                    self.search_files(q, search_scope, cursor.as_deref(), limit, None, None, None)
                         .await?
                 }
                 _ => break,
@@ -1681,12 +1693,14 @@ impl KDriveClient {
         dir_id: Option<u64>,
         category_id: Option<u64>,
         query: Option<&str>,
+        search_scope: Option<&str>,
     ) -> Result<Option<FileItem>, AppError> {
         let cache_key = format!(
-            "{view}:{}:{}:{}",
+            "{view}:{}:{}:{}:{}",
             dir_id.unwrap_or(0),
             category_id.unwrap_or(0),
-            query.unwrap_or("")
+            query.unwrap_or(""),
+            search_scope.unwrap_or("all")
         );
 
         let cached = self.shuffle_cache.lock().ok().and_then(|mut guard| {
@@ -1700,7 +1714,7 @@ impl KDriveClient {
 
         let initial_limit = self.preferred_page_limit.load(Ordering::Relaxed);
         let all = match self
-            .fetch_shuffle_pages(view, dir_id, category_id, query, initial_limit)
+            .fetch_shuffle_pages(view, dir_id, category_id, query, search_scope, initial_limit)
             .await
         {
             Ok(files) => files,
@@ -1713,7 +1727,7 @@ impl KDriveClient {
                 eprintln!(
                     "shuffle: limit=1000 rejected by API (code {code}: {description}), falling back to limit=200"
                 );
-                self.fetch_shuffle_pages(view, dir_id, category_id, query, 200)
+                self.fetch_shuffle_pages(view, dir_id, category_id, query, search_scope, 200)
                     .await?
             }
             Err(e) => return Err(e),
@@ -1989,7 +2003,7 @@ mod tests {
         };
 
         let first = client
-            .pick_random_media("drive", Some(1), None, None)
+            .pick_random_media("drive", Some(1), None, None, None)
             .await
             .unwrap()
             .expect("expected a picked media");
@@ -1997,7 +2011,7 @@ mod tests {
         assert_eq!(list_hits().await, 1);
 
         let second = client
-            .pick_random_media("drive", Some(1), None, None)
+            .pick_random_media("drive", Some(1), None, None, None)
             .await
             .unwrap()
             .expect("expected a picked media");
@@ -2009,7 +2023,7 @@ mod tests {
 
         client.trash_file(10).await.unwrap();
         let third = client
-            .pick_random_media("drive", Some(1), None, None)
+            .pick_random_media("drive", Some(1), None, None, None)
             .await
             .unwrap()
             .expect("expected a picked media");
@@ -2051,7 +2065,7 @@ mod tests {
 
         let client = KDriveClient::new(server.uri(), Some("tok-123".into())).unwrap();
         let picked = client
-            .pick_random_media("drive", Some(1), None, None)
+            .pick_random_media("drive", Some(1), None, None, None)
             .await
             .unwrap()
             .expect("expected a picked media despite rejected limit=1000");

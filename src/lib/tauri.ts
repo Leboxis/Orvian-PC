@@ -244,6 +244,8 @@ export const api = {
     cursor?: string | null,
     limit?: number | null,
     types?: string[] | null,
+    orderBy?: string | null,
+    orderDir?: string | null,
   ) =>
     invoke<PagedFiles>('search_files', {
       query,
@@ -251,18 +253,22 @@ export const api = {
       cursor: cursor ?? null,
       limit: limit ?? null,
       types: types ?? null,
+      orderBy: orderBy ?? null,
+      orderDir: orderDir ?? null,
     }),
   pickRandomMedia: (
     view: string,
     dirId?: number | null,
     categoryId?: number | null,
     query?: string | null,
+    searchScope?: string | null,
   ) =>
     invoke<FileItem | null>('pick_random_media', {
       view,
       dirId: dirId ?? null,
       categoryId: categoryId ?? null,
       query: query ?? null,
+      searchScope: searchScope ?? null,
     }),
   listCategories: () => invoke<Category[]>('list_categories'),
   createCategory: (name: string, color: string) =>

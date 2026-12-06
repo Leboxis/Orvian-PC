@@ -20,6 +20,8 @@ export const Topbar = memo(function Topbar() {
     (s) => s.view === 'categories' && s.activeCategoryIds.length > 0,
   );
   const searchQuery = useDriveStore((s) => s.searchQuery);
+  const searchScope = useDriveStore((s) => s.searchScope);
+  const clearSearch = useDriveStore((s) => s.clearSearch);
   const navigateBreadcrumb = useDriveStore((s) => s.navigateBreadcrumb);
   const navigateTrashBreadcrumb = useDriveStore((s) => s.navigateTrashBreadcrumb);
   const goUp = useDriveStore((s) => s.goUp);
@@ -27,12 +29,19 @@ export const Topbar = memo(function Topbar() {
   const openSpecialView = useDriveStore((s) => s.openSpecialView);
   const rootFolder = useDriveStore((s) => s.rootFolder);
 
+  const searchTitle =
+    searchScope === 'favorites'
+      ? `Recherche (Favoris) : ${searchQuery}`
+      : searchScope === 'trash'
+        ? `Recherche (Corbeille) : ${searchQuery}`
+        : `Recherche : ${searchQuery}`;
+
   const viewLabels: Record<string, string> = {
     recents: 'Récents',
     favorites: 'Favoris',
     categories: activeCategoryLabel ? `Catégories · ${activeCategoryLabel}` : 'Catégories',
     trash: 'Corbeille',
-    search: `Recherche : ${searchQuery}`,
+    search: searchTitle,
     storage: 'Stockage',
   };
 
@@ -49,6 +58,8 @@ export const Topbar = memo(function Topbar() {
   const handleBack = () => {
     if (view === 'trash' && trashBreadcrumbs.length > 1) {
       void navigateTrashBreadcrumb(trashBreadcrumbs.length - 2);
+    } else if (view === 'search') {
+      clearSearch();
     } else if (hasActiveCrossCategories) {
       void openSpecialView('categories', null);
     } else if (view !== 'drive') {

@@ -26,6 +26,7 @@ export function SearchBar() {
   const runRemoteSearch = useDriveStore((s) => s.runRemoteSearch);
   const searchScope = useDriveStore((s) => s.searchScope);
   const setSearchScope = useDriveStore((s) => s.setSearchScope);
+  const clearSearch = useDriveStore((s) => s.clearSearch);
 
   const cycleScope = () => {
     const next = SCOPE_ORDER[(SCOPE_ORDER.indexOf(searchScope) + 1) % SCOPE_ORDER.length];
@@ -120,7 +121,7 @@ export function SearchBar() {
             e.stopPropagation();
             if (timerRef.current != null) window.clearTimeout(timerRef.current);
             setDraftValue('');
-            setLocalFilter('');
+            clearSearch();
             inputRef.current?.blur();
           }
         }}
@@ -148,7 +149,7 @@ export function SearchBar() {
             onClick={() => {
               if (timerRef.current != null) window.clearTimeout(timerRef.current);
               setDraftValue('');
-              setLocalFilter('');
+              clearSearch();
             }}
             className="text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
           >

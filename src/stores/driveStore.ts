@@ -13,6 +13,12 @@ import {
 export type NavView = 'drive' | 'recents' | 'favorites' | 'categories' | 'trash' | 'search' | 'storage';
 export type SearchScope = 'all' | 'favorites' | 'trash';
 
+export interface SearchOrigin {
+  view: Exclude<NavView, 'search'>;
+  activeCategoryId: number | null;
+  activeCategoryIds: number[];
+}
+
 export interface FolderOrigin {
   view: 'favorites' | 'recents' | 'categories' | 'search';
   categoryId: number | null;
@@ -114,6 +120,7 @@ interface DriveState {
   localFilter: string;
   searchQuery: string;
   searchScope: SearchScope;
+  searchOrigin: SearchOrigin | null;
   quickLookId: number | null;
   quickLookAdHoc: FileItem | null;
   pickingRandom: boolean;
@@ -179,6 +186,7 @@ interface DriveState {
   setVisibleColumns: (columns: number) => void;
   setLocalFilter: (filter: string) => void;
   setSearchScope: (scope: SearchScope) => void;
+  clearSearch: () => void;
   setApiError: (error: ApiErrorToast) => void;
   clearApiError: () => void;
   selectOnly: (id: number) => void;
@@ -338,6 +346,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   localFilter: '',
   searchQuery: '',
   searchScope: 'all',
+  searchOrigin: null,
   quickLookId: null,
   quickLookAdHoc: null,
   pickingRandom: false,
@@ -1035,6 +1044,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           nextCursor,
           100,
           types,
+          ob,
+          od,
         );
       }
       if (reqSeq !== viewRequestSeq) return;
@@ -1069,10 +1080,21 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     if (!trimmed) return;
     const reqSeq = ++viewRequestSeq;
     isPaginated = false;
+    const prev = get();
+    const nextSearchOrigin: SearchOrigin | null =
+      prev.view === 'search'
+        ? prev.searchOrigin
+        : {
+            view: prev.view,
+            activeCategoryId: prev.activeCategoryId,
+            activeCategoryIds: prev.activeCategoryIds,
+          };
     set({
       view: 'search',
       folderOrigin: null,
+      searchOrigin: nextSearchOrigin,
       searchQuery: trimmed,
+      localFilter: trimmed,
       items: [],
       loading: true,
       loadingMore: false,
@@ -1083,14 +1105,18 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       focusedId: null,
     });
     try {
-      const { fileTypeFilter, videoOrientationFilter, searchScope } = get();
+      const { fileTypeFilter, videoOrientationFilter, searchScope, sortBy, sortDir } = get();
       const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
+      const ob = sortBy !== 'default' ? sortBy : null;
+      const od = sortBy !== 'default' ? sortDir : null;
       const page = await api.searchFiles(
         trimmed,
         searchScope === 'all' ? null : searchScope,
         null,
         100,
         types,
+        ob,
+        od,
       );
       if (reqSeq !== viewRequestSeq) return;
       set({
@@ -1315,6 +1341,11 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       } else {
         await get().openSpecialView(view, activeCategoryId, true);
       }
+    } else if (view === 'search') {
+      const { searchQuery } = get();
+      if (searchQuery.trim()) {
+        await get().runRemoteSearch(searchQuery);
+      }
     } else if (field === 'default') {
       await get().refreshCurrent();
     } else {
@@ -1382,7 +1413,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   resolveVisibleVideoOrientations: async () => {
-    const { items, videoOrientations, view } = get();
+    const { items, videoOrientations, view, searchScope } = get();
     const missing = items
       .filter(
         (i) =>
@@ -1394,7 +1425,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     if (missing.length === 0) return;
     for (const id of missing) inFlightVideoOrientations.add(id);
     try {
-      const resolved = await api.getVideoOrientations(missing, view === 'trash');
+      const inTrash = view === 'trash' || (view === 'search' && searchScope === 'trash');
+      const resolved = await api.getVideoOrientations(missing, inTrash);
       if (resolved && Object.keys(resolved).length > 0) {
         set((s) => ({
           videoOrientations: { ...s.videoOrientations, ...resolved },
@@ -1416,6 +1448,30 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     const { view, searchQuery } = get();
     if (view === 'search' && searchQuery.trim()) {
       void get().runRemoteSearch(searchQuery);
+    }
+  },
+  clearSearch: () => {
+    const { view, searchOrigin, breadcrumbs, rootFolder } = get();
+    if (view !== 'search') {
+      set({ localFilter: '' });
+      return;
+    }
+    set({ localFilter: '', searchQuery: '', searchOrigin: null });
+    if (searchOrigin?.view === 'storage') {
+      get().openStorageView();
+    } else if (
+      searchOrigin?.view === 'categories' &&
+      searchOrigin.activeCategoryIds.length > 1
+    ) {
+      void get().openCrossCategories(searchOrigin.activeCategoryIds);
+    } else if (
+      searchOrigin &&
+      searchOrigin.view !== 'drive'
+    ) {
+      void get().openSpecialView(searchOrigin.view, searchOrigin.activeCategoryId);
+    } else {
+      const cur = breadcrumbs[breadcrumbs.length - 1] ?? rootFolder;
+      void get().openFolder(cur.id, cur.name);
     }
   },
   setApiError: (apiError) => set({ apiError }),
@@ -1488,6 +1544,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         dirId,
         activeCategoryId,
         view === 'search' ? searchQuery : null,
+        view === 'search' && get().searchScope !== 'all' ? get().searchScope : null,
       );
       if (picked && reqSeq === viewRequestSeq) {
         set({ quickLookId: picked.id, quickLookAdHoc: picked });

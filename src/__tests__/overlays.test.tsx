@@ -132,7 +132,8 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     vi.useFakeTimers();
     try {
       const runSearch = vi.fn();
-      useDriveStore.setState({ runRemoteSearch: runSearch as never });
+      const clearSpy = vi.fn();
+      useDriveStore.setState({ runRemoteSearch: runSearch as never, clearSearch: clearSpy as never });
 
       render(<SearchBar />);
       const input = screen.getByPlaceholderText(/Rechercher dans Orvian/i);
@@ -147,6 +148,9 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
       fireEvent.keyDown(input, { key: 'Enter' });
       expect(useDriveStore.getState().localFilter).toBe('factures 2026');
       expect(runSearch).toHaveBeenCalledWith('factures 2026');
+
+      fireEvent.click(screen.getByRole('button', { name: /Effacer la recherche/i }));
+      expect(clearSpy).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

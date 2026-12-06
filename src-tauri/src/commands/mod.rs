@@ -500,6 +500,8 @@ pub async fn search_files(
     cursor: Option<String>,
     limit: Option<u32>,
     types: Option<Vec<String>>,
+    order_by: Option<String>,
+    order_dir: Option<String>,
 ) -> Result<PagedFiles, AppError> {
     handle_auth_err(
         &app,
@@ -511,6 +513,8 @@ pub async fn search_files(
                 cursor.as_deref(),
                 limit.unwrap_or(100),
                 types.as_deref(),
+                order_by.as_deref(),
+                order_dir.as_deref(),
             )
             .await,
     )
@@ -551,12 +555,19 @@ pub async fn pick_random_media(
     dir_id: Option<u64>,
     category_id: Option<u64>,
     query: Option<String>,
+    search_scope: Option<String>,
 ) -> Result<Option<FileItem>, AppError> {
     handle_auth_err(
         &app,
         state
             .client
-            .pick_random_media(&view, dir_id, category_id, query.as_deref())
+            .pick_random_media(
+                &view,
+                dir_id,
+                category_id,
+                query.as_deref(),
+                search_scope.as_deref(),
+            )
             .await,
     )
 }
