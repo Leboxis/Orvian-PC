@@ -20,6 +20,7 @@ import { useReducedMotion } from 'motion/react';
 import { CopyButton } from './CopyButton';
 import { MediaActions } from './MediaActions';
 import { api, type Category, type UpscaleResult } from '../lib/tauri';
+import { useDriveStore } from '../stores/driveStore';
 
 export function buildUpscaledFilename(title: string, scale: 2 | 4): string {
   const dot = title.lastIndexOf('.');
@@ -370,7 +371,11 @@ export function ImageViewer({
     try {
       const filename = buildUpscaledFilename(title, upscaled.scale);
       const transferId = `upscale-${Date.now()}`;
-      await api.uploadUpscaledKdrive(upscaled.token, parentId, filename, transferId, () => {});
+      const store = useDriveStore.getState();
+      store.startOptimisticTransfer(transferId, filename, 'upload');
+      await api.uploadUpscaledKdrive(upscaled.token, parentId, filename, transferId, (ev) => {
+        useDriveStore.getState().handleTransferEvent(ev);
+      });
       onUploadedToDrive?.();
       if (upscaleJobRef.current !== jobId) return;
       setExportState('uploaded');

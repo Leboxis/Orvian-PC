@@ -26,6 +26,7 @@ import {
 
 interface SubHeaderBarProps {
   onEmptyTrash?: () => void;
+  visibleCount?: number;
 }
 
 const SORT_OPTIONS: { field: SortField; label: string }[] = [
@@ -55,7 +56,10 @@ const ORIENTATION_OPTIONS: {
   { value: 'square', title: 'Vidéos carrées', icon: IconSquare },
 ];
 
-export const SubHeaderBar = memo(function SubHeaderBar({ onEmptyTrash }: SubHeaderBarProps) {
+export const SubHeaderBar = memo(function SubHeaderBar({
+  onEmptyTrash,
+  visibleCount,
+}: SubHeaderBarProps) {
   const view = useDriveStore((s) => s.view);
   const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
   const sortBy = useDriveStore((s) => s.sortBy);
@@ -262,7 +266,7 @@ export const SubHeaderBar = memo(function SubHeaderBar({ onEmptyTrash }: SubHead
 
       <div className="text-[11.5px] text-ink-muted tabular-data">
         {selectedCount > 0 ? `${selectedCount} sélectionné(s) · ` : ''}
-        {itemsCount} élément{itemsCount > 1 ? 's' : ''}
+        {visibleCount ?? itemsCount} élément{(visibleCount ?? itemsCount) > 1 ? 's' : ''}
       </div>
     </div>
   );

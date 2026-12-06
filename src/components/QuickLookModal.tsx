@@ -23,6 +23,17 @@ const VideoPlayer = lazy(() =>
   import('./VideoPlayer').then((m) => ({ default: m.VideoPlayer })),
 );
 
+const quickLookInfoCache = new Map<number, QuickLookInfo>();
+const MAX_QL_CACHE = 32;
+function putQuickLookCache(id: number, info: QuickLookInfo) {
+  if (quickLookInfoCache.has(id)) quickLookInfoCache.delete(id);
+  quickLookInfoCache.set(id, info);
+  if (quickLookInfoCache.size > MAX_QL_CACHE) {
+    const oldest = quickLookInfoCache.keys().next().value;
+    if (oldest !== undefined) quickLookInfoCache.delete(oldest);
+  }
+}
+
 function SafeAudioPlayer({ src }: { src: string }) {
   const ref = useRef<HTMLAudioElement>(null);
   useEffect(() => {
@@ -207,9 +218,6 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
 
     void (async () => {
       try {
-        const ql = await api.getQuicklookInfo(itemId);
-        if (cancelled) return;
-        setLoadedInfo({ id: itemId, info: ql });
         if (kind === 'text') {
           const res = await api.readTextPreview(itemId, itemSizeRef.current);
           if (cancelled) return;
@@ -218,6 +226,12 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
           } else {
             setTextContent(res.content ?? '');
           }
+        } else {
+          const cached = reloadTick === 0 ? quickLookInfoCache.get(itemId) : undefined;
+          const ql = cached ?? (await api.getQuicklookInfo(itemId));
+          if (cancelled) return;
+          putQuickLookCache(itemId, ql);
+          setLoadedInfo({ id: itemId, info: ql });
         }
       } catch (err) {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err));
@@ -231,6 +245,36 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
     };
   }, [itemId, itemName, itemMime, reloadTick]);
 
+  // Preload adjacent image siblings (i ± 1) so gallery navigation is instant.
+  useEffect(() => {
+    if (currentIdx < 0) return;
+    let cancelled = false;
+    const neighbors = [previewable[currentIdx + 1], previewable[currentIdx - 1]].filter(
+      (n): n is FileItem =>
+        Boolean(n) && classifyPreview(n.name, n.mime_type) === 'image',
+    );
+    for (const neighbor of neighbors) {
+      const cached = quickLookInfoCache.get(neighbor.id);
+      if (cached) {
+        const img = new Image();
+        img.src = cached.preview_url;
+        continue;
+      }
+      void api
+        .getQuicklookInfo(neighbor.id)
+        .then((ql) => {
+          if (cancelled) return;
+          putQuickLookCache(neighbor.id, ql);
+          const img = new Image();
+          img.src = ql.preview_url;
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [currentIdx, previewable]);
+
   const assignedCategoryIds = useMemo(
     () =>
       (item?.categories ?? [])
@@ -242,12 +286,11 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
   const handleToggleFavorite = useCallback(() => {
     if (!item) return;
     const nextFav = !item.is_favorite;
-    useDriveStore.getState().optimisticFavorite([item.id], nextFav);
+    const snapshot = { ...item, is_favorite: nextFav };
     useDriveStore.setState((s) =>
-      s.quickLookAdHoc?.id === item.id
-        ? { quickLookAdHoc: { ...s.quickLookAdHoc, is_favorite: nextFav } }
-        : {},
+      s.quickLookId === item.id ? { quickLookAdHoc: snapshot } : {},
     );
+    useDriveStore.getState().optimisticFavorite([item.id], nextFav);
     void api.toggleFavorite(item.id, nextFav).catch((err) => {
       useDriveStore.getState().setApiError({
         message: `Impossible de modifier les favoris : ${err instanceof Error ? err.message : String(err)}`,

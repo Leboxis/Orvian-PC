@@ -52,6 +52,12 @@ export const FileGrid = memo(function FileGrid({
   const prefetchFolder = useDriveStore((s) => s.prefetchFolder);
   const hoverTimerRef = useRef<number | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
+
   const handleHoverDir = useCallback(
     (dirId: number) => {
       if (hoverTimerRef.current != null) window.clearTimeout(hoverTimerRef.current);
@@ -262,7 +268,6 @@ export const FileGrid = memo(function FileGrid({
               <div
                 key={vRow.key}
                 data-index={vRow.index}
-                ref={virtualizer.measureElement}
                 role="row"
                 style={{
                   position: 'absolute',

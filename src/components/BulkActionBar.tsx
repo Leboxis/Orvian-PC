@@ -25,6 +25,7 @@ interface BulkActionBarProps {
   onSelectAll: () => void;
   onClear: () => void;
   onMove: () => void;
+  onCopy?: () => void;
   onDuplicate: () => void;
   onToggleCategory: (categoryId: number, assign: boolean) => void;
   onToggleFavorite: (favorite: boolean) => void;
@@ -49,6 +50,7 @@ function BulkActionBarContent({
   onSelectAll,
   onClear,
   onMove,
+  onCopy,
   onDuplicate,
   onToggleCategory,
   onToggleFavorite,
@@ -161,6 +163,17 @@ function BulkActionBarContent({
                 <IconFolderSymlink size={15} stroke={1.75} />
                 <span>Déplacer</span>
               </button>
+              {onCopy && (
+                <button
+                  type="button"
+                  onClick={onCopy}
+                  className={iconBtn}
+                  title="Copier vers un dossier"
+                >
+                  <IconCopy size={15} stroke={1.75} />
+                  <span>Copier</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onDuplicate}

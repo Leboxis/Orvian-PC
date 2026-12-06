@@ -28,6 +28,7 @@ interface ContextMenuProps {
   onDownload: () => void;
   onRename: () => void;
   onMove?: () => void;
+  onCopy?: () => void;
   onDuplicate: () => void;
   onChangeColor?: () => void;
   onToggleFavorite: () => void;
@@ -49,6 +50,7 @@ export function ContextMenu({
   onDownload,
   onRename,
   onMove,
+  onCopy,
   onDuplicate,
   onChangeColor,
   onToggleFavorite,
@@ -130,17 +132,19 @@ export function ContextMenu({
         <IconDownload size={15} stroke={1.75} />
         Télécharger
       </button>
-      <button
-        type="button"
-        className={btn}
-        onClick={() => {
-          onRename();
-          onClose();
-        }}
-      >
-        <IconPencil size={15} stroke={1.75} />
-        Renommer
-      </button>
+      {!inTrash && (
+        <button
+          type="button"
+          className={btn}
+          onClick={() => {
+            onRename();
+            onClose();
+          }}
+        >
+          <IconPencil size={15} stroke={1.75} />
+          Renommer
+        </button>
+      )}
       {!inTrash && onMove && (
         <button
           type="button"
@@ -152,6 +156,19 @@ export function ContextMenu({
         >
           <IconFolderSymlink size={15} stroke={1.75} />
           {selectedCount > 1 ? `Déplacer (${selectedCount})` : 'Déplacer'}
+        </button>
+      )}
+      {!inTrash && onCopy && (
+        <button
+          type="button"
+          className={btn}
+          onClick={() => {
+            onCopy();
+            onClose();
+          }}
+        >
+          <IconCopy size={15} stroke={1.75} />
+          {selectedCount > 1 ? `Copier vers… (${selectedCount})` : 'Copier vers…'}
         </button>
       )}
       {!inTrash && (
@@ -167,21 +184,23 @@ export function ContextMenu({
           {selectedCount > 1 ? `Dupliquer (${selectedCount})` : 'Dupliquer'}
         </button>
       )}
-      <button
-        type="button"
-        className={btn}
-        onClick={() => {
-          onToggleFavorite();
-          onClose();
-        }}
-      >
-        {item.is_favorite ? (
-          <IconStarFilled size={15} className="text-amber-400" />
-        ) : (
-          <IconStar size={15} stroke={1.75} />
-        )}
-        {item.is_favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
-      </button>
+      {!inTrash && (
+        <button
+          type="button"
+          className={btn}
+          onClick={() => {
+            onToggleFavorite();
+            onClose();
+          }}
+        >
+          {item.is_favorite ? (
+            <IconStarFilled size={15} className="text-amber-400" />
+          ) : (
+            <IconStar size={15} stroke={1.75} />
+          )}
+          {item.is_favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+        </button>
+      )}
 
       {item.type === 'dir' && !inTrash && onChangeColor && (
         <button
@@ -201,7 +220,7 @@ export function ContextMenu({
         </button>
       )}
 
-      {item.type === 'dir' && (
+      {item.type === 'dir' && !inTrash && (
         <button
           type="button"
           className={btn}
@@ -215,7 +234,7 @@ export function ContextMenu({
         </button>
       )}
 
-      {categories.length > 0 && (
+      {!inTrash && categories.length > 0 && (
         <>
           <div className="my-1 h-px bg-border-subtle" />
           <div className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-muted flex items-center gap-1.5">

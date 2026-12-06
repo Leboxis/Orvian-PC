@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react';
 import Lenis from 'lenis';
 
 export interface SmoothScrollContextValue {
@@ -21,6 +21,15 @@ interface SmoothScrollProps {
 }
 
 const savedScrollByKey = new Map<string, number>();
+const MAX_SAVED_SCROLL_KEYS = 64;
+function setSavedScroll(key: string, val: number) {
+  if (savedScrollByKey.has(key)) savedScrollByKey.delete(key);
+  savedScrollByKey.set(key, val);
+  if (savedScrollByKey.size > MAX_SAVED_SCROLL_KEYS) {
+    const oldest = savedScrollByKey.keys().next().value;
+    if (oldest !== undefined) savedScrollByKey.delete(oldest);
+  }
+}
 
 /**
  * beUI-compatible SmoothScroll provider backed by Lenis for 120Hz wheel/trackpad inertia.
@@ -39,7 +48,7 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
     const onNativeScroll = () => {
       if (restoringRef.current) return;
       if (currentKeyRef.current) {
-        savedScrollByKey.set(currentKeyRef.current, wrapper.scrollTop);
+        setSavedScroll(currentKeyRef.current, wrapper.scrollTop);
       }
     };
     wrapper.addEventListener('scroll', onNativeScroll, { passive: true });
@@ -96,7 +105,7 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
     // never re-renders the file grid. Context consumers use `scrollTo` imperatively.
     lenis.on('scroll', (instance: Lenis) => {
       if (!restoringRef.current && currentKeyRef.current) {
-        savedScrollByKey.set(currentKeyRef.current, instance.scroll);
+        setSavedScroll(currentKeyRef.current, instance.scroll);
       }
     });
 
@@ -149,14 +158,15 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
     };
   }, [enabled, scrollRef]);
 
-  const scrollTo = (target: number | string | HTMLElement, opts?: { immediate?: boolean }) => {
+  const scrollTo = useCallback((target: number | string | HTMLElement, opts?: { immediate?: boolean }) => {
     lenisRef.current?.scrollTo(target, opts);
     if (!opts?.immediate) startRafRef.current();
-  };
+  }, []);
 
-  // Provider value is intentionally stable: only imperative `scrollTo` is exposed.
+  const contextValue = useMemo(() => ({ scrollTo }), [scrollTo]);
+
   return (
-    <SmoothScrollContext.Provider value={{ scrollTo }}>
+    <SmoothScrollContext.Provider value={contextValue}>
       {children}
     </SmoothScrollContext.Provider>
   );

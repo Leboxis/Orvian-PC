@@ -9,6 +9,7 @@ import { SmoothScroll } from './SmoothScroll';
 
 interface FileListRowProps {
   item: FileItem;
+  inTrash: boolean;
   start: number;
   selected: boolean;
   dragOver: boolean;
@@ -23,6 +24,7 @@ interface FileListRowProps {
 
 const FileListRow = memo(function FileListRow({
   item,
+  inTrash,
   start,
   selected,
   dragOver,
@@ -38,7 +40,7 @@ const FileListRow = memo(function FileListRow({
   const previewKind = isDir ? 'other' : classifyPreview(item.name, item.mime_type);
   return (
     <div
-      draggable
+      draggable={!inTrash}
       onMouseEnter={
         previewKind === 'video'
           ? preloadVideoPlayer
@@ -46,20 +48,27 @@ const FileListRow = memo(function FileListRow({
             ? preloadImageViewer
             : undefined
       }
-      onDragStart={(e) => {
-        e.dataTransfer.setData('application/x-orvian-file-id', String(item.id));
-      }}
+      onDragStart={
+        !inTrash
+          ? (e) => {
+              e.dataTransfer.setData('application/x-orvian-file-id', String(item.id));
+            }
+          : undefined
+      }
       onDragOver={
-        isDir && canDrop
+        isDir && canDrop && !inTrash
           ? (e) => {
               e.preventDefault();
               onDragOverDir(item.id);
             }
           : undefined
       }
-      onDragLeave={isDir ? onDragLeaveDir : undefined}
-      onDrop={isDir ? (e) => onDropOnDir(item.id, e) : undefined}
-      onClick={(e) => onRowClick(item, e)}
+      onDragLeave={isDir && !inTrash ? onDragLeaveDir : undefined}
+      onDrop={isDir && !inTrash ? (e) => onDropOnDir(item.id, e) : undefined}
+      onClick={(e) => {
+        e.stopPropagation();
+        onRowClick(item, e);
+      }}
       onDoubleClick={() => onRowDoubleClick(item)}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -104,6 +113,7 @@ const FileListRow = memo(function FileListRow({
 
 interface FileListProps {
   items: FileItem[];
+  inTrash?: boolean;
   scrollKey?: string;
   error?: string | null;
   onRetry?: () => void;
@@ -117,6 +127,7 @@ interface FileListProps {
 
 export const FileList = memo(function FileList({
   items,
+  inTrash = false,
   scrollKey,
   error,
   onRetry,
@@ -134,6 +145,7 @@ export const FileList = memo(function FileList({
   const selectOnly = useDriveStore((s) => s.selectOnly);
   const toggleSelect = useDriveStore((s) => s.toggleSelect);
   const selectRange = useDriveStore((s) => s.selectRange);
+  const clearSelection = useDriveStore((s) => s.clearSelection);
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -142,14 +154,14 @@ export const FileList = memo(function FileList({
     overscan: 6,
   });
 
-  const handleScroll = () => {
+  const handleScroll = useCallback(() => {
     if (!onEndReached || !hasMore || loadingMore) return;
     const el = parentRef.current;
     if (!el) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 320) {
       onEndReached();
     }
-  };
+  }, [hasMore, loadingMore, onEndReached]);
 
   const handleDrop = useCallback(
     (destId: number, e: DragEvent) => {
@@ -242,7 +254,12 @@ export const FileList = memo(function FileList({
 
   return (
     <SmoothScroll scrollRef={parentRef} scrollKey={scrollKey}>
-      <div ref={parentRef} onScroll={handleScroll} className="h-full w-full overflow-y-auto pb-24">
+      <div
+        ref={parentRef}
+        onScroll={handleScroll}
+        onClick={() => clearSelection()}
+        className="h-full w-full overflow-y-auto pb-24"
+      >
         <div
           style={{
             height: `${virtualizer.getTotalSize()}px`,
@@ -252,10 +269,12 @@ export const FileList = memo(function FileList({
         >
           {virtualizer.getVirtualItems().map((vRow) => {
             const item = items[vRow.index];
+            if (!item) return null;
             return (
               <FileListRow
                 key={item.id}
                 item={item}
+                inTrash={inTrash}
                 start={vRow.start}
                 selected={selectedIds.has(item.id)}
                 dragOver={dragOverId === item.id}

@@ -92,6 +92,7 @@ export function PromptModal({
       await onSubmit(trimmed, mode === 'new-folder' ? color : undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
       setSubmitting(false);
     }
   };

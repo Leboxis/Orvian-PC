@@ -6,6 +6,15 @@ import { api, thumbUrl } from '../lib/tauri';
 import { useDriveStore, type ActiveTransfer } from '../stores/driveStore';
 
 const localThumbCache = new Map<string, string | null>();
+const MAX_LOCAL_THUMB_CACHE = 64;
+function putLocalThumb(key: string, val: string | null) {
+  if (localThumbCache.has(key)) localThumbCache.delete(key);
+  localThumbCache.set(key, val);
+  if (localThumbCache.size > MAX_LOCAL_THUMB_CACHE) {
+    const oldest = localThumbCache.keys().next().value;
+    if (oldest !== undefined) localThumbCache.delete(oldest);
+  }
+}
 const MAX_CONCURRENT_UPLOAD_CARDS = 3;
 
 function resolveLocalPath(tx: ActiveTransfer): string | null {
@@ -116,11 +125,11 @@ const TransferAttachmentCard = memo(function TransferAttachmentCard({
     void api
       .getLocalThumbnail(localPath)
       .then((dataUrl) => {
-        localThumbCache.set(localPath, dataUrl ?? null);
+        putLocalThumb(localPath, dataUrl ?? null);
         if (!cancelled) setLocalThumb(dataUrl ?? null);
       })
       .catch(() => {
-        localThumbCache.set(localPath, null);
+        putLocalThumb(localPath, null);
       });
     return () => {
       cancelled = true;

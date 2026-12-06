@@ -1,4 +1,5 @@
 use crate::state::AppState;
+use orvian_core::api::client::KDriveClient;
 use orvian_core::api::models::{
     Category, DriveInfo, FileItem, PagedFiles, StorageAnalytics, StorageCategoryStats, TrashCount,
     UserProfile,
@@ -17,6 +18,21 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Semaphore;
 
 const TEXT_PREVIEW_MAX_BYTES: u64 = 2 * 1024 * 1024;
+const STORAGE_ANALYTICS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn storage_analytics_cache(
+) -> &'static std::sync::Mutex<Option<(std::time::Instant, StorageAnalytics)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(std::time::Instant, StorageAnalytics)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn invalidate_storage_analytics_cache() {
+    if let Ok(mut guard) = storage_analytics_cache().lock() {
+        *guard = None;
+    }
+}
 
 fn handle_auth_err<T>(app: &AppHandle, res: Result<T, AppError>) -> Result<T, AppError> {
     if let Err(AppError::AuthRequired) = &res {
@@ -82,22 +98,12 @@ pub async fn auth_save_token(
     if trimmed.is_empty() {
         return Err(AppError::InvalidInput("Le token ne peut pas être vide.".into()));
     }
-    state.client.set_token(Some(trimmed.clone()));
-    let profile = match state.client.get_profile().await {
-        Ok(p) => p,
-        Err(e) => {
-            state.client.set_token(auth::get_token().ok().flatten());
-            return Err(e);
-        }
-    };
-    let drive = match state.client.get_drive_info().await {
-        Ok(d) => d,
-        Err(e) => {
-            state.client.set_token(auth::get_token().ok().flatten());
-            return Err(e);
-        }
-    };
+    let probe = KDriveClient::new(state.client.base_url().to_string(), Some(trimmed.clone()))?;
+    let profile = probe.get_profile().await?;
+    let drive = probe.get_drive_info().await?;
     auth::set_token(&trimmed)?;
+    state.client.set_token(Some(trimmed));
+    invalidate_storage_analytics_cache();
     Ok((profile, drive))
 }
 
@@ -105,6 +111,7 @@ pub async fn auth_save_token(
 pub async fn auth_clear_token(state: State<'_, AppState>) -> Result<(), AppError> {
     auth::delete_token()?;
     state.client.set_token(None);
+    invalidate_storage_analytics_cache();
     Ok(())
 }
 
@@ -233,7 +240,10 @@ pub async fn list_folder(
                 match fetch_all_directory_pages(&client, dir_id, &ob, &od).await {
                     Ok(fresh) => {
                         let _ = db.upsert_directory_files(dir_id, &fresh.files, !fresh.has_more);
-                        if fresh.files != cached_snapshot {
+                        let normalized = db
+                            .get_directory_files(dir_id, &ob, desc)
+                            .unwrap_or(fresh.files);
+                        if normalized != cached_snapshot {
                             let _ = app_bg.emit("folder-updated", dir_id);
                         }
                     }
@@ -757,7 +767,9 @@ pub async fn move_items(
         let sem = sem.clone();
         let c = conflict.clone();
         handles.push(tokio::spawn(async move {
-            let _p = sem.acquire().await.unwrap();
+            let Ok(_p) = sem.acquire().await else {
+                return (id, Err(AppError::Cancelled));
+            };
             (id, client.move_file(id, dest_dir_id, &c).await)
         }));
     }
@@ -780,9 +792,14 @@ pub async fn move_items(
             Err(e) => failed.push((id, e.to_string())),
         }
     }
-    let _ = state.db.remove_files(&succeeded);
-    let _ = state.db.invalidate_directory_files(dest_dir_id);
-    let _ = state.db.invalidate_special_views();
+    let db = state.db.clone();
+    let succ_clone = succeeded.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = db.remove_files(&succ_clone);
+        let _ = db.invalidate_directory_files(dest_dir_id);
+        let _ = db.invalidate_special_views();
+    })
+    .await;
     Ok(BulkResult {
         succeeded,
         failed,
@@ -803,7 +820,9 @@ pub async fn copy_items(
         let client = state.client.clone();
         let sem = sem.clone();
         handles.push(tokio::spawn(async move {
-            let _p = sem.acquire().await.unwrap();
+            let Ok(_p) = sem.acquire().await else {
+                return (id, Err(AppError::Cancelled));
+            };
             (id, client.copy_file(id, dest_dir_id).await)
         }));
     }
@@ -859,7 +878,9 @@ pub async fn duplicate_items(
         let client = state.client.clone();
         let sem = sem.clone();
         handles.push(tokio::spawn(async move {
-            let _p = sem.acquire().await.unwrap();
+            let Ok(_p) = sem.acquire().await else {
+                return (id, Err(AppError::Cancelled));
+            };
             (id, client.duplicate_file(id, None).await)
         }));
     }
@@ -882,10 +903,14 @@ pub async fn duplicate_items(
             Err(e) => failed.push((id, e.to_string())),
         }
     }
-    for pid in parents {
-        let _ = state.db.invalidate_directory_files(pid);
-    }
-    let _ = state.db.invalidate_special_views();
+    let db = state.db.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        for pid in parents {
+            let _ = db.invalidate_directory_files(pid);
+        }
+        let _ = db.invalidate_special_views();
+    })
+    .await;
     Ok(BulkResult {
         succeeded,
         failed,
@@ -905,7 +930,9 @@ pub async fn trash_items(
         let client = state.client.clone();
         let sem = sem.clone();
         handles.push(tokio::spawn(async move {
-            let _p = sem.acquire().await.unwrap();
+            let Ok(_p) = sem.acquire().await else {
+                return (id, Err(AppError::Cancelled));
+            };
             (id, client.trash_file(id).await)
         }));
     }
@@ -928,8 +955,13 @@ pub async fn trash_items(
             Err(e) => failed.push((id, e.to_string())),
         }
     }
-    let _ = state.db.remove_files(&succeeded);
-    let _ = state.db.invalidate_special_views();
+    let db = state.db.clone();
+    let succ_clone = succeeded.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = db.remove_files(&succ_clone);
+        let _ = db.invalidate_special_views();
+    })
+    .await;
     Ok(BulkResult {
         succeeded,
         failed,
@@ -943,14 +975,16 @@ pub async fn restore_trash_items(
     state: State<'_, AppState>,
     items: Vec<(u64, u64)>,
 ) -> Result<BulkResult, AppError> {
-    let dests: Vec<u64> = items.iter().map(|(_, dest)| *dest).collect();
+    let dests: std::collections::HashSet<u64> = items.iter().map(|(_, dest)| *dest).collect();
     let sem = Arc::new(Semaphore::new(4));
     let mut handles = Vec::new();
     for (id, dest_dir_id) in items {
         let client = state.client.clone();
         let sem = sem.clone();
         handles.push(tokio::spawn(async move {
-            let _p = sem.acquire().await.unwrap();
+            let Ok(_p) = sem.acquire().await else {
+                return (id, Err(AppError::Cancelled));
+            };
             (id, client.restore_trashed_file(id, dest_dir_id).await)
         }));
     }
@@ -967,10 +1001,14 @@ pub async fn restore_trash_items(
             Err(e) => failed.push((id, e.to_string())),
         }
     }
-    for dest in dests {
-        let _ = state.db.invalidate_directory_files(dest);
-    }
-    let _ = state.db.invalidate_special_views();
+    let db = state.db.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        for dest in dests {
+            let _ = db.invalidate_directory_files(dest);
+        }
+        let _ = db.invalidate_special_views();
+    })
+    .await;
     Ok(BulkResult {
         succeeded,
         failed,
@@ -990,7 +1028,9 @@ pub async fn permanently_delete_trash_items(
         let client = state.client.clone();
         let sem = sem.clone();
         handles.push(tokio::spawn(async move {
-            let _p = sem.acquire().await.unwrap();
+            let Ok(_p) = sem.acquire().await else {
+                return (id, Err(AppError::Cancelled));
+            };
             (id, client.permanently_delete_trashed_file(id).await)
         }));
     }
@@ -1007,8 +1047,13 @@ pub async fn permanently_delete_trash_items(
             Err(e) => failed.push((id, e.to_string())),
         }
     }
-    let _ = state.db.remove_files(&succeeded);
-    let _ = state.db.invalidate_special_views();
+    let db = state.db.clone();
+    let succ_clone = succeeded.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = db.remove_files(&succ_clone);
+        let _ = db.invalidate_special_views();
+    })
+    .await;
     Ok(BulkResult {
         succeeded,
         failed,
@@ -1042,7 +1087,9 @@ pub async fn set_items_favorite(
         let client = state.client.clone();
         let sem = sem.clone();
         handles.push(tokio::spawn(async move {
-            let _p = sem.acquire().await.unwrap();
+            let Ok(_p) = sem.acquire().await else {
+                return (id, Err(AppError::Cancelled));
+            };
             (id, client.set_favorite(id, favorite).await)
         }));
     }
@@ -1059,10 +1106,13 @@ pub async fn set_items_favorite(
             Err(e) => failed.push((id, e.to_string())),
         }
     }
-    for &id in &succeeded {
-        let _ = state.db.update_file_favorite(id, favorite);
-    }
-    let _ = state.db.invalidate_special_views();
+    let db = state.db.clone();
+    let succ_clone = succeeded.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = db.update_files_favorite(&succ_clone, favorite);
+        let _ = db.invalidate_special_views();
+    })
+    .await;
     Ok(BulkResult {
         succeeded,
         failed,
@@ -1108,10 +1158,12 @@ pub async fn set_items_category(
             .set_files_category(&file_ids, category_id, assign)
             .await,
     )?;
-    for &id in &file_ids {
-        let _ = state.db.update_file_category(id, category_id, assign);
-    }
-    let _ = state.db.invalidate_special_views();
+    let db = state.db.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = db.update_files_category(&file_ids, category_id, assign);
+        let _ = db.invalidate_special_views();
+    })
+    .await;
     Ok(())
 }
 
@@ -1299,6 +1351,9 @@ pub async fn get_local_thumbnail(
         ext.as_str(),
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv"
     );
+    if !is_image && !is_video {
+        return Ok(None);
+    }
 
     let _permit = state
         .local_thumb_sem
@@ -1350,9 +1405,12 @@ pub async fn save_preferences(
     state: State<'_, AppState>,
     prefs: UserPreferences,
 ) -> Result<(), AppError> {
-    state
-        .thumbs
-        .set_max_disk_bytes(prefs.thumb_cache_mb * 1024 * 1024);
+    state.thumbs.set_max_disk_bytes(
+        prefs
+            .thumb_cache_mb
+            .clamp(16, 65_536)
+            .saturating_mul(1024 * 1024),
+    );
     state.db.save_preferences(&prefs)
 }
 
@@ -1380,7 +1438,10 @@ pub async fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, A
 
 #[tauri::command]
 pub async fn clear_thumb_cache(state: State<'_, AppState>) -> Result<u64, AppError> {
-    state.thumbs.clear()
+    let thumbs = state.thumbs.clone();
+    tokio::task::spawn_blocking(move || thumbs.clear())
+        .await
+        .map_err(|e| AppError::Io(e.to_string()))?
 }
 
 fn classify_storage_bucket(item: &FileItem) -> &'static str {
@@ -1451,6 +1512,13 @@ pub async fn get_storage_analytics(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<StorageAnalytics, AppError> {
+    if let Ok(guard) = storage_analytics_cache().lock() {
+        if let Some((ts, cached)) = guard.as_ref() {
+            if ts.elapsed() < STORAGE_ANALYTICS_TTL {
+                return Ok(cached.clone());
+            }
+        }
+    }
     let client = state.client.clone();
     let (
         drive_res,
@@ -1565,14 +1633,18 @@ pub async fn get_storage_analytics(
 
     categories.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
 
-    Ok(StorageAnalytics {
+    let analytics = StorageAnalytics {
         drive_size: drive.size,
         used_size: drive.used_size,
         analyzed_bytes,
         analyzed_files,
         categories,
         history,
-    })
+    };
+    if let Ok(mut guard) = storage_analytics_cache().lock() {
+        *guard = Some((std::time::Instant::now(), analytics.clone()));
+    }
+    Ok(analytics)
 }
 
 #[derive(Serialize)]

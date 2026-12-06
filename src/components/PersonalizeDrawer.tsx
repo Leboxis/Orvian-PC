@@ -1,9 +1,11 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { getVersion } from '@tauri-apps/api/app';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { IconFolderFilled, IconRefresh, IconTrash } from '@tabler/icons-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { formatBytes } from '../lib/format';
+import { api } from '../lib/tauri';
+import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
 import { useUpdateStore } from '../stores/updateStore';
 import { StackPanel, type StackPage } from './StackPanel';
@@ -50,6 +52,38 @@ function PersonalizeDrawerContent() {
   const installAndRestart = useUpdateStore((s) => s.installAndRestart);
   const reducedMotion = useReducedMotion();
   const [appVersion, setAppVersion] = useState<string | null>(null);
+  const prefsDebounceRef = useRef<number | null>(null);
+  const spacesDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (prefsDebounceRef.current != null) window.clearTimeout(prefsDebounceRef.current);
+      if (spacesDebounceRef.current != null) window.clearTimeout(spacesDebounceRef.current);
+    };
+  }, []);
+
+  const debouncedUpdatePrefs = useCallback(
+    (patch: Parameters<typeof updatePrefs>[0]) => {
+      if (prefsDebounceRef.current != null) window.clearTimeout(prefsDebounceRef.current);
+      prefsDebounceRef.current = window.setTimeout(() => {
+        prefsDebounceRef.current = null;
+        void updatePrefs(patch);
+      }, 150);
+    },
+    [updatePrefs],
+  );
+
+  const debouncedSavePinnedSpaces = useCallback(
+    (next: typeof pinnedSpaces) => {
+      usePrefsStore.setState({ pinnedSpaces: next });
+      if (spacesDebounceRef.current != null) window.clearTimeout(spacesDebounceRef.current);
+      spacesDebounceRef.current = window.setTimeout(() => {
+        spacesDebounceRef.current = null;
+        void savePinnedSpaces(next);
+      }, 150);
+    },
+    [savePinnedSpaces],
+  );
 
   useEffect(() => {
     let active = true;
@@ -182,6 +216,24 @@ function PersonalizeDrawerContent() {
             },
           ],
         },
+        {
+          rows: [
+            {
+              id: 'logout',
+              label: 'Déconnexion / Changer de token',
+              tone: 'danger',
+              onSelect: () => {
+                void api
+                  .authClearToken()
+                  .catch(() => {})
+                  .finally(() => {
+                    useDriveStore.getState().setAuthenticated(false);
+                    setOpen(false);
+                  });
+              },
+            },
+          ],
+        },
       ],
       footer: appVersion ? (
         <p className="pt-1 text-center text-[11.5px] text-ink-muted tabular-data">
@@ -236,7 +288,12 @@ function PersonalizeDrawerContent() {
                     type="color"
                     aria-label="Couleur d'accent personnalisée"
                     value={prefs.accent}
-                    onChange={(e) => void updatePrefs({ accent: e.target.value })}
+                    onChange={(e) => {
+                      const hex = e.target.value;
+                      document.documentElement.style.setProperty('--user-accent', hex);
+                      usePrefsStore.setState((s) => ({ prefs: { ...s.prefs, accent: hex } }));
+                      debouncedUpdatePrefs({ accent: hex });
+                    }}
                     className="w-7 h-7 rounded-full bg-transparent border border-border-default cursor-pointer"
                   />
                 </div>
@@ -356,7 +413,7 @@ function PersonalizeDrawerContent() {
                           ? { ...item, color: e.target.value }
                           : item,
                       );
-                      void savePinnedSpaces(next);
+                      debouncedSavePinnedSpaces(next);
                     }}
                     className="w-5 h-5 rounded-full bg-transparent cursor-pointer"
                   />
@@ -469,7 +526,13 @@ function PersonalizeDrawerContent() {
                     max={4096}
                     step={256}
                     value={prefs.thumb_cache_mb}
-                    onChange={(e) => void updatePrefs({ thumb_cache_mb: Number(e.target.value) })}
+                    onChange={(e) => {
+                      const mb = Number(e.target.value);
+                      usePrefsStore.setState((s) => ({
+                        prefs: { ...s.prefs, thumb_cache_mb: mb },
+                      }));
+                      debouncedUpdatePrefs({ thumb_cache_mb: mb });
+                    }}
                     className="w-full accent-[var(--user-accent)] cursor-pointer"
                   />
                 </div>

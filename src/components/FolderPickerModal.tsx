@@ -11,6 +11,7 @@ import { api, type FileItem } from '../lib/tauri';
 
 interface FolderPickerModalProps {
   open: boolean;
+  mode?: 'move' | 'copy';
   itemCount: number;
   excludedIds: number[];
   rootFolder: { id: number; name: string };
@@ -20,12 +21,14 @@ interface FolderPickerModalProps {
 
 export function FolderPickerModal({
   open,
+  mode = 'move',
   itemCount,
   excludedIds,
   rootFolder,
   onCancel,
   onConfirm,
 }: FolderPickerModalProps) {
+  const isCopy = mode === 'copy';
   const [trail, setTrail] = useState<{ id: number; name: string }[]>([rootFolder]);
   const [folders, setFolders] = useState<FileItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -101,7 +104,7 @@ export function FolderPickerModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Déplacer vers un dossier"
+      aria-label={isCopy ? 'Copier vers un dossier' : 'Déplacer vers un dossier'}
       onClick={() => !submitting && onCancel()}
       className="fixed inset-0 z-[65] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
     >
@@ -125,7 +128,7 @@ export function FolderPickerModal({
             </span>
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-ink truncate">
-                Déplacer {itemCount > 1 ? `${itemCount} éléments` : '1 élément'}
+                {isCopy ? 'Copier' : 'Déplacer'} {itemCount > 1 ? `${itemCount} éléments` : '1 élément'}
               </h2>
               <p className="text-[11.5px] text-ink-muted truncate">
                 Destination : {currentDir.name}
@@ -226,7 +229,13 @@ export function FolderPickerModal({
             style={{ backgroundColor: 'var(--user-accent)' }}
             className="h-9 rounded-[10px] text-white text-[13px] font-medium transition-opacity hover:brightness-110 active:scale-[0.98] disabled:opacity-45 cursor-pointer"
           >
-            {submitting ? 'Déplacement…' : 'Déplacer ici'}
+            {submitting
+              ? isCopy
+                ? 'Copie…'
+                : 'Déplacement…'
+              : isCopy
+                ? 'Copier ici'
+                : 'Déplacer ici'}
           </button>
         </div>
       </motion.div>

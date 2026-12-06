@@ -1,8 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { IconSearch, IconX } from '@tabler/icons-react';
 import { motion } from 'motion/react';
-import { useDriveStore } from '../stores/driveStore';
+import { useDriveStore, type SearchScope } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
+
+const SCOPE_LABELS: Record<SearchScope, string> = {
+  all: 'Drive',
+  favorites: 'Favoris',
+  trash: 'Corbeille',
+};
+const SCOPE_ORDER: SearchScope[] = ['all', 'favorites', 'trash'];
 
 /**
  * ReactFrame-style sleek expandable top search bar adapted to precision-product-ui.
@@ -17,6 +24,13 @@ export function SearchBar() {
   const localFilter = useDriveStore((s) => s.localFilter);
   const setLocalFilter = useDriveStore((s) => s.setLocalFilter);
   const runRemoteSearch = useDriveStore((s) => s.runRemoteSearch);
+  const searchScope = useDriveStore((s) => s.searchScope);
+  const setSearchScope = useDriveStore((s) => s.setSearchScope);
+
+  const cycleScope = () => {
+    const next = SCOPE_ORDER[(SCOPE_ORDER.indexOf(searchScope) + 1) % SCOPE_ORDER.length];
+    setSearchScope(next);
+  };
 
   const setDraftValue = (value: string) => {
     draftRef.current = value;
@@ -52,7 +66,8 @@ export function SearchBar() {
       if (e.defaultPrevented) return;
       if (
         useDriveStore.getState().quickLookId != null ||
-        usePrefsStore.getState().personalizeOpen
+        usePrefsStore.getState().personalizeOpen ||
+        document.querySelector('[role="dialog"]') !== null
       ) {
         return;
       }
@@ -113,18 +128,33 @@ export function SearchBar() {
         className="w-full min-w-0 bg-transparent text-[12.5px] text-ink placeholder:text-ink-muted focus:outline-none"
       />
       {draft ? (
-        <button
-          type="button"
-          aria-label="Effacer la recherche"
-          onClick={() => {
-            if (timerRef.current != null) window.clearTimeout(timerRef.current);
-            setDraftValue('');
-            setLocalFilter('');
-          }}
-          className="text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
-        >
-          <IconX size={13} stroke={1.75} />
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            title="Portée de la recherche (cliquer pour changer)"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={cycleScope}
+            className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border transition-colors cursor-pointer ${
+              searchScope === 'all'
+                ? 'bg-surface border-border-subtle text-ink-muted hover:text-ink'
+                : 'bg-[var(--user-accent)]/15 border-[var(--user-accent)]/40 text-[var(--user-accent)]'
+            }`}
+          >
+            {SCOPE_LABELS[searchScope]}
+          </button>
+          <button
+            type="button"
+            aria-label="Effacer la recherche"
+            onClick={() => {
+              if (timerRef.current != null) window.clearTimeout(timerRef.current);
+              setDraftValue('');
+              setLocalFilter('');
+            }}
+            className="text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
+          >
+            <IconX size={13} stroke={1.75} />
+          </button>
+        </div>
       ) : (
         <kbd className="px-1.5 py-0.5 rounded-full bg-surface border border-border-subtle text-[10px] font-medium text-ink-muted shrink-0">
           Ctrl K

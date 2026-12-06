@@ -11,6 +11,7 @@ import {
 } from '../lib/tauri';
 
 export type NavView = 'drive' | 'recents' | 'favorites' | 'categories' | 'trash' | 'search' | 'storage';
+export type SearchScope = 'all' | 'favorites' | 'trash';
 
 export interface FolderOrigin {
   view: 'favorites' | 'recents' | 'categories' | 'search';
@@ -112,6 +113,7 @@ interface DriveState {
   focusedId: number | null;
   localFilter: string;
   searchQuery: string;
+  searchScope: SearchScope;
   quickLookId: number | null;
   quickLookAdHoc: FileItem | null;
   pickingRandom: boolean;
@@ -160,7 +162,11 @@ interface DriveState {
   optimisticCategory: (fileIds: number[], categoryId: number, assign: boolean) => void;
   optimisticRemove: (fileIds: number[], opts?: { affectsTrash?: boolean; invalidateDestId?: number }) => void;
   updateFileItem: (item: FileItem) => void;
-  applyCachedFolder: (dirId: number, files: FileItem[]) => void;
+  applyCachedFolder: (
+    dirId: number,
+    files: FileItem[],
+    expectedSort?: { sortBy: SortField; sortDir: 'asc' | 'desc' },
+  ) => void;
   applyCachedSpecialView: (key: string, page: PagedFiles) => void;
   failTransfer: (id: string, error: string) => void;
   setSort: (field: SortField, dir?: 'asc' | 'desc') => Promise<void>;
@@ -172,6 +178,7 @@ interface DriveState {
   setViewMode: (mode: 'grid' | 'list') => void;
   setVisibleColumns: (columns: number) => void;
   setLocalFilter: (filter: string) => void;
+  setSearchScope: (scope: SearchScope) => void;
   setApiError: (error: ApiErrorToast) => void;
   clearApiError: () => void;
   selectOnly: (id: number) => void;
@@ -293,6 +300,7 @@ function flushPendingOrientations() {
 }
 
 const batchUploadPaths = new Map<string, string[]>();
+const inFlightVideoOrientations = new Set<number>();
 let viewRequestSeq = 0;
 let isPaginated = false;
 
@@ -329,6 +337,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   focusedId: null,
   localFilter: '',
   searchQuery: '',
+  searchScope: 'all',
   quickLookId: null,
   quickLookAdHoc: null,
   pickingRandom: false,
@@ -418,8 +427,21 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         trashCount: trashCount?.count ?? 0,
       });
       await get().resolveDefaultRoot();
-    } catch {
-      set({ authenticated: false, authChecked: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isAuthErr = /authentication required|unauthorized|\b401\b/i.test(msg);
+      if (isAuthErr) {
+        set({ authenticated: false, authChecked: true });
+      } else {
+        set({
+          authenticated: true,
+          authChecked: true,
+          apiError: {
+            message: `Impossible de joindre kDrive : ${msg}`,
+            retry: () => void get().bootstrap(),
+          },
+        });
+      }
     }
   },
 
@@ -941,8 +963,20 @@ export const useDriveStore = create<DriveState>((set, get) => ({
 
   deleteCategory: async (categoryId) => {
     await api.deleteCategory(categoryId);
+    invalidateMemoryKeys(
+      (k) => k === `category:${categoryId}` || k.startsWith('categories-cross:'),
+    );
+    const stripCat = (list: FileItem[]) =>
+      list.map((f) => ({
+        ...f,
+        categories: f.categories.filter((c) => (c.category_id ?? c.id) !== categoryId),
+      }));
+    patchMemoryCacheFiles(stripCat);
     set((s) => ({
       categories: s.categories.filter((c) => c.id !== categoryId),
+      items: stripCat(s.items),
+      activeCategoryId: s.activeCategoryId === categoryId ? null : s.activeCategoryId,
+      activeCategoryIds: s.activeCategoryIds.filter((id) => id !== categoryId),
     }));
   },
 
@@ -994,7 +1028,14 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           page = await api.listSpecialView('category', activeCategoryId, nextCursor, 1000, false, ob, od);
         }
       } else if (view === 'search' && searchQuery.trim()) {
-        page = await api.searchFiles(searchQuery.trim(), null, nextCursor, 100, types);
+        const scope = get().searchScope;
+        page = await api.searchFiles(
+          searchQuery.trim(),
+          scope === 'all' ? null : scope,
+          nextCursor,
+          100,
+          types,
+        );
       }
       if (reqSeq !== viewRequestSeq) return;
       if (!page) {
@@ -1042,9 +1083,15 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       focusedId: null,
     });
     try {
-      const { fileTypeFilter, videoOrientationFilter } = get();
+      const { fileTypeFilter, videoOrientationFilter, searchScope } = get();
       const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
-      const page = await api.searchFiles(trimmed, null, null, 100, types);
+      const page = await api.searchFiles(
+        trimmed,
+        searchScope === 'all' ? null : searchScope,
+        null,
+        100,
+        types,
+      );
       if (reqSeq !== viewRequestSeq) return;
       set({
         items: page?.files ?? [],
@@ -1170,9 +1217,6 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       for (const id of fileIds) nextSel.delete(id);
       return { items: filterOut(s.items), selectedIds: nextSel };
     });
-    if (opts?.affectsTrash) {
-      void get().refreshTrashCount();
-    }
   },
 
   updateFileItem: (updated) => {
@@ -1186,15 +1230,21 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }));
   },
 
-  applyCachedFolder: (dirId, files) => {
-    const { sortBy, sortDir } = get();
+  applyCachedFolder: (dirId, files, expectedSort) => {
+    const latest = get();
+    const sortBy = expectedSort?.sortBy ?? latest.sortBy;
+    const sortDir = expectedSort?.sortDir ?? latest.sortDir;
     cacheView(`folder:${dirId}:${sortBy}:${sortDir}`, {
       files,
       cursor: null,
       hasMore: false,
     });
-    const latest = get();
-    if (latest.view === 'drive' && latest.breadcrumbs.at(-1)?.id === dirId) {
+    if (
+      latest.view === 'drive' &&
+      latest.breadcrumbs.at(-1)?.id === dirId &&
+      latest.sortBy === sortBy &&
+      latest.sortDir === sortDir
+    ) {
       set({ items: files, loading: false, error: null });
     }
   },
@@ -1334,9 +1384,15 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   resolveVisibleVideoOrientations: async () => {
     const { items, videoOrientations, view } = get();
     const missing = items
-      .filter((i) => classifyFileFilterType(i) === 'video' && !videoOrientations[i.id])
+      .filter(
+        (i) =>
+          classifyFileFilterType(i) === 'video' &&
+          !videoOrientations[i.id] &&
+          !inFlightVideoOrientations.has(i.id),
+      )
       .map((i) => i.id);
     if (missing.length === 0) return;
+    for (const id of missing) inFlightVideoOrientations.add(id);
     try {
       const resolved = await api.getVideoOrientations(missing, view === 'trash');
       if (resolved && Object.keys(resolved).length > 0) {
@@ -1346,6 +1402,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       }
     } catch {
       // ignore transient thumbnail errors
+    } finally {
+      for (const id of missing) inFlightVideoOrientations.delete(id);
     }
   },
 
@@ -1353,6 +1411,13 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   setVisibleColumns: (visibleColumns) =>
     set((s) => (s.visibleColumns === visibleColumns ? s : { visibleColumns })),
   setLocalFilter: (localFilter) => set({ localFilter }),
+  setSearchScope: (searchScope) => {
+    set({ searchScope });
+    const { view, searchQuery } = get();
+    if (view === 'search' && searchQuery.trim()) {
+      void get().runRemoteSearch(searchQuery);
+    }
+  },
   setApiError: (apiError) => set({ apiError }),
   clearApiError: () => set({ apiError: null }),
   selectOnly: (id) => set({ selectedIds: new Set([id]), focusedId: id }),
@@ -1413,6 +1478,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       }
     }
 
+    const reqSeq = viewRequestSeq;
     set({ pickingRandom: true });
     try {
       const apiView = view === 'categories' ? 'category' : view;
@@ -1423,7 +1489,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         activeCategoryId,
         view === 'search' ? searchQuery : null,
       );
-      if (picked) {
+      if (picked && reqSeq === viewRequestSeq) {
         set({ quickLookId: picked.id, quickLookAdHoc: picked });
       }
     } catch {
@@ -1542,6 +1608,14 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         const cur = next[ev.data.id];
         if (cur) next[ev.data.id] = { ...cur, status: 'cancelled' };
       }
+      if (ev.event === 'Completed' || ev.event === 'Failed' || ev.event === 'Cancelled') {
+        const hasRunningInBatch = Object.values(next).some(
+          (t) =>
+            t.status === 'running' &&
+            (t.id === baseId || t.id.startsWith(`${baseId}#`)),
+        );
+        if (!hasRunningInBatch) batchUploadPaths.delete(baseId);
+      }
       return { transfers: next };
     }),
 
@@ -1549,6 +1623,11 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     set((s) => {
       const next = { ...s.transfers };
       delete next[id];
+      const baseId = id.includes('#') ? id.split('#')[0] : id;
+      const hasRemaining = Object.keys(next).some(
+        (k) => k === baseId || k.startsWith(`${baseId}#`),
+      );
+      if (!hasRemaining) batchUploadPaths.delete(baseId);
       return { transfers: next };
     }),
 }));

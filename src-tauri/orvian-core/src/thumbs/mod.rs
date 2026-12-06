@@ -59,6 +59,8 @@ impl RamCache {
     }
 }
 
+const NEGATIVE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub struct ThumbCache {
     disk_dir: PathBuf,
     max_disk_bytes: AtomicU64,
@@ -67,7 +69,7 @@ pub struct ThumbCache {
     client: Arc<KDriveClient>,
     ram: Mutex<RamCache>,
     inflight: Mutex<HashMap<ThumbKey, watch::Sender<bool>>>,
-    missing: Mutex<LruCache<ThumbKey, ()>>,
+    missing: Mutex<LruCache<ThumbKey, std::time::Instant>>,
     semaphore: Arc<Semaphore>,
 }
 
@@ -147,22 +149,34 @@ impl ThumbCache {
             trash,
         };
 
-        if let Some(hit) = self.ram.lock().unwrap().get(&key) {
+        if let Some(hit) = self.ram.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(hit);
         }
 
-        if self.missing.lock().unwrap().get(&key).is_some() {
-            return Err(Self::unavailable());
+        {
+            let mut missing = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ts) = missing.get(&key).copied() {
+                if ts.elapsed() < NEGATIVE_TTL {
+                    return Err(Self::unavailable());
+                }
+                missing.pop(&key);
+            }
         }
 
         let path = self.disk_path(key);
         if let Ok(bytes) = tokio::fs::read(&path).await {
             if bytes.is_empty() {
-                self.missing.lock().unwrap().put(key, ());
+                self.missing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .put(key, std::time::Instant::now());
                 return Err(Self::unavailable());
             }
             let ct = Self::detect_content_type(&bytes);
-            self.ram.lock().unwrap().put(key, (bytes.clone(), ct.clone()));
+            self.ram
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .put(key, (bytes.clone(), ct.clone()));
             return Ok((bytes, ct));
         }
 
@@ -244,7 +258,10 @@ impl ThumbCache {
                 Ok(v) => v,
                 Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
                 Err(e) => {
-                    self.missing.lock().unwrap().put(key, ());
+                    self.missing
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .put(key, std::time::Instant::now());
                     return Err(e);
                 }
             }
@@ -260,7 +277,10 @@ impl ThumbCache {
                     Ok(v) => v,
                     Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
                     Err(e) => {
-                        self.missing.lock().unwrap().put(key, ());
+                        self.missing
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .put(key, std::time::Instant::now());
                         return Err(e);
                     }
                 },
@@ -274,19 +294,32 @@ impl ThumbCache {
                 Ok(v) => v,
                 Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
                 Err(e) => {
-                    self.missing.lock().unwrap().put(key, ());
+                    self.missing
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .put(key, std::time::Instant::now());
                     return Err(e);
                 }
             }
         };
         let (bytes, ct) = fetched;
         let _ = tokio::fs::create_dir_all(&self.disk_dir).await;
+        let prev_len = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
         if tokio::fs::write(&path, &bytes).await.is_ok() {
-            self.disk_bytes
-                .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            let new_len = bytes.len() as u64;
+            if new_len >= prev_len {
+                self.disk_bytes.fetch_add(new_len - prev_len, Ordering::Relaxed);
+            } else {
+                let diff = prev_len - new_len;
+                let cur = self.disk_bytes.load(Ordering::Relaxed);
+                self.disk_bytes.fetch_sub(diff.min(cur), Ordering::Relaxed);
+            }
             self.schedule_disk_eviction();
         }
-        self.ram.lock().unwrap().put(key, (bytes.clone(), ct.clone()));
+        self.ram
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .put(key, (bytes.clone(), ct.clone()));
         Ok((bytes, ct))
     }
 
@@ -322,8 +355,8 @@ impl ThumbCache {
     }
 
     pub fn clear(&self) -> Result<u64, AppError> {
-        self.ram.lock().unwrap().clear();
-        self.missing.lock().unwrap().clear();
+        self.ram.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.missing.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let mut freed = 0u64;
         if let Ok(entries) = std::fs::read_dir(&self.disk_dir) {
             for e in entries.flatten() {

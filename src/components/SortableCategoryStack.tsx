@@ -239,11 +239,19 @@ export function SortableCategoryStack({
 
   useEffect(() => {
     if (!drag) return;
-    const onPointerMove = (e: PointerEvent) => {
-      setDrag((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
+    let rafId = 0;
+    let pendingPt: { x: number; y: number } | null = null;
+    let dirtyOrderIds: number[] | null = null;
+
+    const flush = () => {
+      rafId = 0;
+      const pt = pendingPt;
+      pendingPt = null;
+      if (!pt) return;
+      setDrag((prev) => (prev ? { ...prev, x: pt.x, y: pt.y } : null));
       const activeId = dragIdRef.current;
       if (activeId == null) return;
-      const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const el = document.elementFromPoint(pt.x, pt.y) as HTMLElement | null;
       const targetCard = el?.closest('[data-cat-id]') as HTMLElement | null;
       if (!targetCard) return;
       const targetId = Number(targetCard.getAttribute('data-cat-id'));
@@ -257,10 +265,27 @@ export function SortableCategoryStack({
       const next = [...list];
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
-      commitCustomOrder(next);
+      const ids = next.map((c) => c.id);
+      dirtyOrderIds = ids;
+      setOrderIds(ids);
+      setSortMode('custom');
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      pendingPt = { x: e.clientX, y: e.clientY };
+      if (!rafId) rafId = requestAnimationFrame(flush);
     };
 
     const onPointerUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (dirtyOrderIds) {
+        writeJson(ORDER_STORAGE_KEY, dirtyOrderIds);
+        writeJson(SORT_STORAGE_KEY, 'custom');
+        dirtyOrderIds = null;
+      }
       dragIdRef.current = null;
       setDrag(null);
     };
@@ -269,6 +294,7 @@ export function SortableCategoryStack({
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);

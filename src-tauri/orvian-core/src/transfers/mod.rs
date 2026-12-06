@@ -144,11 +144,55 @@ pub fn should_use_session_upload(size: u64) -> bool {
 }
 
 pub fn sanitize_filename(name: &str) -> String {
-    Path::new(name)
+    let base = Path::new(name)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("download")
-        .to_string()
+        .unwrap_or("download");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches('.');
+    if trimmed.is_empty() {
+        return "download".to_string();
+    }
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let is_reserved = matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    }
 }
 
 pub struct TransferManager {
@@ -166,16 +210,27 @@ impl TransferManager {
 
     fn register(&self, id: &str) -> CancellationToken {
         let tok = CancellationToken::new();
-        self.active.lock().unwrap().insert(id.to_string(), tok.clone());
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string(), tok.clone());
         tok
     }
 
     fn unregister(&self, id: &str) {
-        self.active.lock().unwrap().remove(id);
+        self.active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
     }
 
     pub fn cancel(&self, transfer_id: &str) -> bool {
-        if let Some(tok) = self.active.lock().unwrap().get(transfer_id) {
+        if let Some(tok) = self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(transfer_id)
+        {
             tok.cancel();
             true
         } else {
@@ -687,7 +742,8 @@ impl TransferManager {
             let zip_name = if items.len() == 1 {
                 format!("{}.zip", sanitize_filename(&items[0].1))
             } else {
-                format!("orvian-archive-{}.zip", &archive.uuid[..archive.uuid.len().min(8)])
+                let short_id: String = archive.uuid.chars().take(8).collect();
+                format!("orvian-archive-{short_id}.zip")
             };
             (
                 format!("/2/drive/{DRIVE_ID}/files/archives/{}", archive.uuid),
@@ -719,25 +775,48 @@ impl TransferManager {
             local_path: None,
         });
 
+        let stem = Path::new(&out_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("file");
+        let ext = Path::new(&out_name).extension().and_then(|s| s.to_str());
         let mut target_path = dest_dir.join(&out_name);
-        if target_path.exists() {
-            let stem = Path::new(&out_name)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("file");
-            let ext = Path::new(&out_name).extension().and_then(|s| s.to_str());
-            for n in 1..1000 {
-                let candidate = match ext {
-                    Some(e) => dest_dir.join(format!("{stem} ({n}).{e}")),
-                    None => dest_dir.join(format!("{stem} ({n})")),
-                };
-                if !candidate.exists() {
-                    target_path = candidate;
-                    break;
+        let mut file = match tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target_path)
+            .await
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let mut opened = None;
+                for n in 1..1000 {
+                    let candidate = match ext {
+                        Some(e) => dest_dir.join(format!("{stem} ({n}).{e}")),
+                        None => dest_dir.join(format!("{stem} ({n})")),
+                    };
+                    match tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&candidate)
+                        .await
+                    {
+                        Ok(f) => {
+                            target_path = candidate;
+                            opened = Some(f);
+                            break;
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(err) => return Err(AppError::from(err)),
+                    }
+                }
+                match opened {
+                    Some(f) => f,
+                    None => tokio::fs::File::create(&target_path).await?,
                 }
             }
-        }
-        let mut file = tokio::fs::File::create(&target_path).await?;
+            Err(e) => return Err(AppError::from(e)),
+        };
         let mut stream = resp.bytes_stream();
         let mut loaded = 0u64;
         let mut last_emit = std::time::Instant::now();
@@ -873,5 +952,14 @@ mod tests {
         assert!(mgr.cancel("tx-cancel"));
         let res = handle.await.unwrap();
         assert!(matches!(res, Err(AppError::Cancelled)));
+    }
+
+    #[test]
+    fn test_sanitize_filename_windows_and_ntfs() {
+        assert_eq!(sanitize_filename("CON"), "_CON");
+        assert_eq!(sanitize_filename("nul.txt"), "_nul.txt");
+        assert_eq!(sanitize_filename("a<b>c:d\"e|f?g*h.txt"), "a_b_c_d_e_f_g_h.txt");
+        assert_eq!(sanitize_filename("trailing... "), "trailing");
+        assert_eq!(sanitize_filename("../secret.pdf"), "secret.pdf");
     }
 }

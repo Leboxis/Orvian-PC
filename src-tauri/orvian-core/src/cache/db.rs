@@ -374,6 +374,69 @@ impl CacheDb {
             for id in ids {
                 pidx.remove((parent_id, id)).map_err(db_err)?;
             }
+            let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
+            let order_key = format!("dir_order:{parent_id}");
+            meta.remove(order_key.as_str()).map_err(db_err)?;
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn update_files_favorite(&self, file_ids: &[u64], favorite: bool) -> Result<(), AppError> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            for &file_id in file_ids {
+                let existing = files
+                    .get(file_id)
+                    .map_err(db_err)?
+                    .and_then(|v| serde_json::from_str::<FileItem>(v.value()).ok());
+                if let Some(mut item) = existing {
+                    item.is_favorite = favorite;
+                    let json = serde_json::to_string(&item).map_err(db_err)?;
+                    files.insert(file_id, json.as_str()).map_err(db_err)?;
+                }
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn update_files_category(
+        &self,
+        file_ids: &[u64],
+        cat_id: u64,
+        assign: bool,
+    ) -> Result<(), AppError> {
+        if file_ids.is_empty() {
+            return Ok(());
+        }
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            for &file_id in file_ids {
+                let existing = files
+                    .get(file_id)
+                    .map_err(db_err)?
+                    .and_then(|v| serde_json::from_str::<FileItem>(v.value()).ok());
+                if let Some(mut item) = existing {
+                    if assign {
+                        if !item.categories.iter().any(|c| c.resolved_id() == Some(cat_id)) {
+                            item.categories.push(FileCategoryRef {
+                                category_id: Some(cat_id),
+                                id: Some(cat_id),
+                            });
+                        }
+                    } else {
+                        item.categories.retain(|c| c.resolved_id() != Some(cat_id));
+                    }
+                    let json = serde_json::to_string(&item).map_err(db_err)?;
+                    files.insert(file_id, json.as_str()).map_err(db_err)?;
+                }
+            }
         }
         txn.commit().map_err(db_err)?;
         Ok(())

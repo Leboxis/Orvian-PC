@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   IconAlertTriangle,
   IconCloud,
@@ -235,16 +235,24 @@ export const StorageView = memo(function StorageView() {
   const [selectedCat, setSelectedCat] = useState<string>('all');
   const cacheStats = usePrefsStore((s) => s.cacheStats);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await api.getStorageAnalytics();
-      setData(res);
+      if (mountedRef.current) setData(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mountedRef.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, []);
 

@@ -1,4 +1,4 @@
-import { memo, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useState, type MouseEvent } from 'react';
 import {
   IconFile,
   IconFileCode,
@@ -93,6 +93,11 @@ export const FileCard = memo(function FileCard({
   const [imgLoaded, setImgLoaded] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
+  useEffect(() => {
+    setImgErr(false);
+    setImgLoaded(false);
+  }, [id, hasThumbnail, inTrash]);
+
   const isDir = kind === 'dir';
   const ext = !isDir ? getExtension(name) : '';
   const previewKind = !isDir ? classifyPreview(name) : 'other';
@@ -174,7 +179,7 @@ export const FileCard = memo(function FileCard({
         e.preventDefault();
         onContextMenu(id, e);
       }}
-      className={`group gpu-layer overflow-hidden rounded-[14px] bg-surface border flex flex-col transition-[background-color,border-color,transform] duration-120 active:scale-[0.98] cursor-pointer outline-none ${
+      className={`group overflow-hidden rounded-[14px] bg-surface border flex flex-col transition-[background-color,border-color,transform] duration-120 active:scale-[0.98] cursor-pointer outline-none ${
         dragOver
           ? 'border-[var(--user-accent)] bg-surface-active'
           : selected

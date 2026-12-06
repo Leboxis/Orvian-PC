@@ -79,12 +79,17 @@ fn allowed_cors_origin(headers: &HeaderMap) -> Option<HeaderValue> {
     let origin = headers.get("origin")?.to_str().ok()?;
     let allowed = matches!(
         origin,
-        "http://tauri.localhost"
-            | "https://tauri.localhost"
-            | "tauri://localhost"
-            | "http://localhost:5173"
-            | "http://127.0.0.1:5173"
-    );
+        "http://tauri.localhost" | "https://tauri.localhost" | "tauri://localhost"
+    ) || {
+        #[cfg(debug_assertions)]
+        {
+            matches!(origin, "http://localhost:5173" | "http://127.0.0.1:5173")
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            false
+        }
+    };
     allowed.then(|| HeaderValue::from_str(origin).ok()).flatten()
 }
 

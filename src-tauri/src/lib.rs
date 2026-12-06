@@ -49,31 +49,37 @@ pub fn run() {
                     }
                 }
                 let Some(fid) = file_id else {
-                    let resp = tauri::http::Response::builder()
-                        .status(400)
-                        .body(Vec::new())
-                        .unwrap();
-                    responder.respond(resp);
+                    if let Ok(resp) = tauri::http::Response::builder().status(400).body(Vec::new()) {
+                        responder.respond(resp);
+                    }
                     return;
                 };
                 let state = app.state::<AppState>();
                 match state.thumbs.get_or_fetch_ex(fid, w, h, hd, trash).await {
                     Ok((bytes, ct)) => {
-                        let resp = tauri::http::Response::builder()
+                        let safe_ct = if ct.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+                            ct.as_str()
+                        } else {
+                            "application/octet-stream"
+                        };
+                        #[cfg(debug_assertions)]
+                        let cors = "*";
+                        #[cfg(not(debug_assertions))]
+                        let cors = "http://tauri.localhost";
+                        if let Ok(resp) = tauri::http::Response::builder()
                             .status(200)
-                            .header("Content-Type", ct)
-                            .header("Access-Control-Allow-Origin", "*")
+                            .header("Content-Type", safe_ct)
+                            .header("Access-Control-Allow-Origin", cors)
                             .header("Cache-Control", "public, max-age=86400")
                             .body(bytes)
-                            .unwrap();
-                        responder.respond(resp);
+                        {
+                            responder.respond(resp);
+                        }
                     }
                     Err(_) => {
-                        let resp = tauri::http::Response::builder()
-                            .status(404)
-                            .body(Vec::new())
-                            .unwrap();
-                        responder.respond(resp);
+                        if let Ok(resp) = tauri::http::Response::builder().status(404).body(Vec::new()) {
+                            responder.respond(resp);
+                        }
                     }
                 }
             });

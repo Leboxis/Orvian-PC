@@ -18,8 +18,15 @@ export function ConfirmTrashModal({
   useEffect(() => {
     if (items.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
-      if (e.key === 'Enter') onConfirm();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onCancel();
+      } else if (e.key === 'Enter') {
+        const target = e.target as HTMLElement | null;
+        if (target instanceof HTMLButtonElement) return;
+        e.preventDefault();
+        onConfirm();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);

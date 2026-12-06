@@ -142,6 +142,8 @@ export function VideoPlayer({
     [activeSrc],
   );
 
+  const [probeRetryTick, setProbeRetryTick] = useState(0);
+
   useEffect(() => {
     if (!probeUrl || probedRef.current === probeUrl) return;
     probedRef.current = probeUrl;
@@ -165,11 +167,12 @@ export function VideoPlayer({
       cancelled = true;
       controller.abort();
     };
-  }, [probeUrl]);
+  }, [probeUrl, probeRetryTick]);
 
   const retryPlayback = useCallback(() => {
     setPlaybackError(null);
     probedRef.current = null;
+    setProbeRetryTick((t) => t + 1);
     const v = videoRef.current;
     if (!v) return;
     v.load();

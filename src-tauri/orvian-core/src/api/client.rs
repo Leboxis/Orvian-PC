@@ -7,8 +7,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_util::io::ReaderStream;
 
 const FILE_WITH_FIELDS: &str = "categories,is_favorite,supported_by";
@@ -83,11 +84,15 @@ fn is_media_file(item: &FileItem) -> bool {
     )
 }
 
+const MAX_SHUFFLE_CACHE_ENTRIES: usize = 16;
+const SHUFFLE_CACHE_TTL: Duration = Duration::from_secs(300);
+
 pub struct KDriveClient {
     base_url: String,
     http: Client,
     token: RwLock<Option<String>>,
-    shuffle_cache: std::sync::Mutex<HashMap<String, Arc<Vec<FileItem>>>>,
+    preferred_page_limit: AtomicU32,
+    shuffle_cache: std::sync::Mutex<HashMap<String, (Instant, Arc<Vec<FileItem>>)>>,
 }
 
 const URL_PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
@@ -99,9 +104,12 @@ const URL_PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALP
 impl KDriveClient {
     pub fn new(base_url: String, token: Option<String>) -> Result<Self, AppError> {
         let http = Client::builder()
+            .user_agent("Orvian/0.1")
             .gzip(true)
             .brotli(true)
             .pool_max_idle_per_host(12)
+            .tcp_keepalive(Duration::from_secs(30))
+            .http2_keep_alive_interval(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(15))
             // Per-read watchdog: a stalled connection fails instead of hanging forever,
             // while long but active uploads/downloads keep streaming.
@@ -111,6 +119,7 @@ impl KDriveClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             http,
             token: RwLock::new(token),
+            preferred_page_limit: AtomicU32::new(1000),
             shuffle_cache: std::sync::Mutex::new(HashMap::new()),
         })
     }
@@ -138,6 +147,45 @@ impl KDriveClient {
         let tok = self.token().ok_or(AppError::AuthRequired)?;
         let url = format!("{}{}", self.base_url, path);
         Ok(self.http.request(method, url).bearer_auth(tok))
+    }
+
+    async fn send_with_retry<F>(&self, build: F) -> Result<Response, AppError>
+    where
+        F: Fn() -> Result<RequestBuilder, AppError>,
+    {
+        const MAX_RETRIES: u32 = 3;
+        let mut attempt = 0u32;
+        loop {
+            let req = build()?;
+            match req.send().await {
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    if matches!(status, 429 | 502 | 503 | 504) && attempt < MAX_RETRIES {
+                        let retry_after = resp
+                            .headers()
+                            .get("retry-after")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .map(|secs| Duration::from_secs(secs.min(15)));
+                        let backoff = retry_after.unwrap_or_else(|| {
+                            let base_ms = 300u64.saturating_mul(1u64 << attempt);
+                            let jitter_ms = (attempt as u64 * 73 + 41) % 150;
+                            Duration::from_millis(base_ms + jitter_ms)
+                        });
+                        attempt += 1;
+                        tokio::time::sleep(backoff).await;
+                        continue;
+                    }
+                    return Ok(resp);
+                }
+                Err(e) if (e.is_timeout() || e.is_connect()) && attempt < MAX_RETRIES => {
+                    let base_ms = 300u64.saturating_mul(1u64 << attempt);
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(base_ms)).await;
+                }
+                Err(e) => return Err(AppError::from(e)),
+            }
+        }
     }
 
     async fn parse_envelope<T: DeserializeOwned>(
@@ -270,27 +318,32 @@ impl KDriveClient {
         order_by: &str,
         order_dir: &str,
     ) -> Result<PagedFiles, AppError> {
-        let mut active_limit = limit;
+        let mut active_limit = limit.min(self.preferred_page_limit.load(Ordering::Relaxed));
         loop {
-            let mut req = self
-                .authed(
-                    Method::GET,
-                    &format!("/3/drive/{DRIVE_ID}/files/{dir_id}/files"),
-                )?
-                .query(&[
-                    ("with", FILE_WITH_FIELDS),
-                    ("limit", &active_limit.to_string()),
-                ]);
-            if !order_by.is_empty() && order_by != "default" {
-                req = req.query(&[
-                    ("order_by[]", order_by),
-                    (&format!("order_for[{order_by}]"), order_dir),
-                ]);
-            }
-            if let Some(c) = cursor {
-                req = req.query(&[("cursor", c)]);
-            }
-            match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
+            let resp = self
+                .send_with_retry(|| {
+                    let mut req = self
+                        .authed(
+                            Method::GET,
+                            &format!("/3/drive/{DRIVE_ID}/files/{dir_id}/files"),
+                        )?
+                        .query(&[
+                            ("with", FILE_WITH_FIELDS),
+                            ("limit", &active_limit.to_string()),
+                        ]);
+                    if !order_by.is_empty() && order_by != "default" {
+                        req = req.query(&[
+                            ("order_by[]", order_by),
+                            (&format!("order_for[{order_by}]"), order_dir),
+                        ]);
+                    }
+                    if let Some(c) = cursor {
+                        req = req.query(&[("cursor", c)]);
+                    }
+                    Ok(req)
+                })
+                .await?;
+            match self.parse_envelope::<Vec<FileItem>>(resp).await {
                 Ok((mut files, next_cursor, has_more)) => {
                     normalize_items(&mut files);
                     return Ok(PagedFiles {
@@ -302,6 +355,7 @@ impl KDriveClient {
                 Err(AppError::Api {
                     status: 400 | 422, ..
                 }) if active_limit > 200 => {
+                    self.preferred_page_limit.store(200, Ordering::Relaxed);
                     active_limit = 200;
                 }
                 Err(e) => return Err(e),
@@ -315,17 +369,22 @@ impl KDriveClient {
         cursor: Option<&str>,
         limit: u32,
     ) -> Result<PagedFiles, AppError> {
-        let mut req = self
-            .authed(
-                Method::GET,
-                &format!("/3/drive/{DRIVE_ID}/files/{dir_id}/files"),
-            )?
-            .query(&[("limit", &limit.to_string())]);
-        if let Some(c) = cursor {
-            req = req.query(&[("cursor", c)]);
-        }
+        let resp = self
+            .send_with_retry(|| {
+                let mut req = self
+                    .authed(
+                        Method::GET,
+                        &format!("/3/drive/{DRIVE_ID}/files/{dir_id}/files"),
+                    )?
+                    .query(&[("with", "supported_by"), ("limit", &limit.to_string())]);
+                if let Some(c) = cursor {
+                    req = req.query(&[("cursor", c)]);
+                }
+                Ok(req)
+            })
+            .await?;
         let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
-            self.parse_envelope(req.send().await?).await?;
+            self.parse_envelope(resp).await?;
         normalize_items(&mut files);
         Ok(PagedFiles {
             files,
@@ -425,21 +484,26 @@ impl KDriveClient {
 
                 for _ in 0..3 {
                     let probe = (capped * 2).clamp(50, 100);
-                    let mut req = self
-                        .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/activities"))?
-                        .query(&[
-                            ("limit", probe.to_string()),
-                            ("depth", "unlimited".to_string()),
-                            ("order_by", "created_at".to_string()),
-                            ("order", "desc".to_string()),
-                            ("with", "file,file.categories".to_string()),
-                            ("actions[]", "file_create".to_string()),
-                        ]);
-                    if let Some(ref c) = cur {
-                        req = req.query(&[("cursor", c.as_str())]);
-                    }
+                    let resp = self
+                        .send_with_retry(|| {
+                            let mut req = self
+                                .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/activities"))?
+                                .query(&[
+                                    ("limit", probe.to_string()),
+                                    ("depth", "unlimited".to_string()),
+                                    ("order_by", "created_at".to_string()),
+                                    ("order", "desc".to_string()),
+                                    ("with", "file,file.categories".to_string()),
+                                    ("actions[]", "file_create".to_string()),
+                                ]);
+                            if let Some(ref c) = cur {
+                                req = req.query(&[("cursor", c.as_str())]);
+                            }
+                            Ok(req)
+                        })
+                        .await?;
                     let (entries, next_cur, more): (Vec<ActivityFileEntry>, _, _) =
-                        self.parse_envelope(req.send().await?).await?;
+                        self.parse_envelope(resp).await?;
                     cur = next_cur;
                     has_more = more;
 
@@ -1625,17 +1689,18 @@ impl KDriveClient {
             query.unwrap_or("")
         );
 
-        let cached = self
-            .shuffle_cache
-            .lock()
-            .ok()
-            .and_then(|guard| guard.get(&cache_key).cloned());
+        let cached = self.shuffle_cache.lock().ok().and_then(|mut guard| {
+            let now = Instant::now();
+            guard.retain(|_, (ts, _)| now.duration_since(*ts) < SHUFFLE_CACHE_TTL);
+            guard.get(&cache_key).map(|(_, items)| Arc::clone(items))
+        });
         if let Some(items) = cached {
             return Ok(pick_random_from(items));
         }
 
+        let initial_limit = self.preferred_page_limit.load(Ordering::Relaxed);
         let all = match self
-            .fetch_shuffle_pages(view, dir_id, category_id, query, 1000)
+            .fetch_shuffle_pages(view, dir_id, category_id, query, initial_limit)
             .await
         {
             Ok(files) => files,
@@ -1643,7 +1708,8 @@ impl KDriveClient {
                 status: 400 | 422,
                 description,
                 code,
-            }) => {
+            }) if initial_limit > 200 => {
+                self.preferred_page_limit.store(200, Ordering::Relaxed);
                 eprintln!(
                     "shuffle: limit=1000 rejected by API (code {code}: {description}), falling back to limit=200"
                 );
@@ -1655,7 +1721,16 @@ impl KDriveClient {
 
         let shared = Arc::new(all);
         if let Ok(mut guard) = self.shuffle_cache.lock() {
-            guard.insert(cache_key, Arc::clone(&shared));
+            if guard.len() >= MAX_SHUFFLE_CACHE_ENTRIES {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, (ts, _))| *ts)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                }
+            }
+            guard.insert(cache_key, (Instant::now(), Arc::clone(&shared)));
         }
         Ok(pick_random_from(shared))
     }

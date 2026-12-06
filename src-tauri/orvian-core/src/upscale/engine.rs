@@ -85,6 +85,8 @@ impl Upscaler {
         let _ = std::fs::create_dir_all(&models_dir);
         let http = reqwest::Client::builder()
             .user_agent("Orvian/0.1")
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(60))
             .build()
             .unwrap_or_default();
         Self {
@@ -224,16 +226,19 @@ impl Upscaler {
                     }
                 };
 
-                let out_vec = match run_tile(&mut cached.session, input_data.clone()) {
-                    Ok(v) => v,
-                    Err(_) if cached.backend != "CPU" => {
-                        let cpu = load_cpu_session(&model_path)?;
-                        cached.session = cpu.session;
-                        cached.backend = cpu.backend;
-                        backend = cached.backend.clone();
-                        run_tile(&mut cached.session, input_data)?
+                let out_vec = if cached.backend == "CPU" {
+                    run_tile(&mut cached.session, input_data)?
+                } else {
+                    match run_tile(&mut cached.session, input_data.clone()) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            let cpu = load_cpu_session(&model_path)?;
+                            cached.session = cpu.session;
+                            cached.backend = cpu.backend;
+                            backend = cached.backend.clone();
+                            run_tile(&mut cached.session, input_data)?
+                        }
                     }
-                    Err(e) => return Err(e),
                 };
 
                 acc.blend_tile(tile, factor, OVERLAP, &out_vec);

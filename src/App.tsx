@@ -12,15 +12,21 @@ import { FileList } from './components/FileList';
 import { FileUploadOverlay } from './components/FileUploadOverlay';
 import { FolderColorModal } from './components/FolderColorModal';
 import { FolderPickerModal } from './components/FolderPickerModal';
-import { PersonalizeDrawer } from './components/PersonalizeDrawer';
 import { PromptModal } from './components/PromptModal';
 
+const PersonalizeDrawer = lazy(() =>
+  import('./components/PersonalizeDrawer').then((m) => ({ default: m.PersonalizeDrawer })),
+);
 const QuickLookModal = lazy(() =>
   import('./components/QuickLookModal').then((m) => ({ default: m.QuickLookModal })),
 );
+const SortableCategoryStack = lazy(() =>
+  import('./components/SortableCategoryStack').then((m) => ({ default: m.SortableCategoryStack })),
+);
+const StorageView = lazy(() =>
+  import('./components/StorageView').then((m) => ({ default: m.StorageView })),
+);
 import { Sidebar } from './components/Sidebar';
-import { SortableCategoryStack } from './components/SortableCategoryStack';
-import { StorageView } from './components/StorageView';
 import { SubHeaderBar } from './components/SubHeaderBar';
 import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
@@ -207,6 +213,18 @@ export default function App() {
   const reducedMotion = useReducedMotion();
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
+
+  useEffect(() => {
+    if (!confirmEmptyTrash) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !emptyingTrash) {
+        e.preventDefault();
+        setConfirmEmptyTrash(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmEmptyTrash, emptyingTrash]);
   const [promptModal, setPromptModal] = useState<
     | { mode: 'new-folder' }
     | { mode: 'rename'; item: { id: number; name: string } }
@@ -226,7 +244,10 @@ export default function App() {
     items: { id: number; name: string }[];
     permanent: boolean;
   }>({ items: [], permanent: false });
-  const [moveModalIds, setMoveModalIds] = useState<number[]>([]);
+  const [folderPicker, setFolderPicker] = useState<{
+    mode: 'move' | 'copy';
+    ids: number[];
+  } | null>(null);
   const [colorModalFolder, setColorModalFolder] = useState<{
     id: number;
     name: string;
@@ -339,13 +360,12 @@ export default function App() {
       const st = useDriveStore.getState();
       const curDir = st.breadcrumbs.at(-1)?.id ?? 1;
       if (st.view === 'drive' && ev.payload === curDir) {
-        // The backend already refreshed its cache: read it locally instead of
-        // firing a second network request, and never overwrite a newer folder.
+        const expectedSort = { sortBy: st.sortBy, sortDir: st.sortDir };
         void api
           .getCachedFolder(curDir, st.sortBy, st.sortDir)
           .then((page) => {
             if (page?.files) {
-              useDriveStore.getState().applyCachedFolder(curDir, page.files);
+              useDriveStore.getState().applyCachedFolder(curDir, page.files, expectedSort);
             }
           })
           .catch(() => {});
@@ -572,7 +592,7 @@ export default function App() {
   const modalOpen =
     quickLookId != null ||
     pendingTrash.items.length > 0 ||
-    moveModalIds.length > 0 ||
+    folderPicker !== null ||
     colorModalFolder !== null ||
     confirmEmptyTrash ||
     promptModal !== null ||
@@ -705,25 +725,31 @@ export default function App() {
         <Sidebar onNewFolder={handleNewFolder} />
         <div className="flex-1 flex flex-col min-w-0 bg-canvas relative">
           <Topbar />
-          {view !== 'storage' && <SubHeaderBar onEmptyTrash={handleOpenEmptyTrash} />}
+          {view !== 'storage' && (
+            <SubHeaderBar onEmptyTrash={handleOpenEmptyTrash} visibleCount={visibleItems.length} />
+          )}
           <main className="flex-1 min-h-0 overflow-hidden px-6 pb-4">
             {view === 'storage' ? (
-              <StorageView />
+              <Suspense fallback={null}>
+                <StorageView />
+              </Suspense>
             ) : view === 'categories' && activeCategoryId == null && activeCategoryIds.length === 0 ? (
-              <SortableCategoryStack
-                categories={categories}
-                onOpenCategory={(id) => void openSpecialView('categories', id)}
-                onOpenCrossCategories={(ids) => void openCrossCategories(ids)}
-                onCreateCategory={async (name, color) => {
-                  await createCategory(name, color);
-                }}
-                onUpdateCategory={async (id, name, color) => {
-                  await updateCategory(id, name, color);
-                }}
-                onDeleteCategory={async (id) => {
-                  await deleteCategory(id);
-                }}
-              />
+              <Suspense fallback={null}>
+                <SortableCategoryStack
+                  categories={categories}
+                  onOpenCategory={(id) => void openSpecialView('categories', id)}
+                  onOpenCrossCategories={(ids) => void openCrossCategories(ids)}
+                  onCreateCategory={async (name, color) => {
+                    await createCategory(name, color);
+                  }}
+                  onUpdateCategory={async (id, name, color) => {
+                    await updateCategory(id, name, color);
+                  }}
+                  onDeleteCategory={async (id) => {
+                    await deleteCategory(id);
+                  }}
+                />
+              </Suspense>
             ) : viewMode === 'grid' ? (
               <FileGrid
                 items={visibleItems}
@@ -742,6 +768,7 @@ export default function App() {
             ) : (
               <FileList
                 items={visibleItems}
+                inTrash={view === 'trash'}
                 scrollKey={activeScrollKey}
                 error={error}
                 onRetry={handleRetryCurrent}
@@ -758,7 +785,7 @@ export default function App() {
       </div>
 
       {authenticated && (
-        <UploadFab onImport={() => void handleImport()} reducedMotion={Boolean(reducedMotion)} />
+        <UploadFab onImport={handleImport} reducedMotion={Boolean(reducedMotion)} />
       )}
 
       <AnimatePresence>
@@ -793,7 +820,11 @@ export default function App() {
         onClear={() => useDriveStore.getState().clearSelection()}
         onMove={() => {
           const ids = selectedTargets((i) => i.id);
-          if (ids.length > 0) setMoveModalIds(ids);
+          if (ids.length > 0) setFolderPicker({ mode: 'move', ids });
+        }}
+        onCopy={() => {
+          const ids = selectedTargets((i) => i.id);
+          if (ids.length > 0) setFolderPicker({ mode: 'copy', ids });
         }}
         onDuplicate={() => {
           const ids = selectedTargets((i) => i.id);
@@ -871,7 +902,9 @@ export default function App() {
       </Suspense>
       <TransferPill />
       <UpdateToast />
-      <PersonalizeDrawer />
+      <Suspense fallback={null}>
+        <PersonalizeDrawer />
+      </Suspense>
       <ConfirmTrashModal
         items={pendingTrash.items}
         permanent={pendingTrash.permanent}
@@ -1038,7 +1071,15 @@ export default function App() {
               sel.size > 1 && sel.has(ctxMenu.item.id)
                 ? selectedTargets((i) => i.id)
                 : [ctxMenu.item.id];
-            setMoveModalIds(ids);
+            setFolderPicker({ mode: 'move', ids });
+          }}
+          onCopy={() => {
+            const sel = useDriveStore.getState().selectedIds;
+            const ids =
+              sel.size > 1 && sel.has(ctxMenu.item.id)
+                ? selectedTargets((i) => i.id)
+                : [ctxMenu.item.id];
+            setFolderPicker({ mode: 'copy', ids });
           }}
           onDuplicate={() => {
             const sel = useDriveStore.getState().selectedIds;
@@ -1058,7 +1099,10 @@ export default function App() {
           onToggleFavorite={() => {
             const sel = useDriveStore.getState().selectedIds;
             const nextFav = !ctxMenu.item.is_favorite;
-            const ids = sel.size > 1 ? selectedTargets((i) => i.id) : [ctxMenu.item.id];
+            const ids =
+              sel.size > 1 && sel.has(ctxMenu.item.id)
+                ? selectedTargets((i) => i.id)
+                : [ctxMenu.item.id];
             useDriveStore.getState().optimisticFavorite(ids, nextFav);
             const run = () => {
               const req =
@@ -1078,7 +1122,10 @@ export default function App() {
           }}
           onToggleCategory={(catId, assign) => {
             const sel = useDriveStore.getState().selectedIds;
-            const ids = sel.size > 1 ? selectedTargets((i) => i.id) : [ctxMenu.item.id];
+            const ids =
+              sel.size > 1 && sel.has(ctxMenu.item.id)
+                ? selectedTargets((i) => i.id)
+                : [ctxMenu.item.id];
             useDriveStore.getState().optimisticCategory(ids, catId, assign);
             const run = () => {
               const req =
@@ -1106,7 +1153,7 @@ export default function App() {
           onRestore={() => {
             const sel = useDriveStore.getState().selectedIds;
             const targets =
-              sel.size > 1
+              sel.size > 1 && sel.has(ctxMenu.item.id)
                 ? selectedTargets((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id])
                 : ([[ctxMenu.item.id, ctxMenu.item.parent_id ?? rootFolder.id]] as [
                     number,
@@ -1135,7 +1182,7 @@ export default function App() {
           onPermanentDelete={() => {
             const sel = useDriveStore.getState().selectedIds;
             const targets =
-              sel.size > 1
+              sel.size > 1 && sel.has(ctxMenu.item.id)
                 ? selectedTargets((i) => ({ id: i.id, name: i.name }))
                 : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
             setPendingTrash({ items: targets, permanent: true });
@@ -1143,7 +1190,7 @@ export default function App() {
           onTrash={() => {
             const sel = useDriveStore.getState().selectedIds;
             const targets =
-              sel.size > 1
+              sel.size > 1 && sel.has(ctxMenu.item.id)
                 ? selectedTargets((i) => ({ id: i.id, name: i.name }))
                 : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
             setPendingTrash({ items: targets, permanent: false });
@@ -1176,6 +1223,7 @@ export default function App() {
               useDriveStore.getState().setApiError({
                 message: `Impossible de créer le dossier : ${toErrorMessage(err)}`,
               });
+              throw err;
             }
           } else {
             const target = promptModal.item;
@@ -1196,17 +1244,36 @@ export default function App() {
       />
 
       <FolderPickerModal
-        open={moveModalIds.length > 0}
-        itemCount={moveModalIds.length}
-        excludedIds={moveModalIds}
+        open={folderPicker !== null && folderPicker.ids.length > 0}
+        mode={folderPicker?.mode ?? 'move'}
+        itemCount={folderPicker?.ids.length ?? 0}
+        excludedIds={folderPicker?.mode === 'move' ? folderPicker.ids : []}
         rootFolder={rootFolder}
-        onCancel={() => setMoveModalIds([])}
+        onCancel={() => setFolderPicker(null)}
         onConfirm={async (destDirId) => {
-          const ids = moveModalIds.filter((id) => id !== destDirId);
-          setMoveModalIds([]);
+          if (!folderPicker) return;
+          const { mode, ids: rawIds } = folderPicker;
+          setFolderPicker(null);
+          const ids = mode === 'move' ? rawIds.filter((id) => id !== destDirId) : rawIds;
           if (ids.length === 0) return;
           const st = useDriveStore.getState();
           const curDirId = st.view === 'drive' ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id) : null;
+          if (mode === 'copy') {
+            try {
+              const res = await api.copyItems(ids, destDirId);
+              if (res?.failed?.length) {
+                useDriveStore.getState().setApiError({
+                  message: `Certains éléments n'ont pas pu être copiés.`,
+                });
+              }
+              await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
+            } catch (err) {
+              useDriveStore.getState().setApiError({
+                message: `Impossible de copier : ${toErrorMessage(err)}`,
+              });
+            }
+            return;
+          }
           if (curDirId === destDirId) return;
           st.optimisticRemove(ids, { invalidateDestId: destDirId });
           try {

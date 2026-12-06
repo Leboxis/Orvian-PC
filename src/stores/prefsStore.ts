@@ -44,8 +44,14 @@ export function applyThemeAndAccent(prefs: UserPreferences) {
   root.classList.toggle('dark', resolved === 'dark');
   root.style.setProperty('--user-accent', prefs.accent || '#FF007A');
   root.style.setProperty('--grid-card-min', `${prefs.card_width}px`);
-  window.setTimeout(() => root.classList.remove('theme-transition'), 260);
+  if (themeTransitionTimer != null) window.clearTimeout(themeTransitionTimer);
+  themeTransitionTimer = window.setTimeout(() => {
+    themeTransitionTimer = null;
+    root.classList.remove('theme-transition');
+  }, 260);
 }
+
+let themeTransitionTimer: number | null = null;
 
 interface PrefsState {
   prefs: UserPreferences;
