@@ -21,6 +21,7 @@ export const Topbar = memo(function Topbar() {
   );
   const searchQuery = useDriveStore((s) => s.searchQuery);
   const searchScope = useDriveStore((s) => s.searchScope);
+  const searchDirectoryName = useDriveStore((s) => s.searchDirectoryName);
   const clearSearch = useDriveStore((s) => s.clearSearch);
   const navigateBreadcrumb = useDriveStore((s) => s.navigateBreadcrumb);
   const navigateTrashBreadcrumb = useDriveStore((s) => s.navigateTrashBreadcrumb);
@@ -30,11 +31,13 @@ export const Topbar = memo(function Topbar() {
   const rootFolder = useDriveStore((s) => s.rootFolder);
 
   const searchTitle =
-    searchScope === 'favorites'
-      ? `Recherche (Favoris) : ${searchQuery}`
-      : searchScope === 'trash'
-        ? `Recherche (Corbeille) : ${searchQuery}`
-        : `Recherche : ${searchQuery}`;
+    searchScope === 'folder' && searchDirectoryName
+      ? `Recherche (${searchDirectoryName}) : ${searchQuery}`
+      : searchScope === 'favorites'
+        ? `Recherche (Favoris) : ${searchQuery}`
+        : searchScope === 'trash'
+          ? `Recherche (Corbeille) : ${searchQuery}`
+          : `Recherche (Drive) : ${searchQuery}`;
 
   const viewLabels: Record<string, string> = {
     recents: 'Récents',

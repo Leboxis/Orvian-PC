@@ -1,26 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
-import { IconSearch, IconX } from '@tabler/icons-react';
+import { IconFolder, IconSearch, IconWorld, IconX } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 import { useDriveStore, type SearchScope } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
 
-const SCOPE_LABELS: Record<SearchScope, string> = {
-  all: 'Drive',
-  favorites: 'Favoris',
-  trash: 'Corbeille',
-};
-const SCOPE_ORDER: SearchScope[] = ['all', 'favorites', 'trash'];
-
 /**
- * ReactFrame-style sleek expandable top search bar adapted to precision-product-ui.
- * Filters the current folder live and runs global kDrive search on Enter.
+ * Expandable top search bar with explicit Folder vs Entire Drive scope toggle.
+ * Runs live kDrive search automatically in Drive/subfolder scope and filters locally in root/folder mode.
  */
 export function SearchBar() {
   const inputRef = useRef<HTMLInputElement>(null);
   const timerRef = useRef<number | null>(null);
+  const remoteTimerRef = useRef<number | null>(null);
   const draftRef = useRef('');
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState('');
+  const view = useDriveStore((s) => s.view);
+  const searchOrigin = useDriveStore((s) => s.searchOrigin);
   const localFilter = useDriveStore((s) => s.localFilter);
   const setLocalFilter = useDriveStore((s) => s.setLocalFilter);
   const runRemoteSearch = useDriveStore((s) => s.runRemoteSearch);
@@ -28,39 +24,71 @@ export function SearchBar() {
   const setSearchScope = useDriveStore((s) => s.setSearchScope);
   const clearSearch = useDriveStore((s) => s.clearSearch);
 
-  const cycleScope = () => {
-    const next = SCOPE_ORDER[(SCOPE_ORDER.indexOf(searchScope) + 1) % SCOPE_ORDER.length];
-    setSearchScope(next);
-  };
+  const effectiveView = view === 'search' ? (searchOrigin?.view ?? 'drive') : view;
+  const folderLabel =
+    effectiveView === 'favorites'
+      ? 'Favoris'
+      : effectiveView === 'trash'
+        ? 'Corbeille'
+        : 'Dossier';
+
+  const isFolderScope = searchScope === 'folder';
 
   const setDraftValue = (value: string) => {
     draftRef.current = value;
     setDraft(value);
   };
 
-  const commitFilter = (value: string) => {
-    if (timerRef.current != null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      setLocalFilter(value);
-    }, 150);
-  };
-
-  useEffect(() => {
-    if (localFilter === draftRef.current) return;
+  const clearTimers = () => {
     if (timerRef.current != null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    if (remoteTimerRef.current != null) {
+      window.clearTimeout(remoteTimerRef.current);
+      remoteTimerRef.current = null;
+    }
+  };
+
+  const scheduleSearch = (value: string, scope: SearchScope) => {
+    clearTimers();
+    const trimmed = value.trim();
+    if (!trimmed) {
+      clearSearch();
+      return;
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setLocalFilter(value);
+    }, 150);
+
+    const shouldAutoRemote =
+      scope === 'all' ||
+      scope === 'favorites' ||
+      scope === 'trash' ||
+      (scope === 'folder' &&
+        (effectiveView === 'favorites' ||
+          effectiveView === 'trash' ||
+          (effectiveView === 'drive' &&
+            (useDriveStore.getState().breadcrumbs.at(-1)?.id ??
+              useDriveStore.getState().rootFolder.id) !==
+              useDriveStore.getState().rootFolder.id)));
+
+    if (shouldAutoRemote && trimmed.length >= 2) {
+      remoteTimerRef.current = window.setTimeout(() => {
+        remoteTimerRef.current = null;
+        void runRemoteSearch(trimmed);
+      }, 300);
+    }
+  };
+
+  useEffect(() => {
+    if (localFilter === draftRef.current) return;
+    clearTimers();
     setDraftValue(localFilter);
   }, [localFilter]);
 
-  useEffect(
-    () => () => {
-      if (timerRef.current != null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+  useEffect(() => () => clearTimers(), []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -85,12 +113,21 @@ export function SearchBar() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const selectScope = (next: 'folder' | 'all') => {
+    if (searchScope === next) return;
+    clearTimers();
+    setSearchScope(next);
+    if (draftRef.current.trim()) {
+      setLocalFilter(draftRef.current);
+    }
+  };
+
   return (
     <motion.div
       data-tauri-drag-region="false"
-      animate={{ width: focused || draft ? 390 : 310 }}
+      animate={{ width: focused || draft ? 460 : 390 }}
       transition={{ type: 'spring', stiffness: 440, damping: 34 }}
-      className={`h-8 max-w-full rounded-full px-3.5 flex items-center gap-2 border transition-colors duration-120 ${
+      className={`h-8 max-w-full rounded-full pl-3.5 pr-1.5 flex items-center gap-2 border transition-colors duration-120 ${
         focused
           ? 'bg-surface border-[var(--user-accent)] shadow-[0_0_0_2px_color-mix(in_srgb,var(--user-accent)_18%,transparent)]'
           : 'bg-tray border-border-subtle hover:border-border-default'
@@ -109,58 +146,78 @@ export function SearchBar() {
         onBlur={() => setFocused(false)}
         onChange={(e) => {
           setDraftValue(e.target.value);
-          commitFilter(e.target.value);
+          scheduleSearch(e.target.value, searchScope);
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && draftRef.current.trim()) {
-            if (timerRef.current != null) window.clearTimeout(timerRef.current);
+            clearTimers();
             setLocalFilter(draftRef.current);
             void runRemoteSearch(draftRef.current.trim());
           } else if (e.key === 'Escape') {
             e.preventDefault();
             e.stopPropagation();
-            if (timerRef.current != null) window.clearTimeout(timerRef.current);
+            clearTimers();
             setDraftValue('');
             clearSearch();
             inputRef.current?.blur();
           }
         }}
-        placeholder="Rechercher dans Orvian..."
+        placeholder={
+          isFolderScope ? `Rechercher dans ${folderLabel}...` : 'Rechercher dans tout le Drive...'
+        }
         className="w-full min-w-0 bg-transparent text-[12.5px] text-ink placeholder:text-ink-muted focus:outline-none"
       />
-      {draft ? (
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            title="Portée de la recherche (cliquer pour changer)"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={cycleScope}
-            className={`px-1.5 py-0.5 rounded-full text-[10px] font-medium border transition-colors cursor-pointer ${
-              searchScope === 'all'
-                ? 'bg-surface border-border-subtle text-ink-muted hover:text-ink'
-                : 'bg-[var(--user-accent)]/15 border-[var(--user-accent)]/40 text-[var(--user-accent)]'
-            }`}
-          >
-            {SCOPE_LABELS[searchScope]}
-          </button>
-          <button
-            type="button"
-            aria-label="Effacer la recherche"
-            onClick={() => {
-              if (timerRef.current != null) window.clearTimeout(timerRef.current);
-              setDraftValue('');
-              clearSearch();
-            }}
-            className="text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
-          >
-            <IconX size={13} stroke={1.75} />
-          </button>
-        </div>
-      ) : (
-        <kbd className="px-1.5 py-0.5 rounded-full bg-surface border border-border-subtle text-[10px] font-medium text-ink-muted shrink-0">
-          Ctrl K
-        </kbd>
+      {draft && (
+        <button
+          type="button"
+          aria-label="Effacer la recherche"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            clearTimers();
+            setDraftValue('');
+            clearSearch();
+          }}
+          className="text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0 p-0.5"
+        >
+          <IconX size={13} stroke={1.75} />
+        </button>
       )}
+      <div
+        role="group"
+        aria-label="Portée de la recherche"
+        className="flex items-center p-0.5 rounded-full bg-canvas/80 border border-border-subtle shrink-0"
+      >
+        <button
+          type="button"
+          aria-pressed={isFolderScope}
+          title={`Rechercher uniquement dans ${folderLabel}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => selectScope('folder')}
+          className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
+            isFolderScope
+              ? 'bg-[var(--user-accent)] text-white shadow-xs'
+              : 'text-ink-muted hover:text-ink'
+          }`}
+        >
+          <IconFolder size={11} stroke={1.9} />
+          <span>{folderLabel}</span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={!isFolderScope}
+          title="Rechercher dans tout le Drive"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => selectScope('all')}
+          className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
+            !isFolderScope
+              ? 'bg-[var(--user-accent)] text-white shadow-xs'
+              : 'text-ink-muted hover:text-ink'
+          }`}
+        >
+          <IconWorld size={11} stroke={1.9} />
+          <span>Drive</span>
+        </button>
+      </div>
     </motion.div>
   );
 }

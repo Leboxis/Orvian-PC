@@ -246,6 +246,7 @@ export const api = {
     types?: string[] | null,
     orderBy?: string | null,
     orderDir?: string | null,
+    directoryId?: number | null,
   ) =>
     invoke<PagedFiles>('search_files', {
       query,
@@ -255,6 +256,7 @@ export const api = {
       types: types ?? null,
       orderBy: orderBy ?? null,
       orderDir: orderDir ?? null,
+      directoryId: directoryId ?? null,
     }),
   pickRandomMedia: (
     view: string,

@@ -173,7 +173,12 @@ export default function App() {
   const view = useDriveStore((s) => s.view);
   const searchQuery = useDriveStore((s) => s.searchQuery);
   const searchScope = useDriveStore((s) => s.searchScope);
-  const isTrashContext = view === 'trash' || (view === 'search' && searchScope === 'trash');
+  const searchOrigin = useDriveStore((s) => s.searchOrigin);
+  const searchDirectoryId = useDriveStore((s) => s.searchDirectoryId);
+  const isTrashContext =
+    view === 'trash' ||
+    (view === 'search' &&
+      (searchScope === 'trash' || (searchScope === 'folder' && searchOrigin?.view === 'trash')));
   const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
   const activeCategoryIds = useDriveStore((s) => s.activeCategoryIds);
   const items = useDriveStore((s) => s.items);
@@ -448,7 +453,11 @@ export default function App() {
   const handleOpenItem = useCallback(
     (item: FileItem) => {
       const st = useDriveStore.getState();
-      const inTrashNow = st.view === 'trash' || (st.view === 'search' && st.searchScope === 'trash');
+      const inTrashNow =
+        st.view === 'trash' ||
+        (st.view === 'search' &&
+          (st.searchScope === 'trash' ||
+            (st.searchScope === 'folder' && st.searchOrigin?.view === 'trash')));
       if (item.type === 'dir') {
         if (inTrashNow) {
           void openTrashFolder(item.id, item.name);
@@ -507,7 +516,12 @@ export default function App() {
 
   const handleDropMove = useCallback(async (destDirId: number, draggedId: number | null) => {
     const st = useDriveStore.getState();
-    if (st.view === 'trash' || (st.view === 'search' && st.searchScope === 'trash') || draggedId == null) return;
+    const inTrashNow =
+      st.view === 'trash' ||
+      (st.view === 'search' &&
+        (st.searchScope === 'trash' ||
+          (st.searchScope === 'folder' && st.searchOrigin?.view === 'trash')));
+    if (inTrashNow || draggedId == null) return;
     const base = !st.selectedIds.has(draggedId) ? [draggedId] : Array.from(st.selectedIds);
     const ids = base.filter((id) => id !== destDirId);
     if (ids.length === 0) return;
@@ -553,7 +567,11 @@ export default function App() {
       const st = useDriveStore.getState();
       startOptimisticTransfer(txId, item.name, 'download', {
         fileId: item.id,
-        inTrash: st.view === 'trash' || (st.view === 'search' && st.searchScope === 'trash'),
+        inTrash:
+          st.view === 'trash' ||
+          (st.view === 'search' &&
+            (st.searchScope === 'trash' ||
+              (st.searchScope === 'folder' && st.searchOrigin?.view === 'trash'))),
       });
       void api
         .downloadItems(txId, [[item.id, item.name, item.type === 'dir']], handleTransferEvent)
@@ -696,7 +714,11 @@ export default function App() {
         if (targets.length > 0) {
           setPendingTrash({
             items: targets,
-            permanent: st.view === 'trash' || (st.view === 'search' && store.searchScope === 'trash'),
+            permanent:
+              st.view === 'trash' ||
+              (st.view === 'search' &&
+                (store.searchScope === 'trash' ||
+                  (store.searchScope === 'folder' && store.searchOrigin?.view === 'trash'))),
           });
         }
       }
@@ -720,7 +742,7 @@ export default function App() {
           : view === 'categories' && activeCategoryId != null
             ? `category:${activeCategoryId}`
             : view === 'search'
-              ? `search:${searchScope}:${searchQuery}`
+              ? `search:${searchScope}:${searchDirectoryId ?? ''}:${searchQuery}`
               : view;
 
   return (

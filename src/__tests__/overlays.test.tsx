@@ -128,21 +128,34 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     expect(screen.getByText('updated text')).toBeInTheDocument();
   });
 
-  it('SearchBar in Topbar debounces the local filter and triggers remote search on Enter', () => {
+  it('SearchBar auto-searches Drive on typing, toggles Folder vs Drive scope, and clears cleanly', () => {
     vi.useFakeTimers();
     try {
       const runSearch = vi.fn();
       const clearSpy = vi.fn();
-      useDriveStore.setState({ runRemoteSearch: runSearch as never, clearSearch: clearSpy as never });
+      useDriveStore.setState({
+        searchScope: 'all',
+        runRemoteSearch: runSearch as never,
+        clearSearch: clearSpy as never,
+      });
 
       render(<SearchBar />);
-      const input = screen.getByPlaceholderText(/Rechercher dans Orvian/i);
-      fireEvent.change(input, { target: { value: 'facture' } });
+      const input = screen.getByPlaceholderText(/Rechercher dans/i);
+      fireEvent.change(input, { target: { value: 'kayla' } });
       expect(useDriveStore.getState().localFilter).toBe('');
       act(() => {
         vi.advanceTimersByTime(150);
       });
-      expect(useDriveStore.getState().localFilter).toBe('facture');
+      expect(useDriveStore.getState().localFilter).toBe('kayla');
+      act(() => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(runSearch).toHaveBeenCalledWith('kayla');
+
+      fireEvent.click(screen.getByRole('button', { name: /Dossier/i }));
+      expect(useDriveStore.getState().searchScope).toBe('folder');
+      fireEvent.click(screen.getByRole('button', { name: /Drive/i }));
+      expect(useDriveStore.getState().searchScope).toBe('all');
 
       fireEvent.change(input, { target: { value: 'factures 2026' } });
       fireEvent.keyDown(input, { key: 'Enter' });
