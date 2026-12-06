@@ -503,6 +503,7 @@ pub async fn search_files(
     order_by: Option<String>,
     order_dir: Option<String>,
     directory_id: Option<u64>,
+    extensions: Option<Vec<String>>,
 ) -> Result<PagedFiles, AppError> {
     handle_auth_err(
         &app,
@@ -517,6 +518,7 @@ pub async fn search_files(
                 order_by.as_deref(),
                 order_dir.as_deref(),
                 directory_id,
+                extensions.as_deref(),
             )
             .await,
     )

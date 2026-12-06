@@ -13,6 +13,7 @@ import { FileUploadOverlay } from './components/FileUploadOverlay';
 import { FolderColorModal } from './components/FolderColorModal';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { PromptModal } from './components/PromptModal';
+import { matchesSearchQuery, parseSearchQuery } from './lib/searchQuery';
 
 const PersonalizeDrawer = lazy(() =>
   import('./components/PersonalizeDrawer').then((m) => ({ default: m.PersonalizeDrawer })),
@@ -273,12 +274,13 @@ export default function App() {
   }, [items, videoOrientationFilter, resolveVisibleVideoOrientations]);
 
   const visibleItems = useMemo(() => {
-    const q = view === 'search' ? '' : localFilter.trim().toLowerCase();
+    const parsedLocal =
+      view !== 'search' && localFilter.trim() ? parseSearchQuery(localFilter) : null;
     const hasType = fileTypeFilter !== 'all';
     const hasOrient = videoOrientationFilter !== 'all';
-    if (!q && !hasType && !hasOrient) return items;
+    if (!parsedLocal && !hasType && !hasOrient) return items;
     return items.filter((item) => {
-      if (q && !item.name.toLowerCase().includes(q)) return false;
+      if (parsedLocal && !matchesSearchQuery(item.name, parsedLocal)) return false;
       const itemType = classifyFileFilterType(item);
       if (hasOrient) {
         if (itemType !== 'video') return false;

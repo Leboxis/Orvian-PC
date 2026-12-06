@@ -858,6 +858,7 @@ impl KDriveClient {
         order_by: Option<&str>,
         order_dir: Option<&str>,
         directory_id: Option<u64>,
+        extensions: Option<&[String]>,
     ) -> Result<PagedFiles, AppError> {
         let path = match scope {
             Some("favorites") => format!("/3/drive/{DRIVE_ID}/files/search/favorites"),
@@ -866,10 +867,17 @@ impl KDriveClient {
             _ => format!("/3/drive/{DRIVE_ID}/files/search"),
         };
         let mut req = self.authed(Method::GET, &path)?.query(&[
-            ("query", query),
             ("with", FILE_WITH_FIELDS),
             ("limit", &limit.to_string()),
         ]);
+        if !query.trim().is_empty() {
+            req = req.query(&[("query", query)]);
+        }
+        if let Some(exts) = extensions {
+            for ext in exts {
+                req = req.query(&[("extensions[]", ext.as_str())]);
+            }
+        }
         if let Some(dir_id) = directory_id {
             if scope.is_none() || scope == Some("all") {
                 req = req.query(&[
@@ -1680,7 +1688,7 @@ impl KDriveClient {
                     if q.trim().is_empty() {
                         break;
                     }
-                    self.search_files(q, search_scope, cursor.as_deref(), limit, None, None, None, None)
+                    self.search_files(q, search_scope, cursor.as_deref(), limit, None, None, None, None, None)
                         .await?
                 }
                 _ => break,

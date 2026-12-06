@@ -1,6 +1,12 @@
 import { create } from 'zustand';
 import { classifyPreview } from '../lib/format';
 import {
+  matchesExcludesAndExtensions,
+  matchesSearchQuery,
+  parseSearchQuery,
+  scoreSearchResult,
+} from '../lib/searchQuery';
+import {
   api,
   type Category,
   type DriveInfo,
@@ -119,6 +125,8 @@ interface DriveState {
   focusedId: number | null;
   localFilter: string;
   searchQuery: string;
+  searchApiQuery: string;
+  searchClientMatch: boolean;
   searchScope: SearchScope;
   searchDirectoryId: number | null;
   searchDirectoryName: string | null;
@@ -347,6 +355,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   focusedId: null,
   localFilter: '',
   searchQuery: '',
+  searchApiQuery: '',
+  searchClientMatch: false,
   searchScope: 'all',
   searchDirectoryId: null,
   searchDirectoryName: null,
@@ -1041,7 +1051,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           page = await api.listSpecialView('category', activeCategoryId, nextCursor, 1000, false, ob, od);
         }
       } else if (view === 'search' && searchQuery.trim()) {
-        const { searchScope, searchOrigin, searchDirectoryId } = get();
+        const { searchScope, searchOrigin, searchDirectoryId, searchApiQuery } = get();
+        const parsed = parseSearchQuery(searchQuery);
         const apiScope =
           searchScope === 'folder'
             ? searchOrigin?.view === 'favorites'
@@ -1053,8 +1064,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
               ? null
               : searchScope;
         const dirId = searchScope === 'folder' && apiScope == null ? searchDirectoryId : null;
+        const exts = parsed.extensions.length > 0 ? parsed.extensions : null;
         page = await api.searchFiles(
-          searchQuery.trim(),
+          searchApiQuery,
           apiScope,
           nextCursor,
           100,
@@ -1062,6 +1074,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           ob,
           od,
           dirId,
+          exts,
         );
       }
       if (reqSeq !== viewRequestSeq) return;
@@ -1071,12 +1084,31 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       }
       const currentItems = get().items;
       const existingIds = new Set(currentItems.map((i) => i.id));
-      const rawFresh = (page.files ?? []).filter((f) => !existingIds.has(f.id));
+      let rawFresh = (page.files ?? []).filter((f) => !existingIds.has(f.id));
+      if (view === 'search' && searchQuery.trim()) {
+        const parsed = parseSearchQuery(searchQuery);
+        const strictMatch = get().searchClientMatch;
+        rawFresh = rawFresh.filter((f) =>
+          strictMatch
+            ? matchesSearchQuery(f.name, parsed)
+            : matchesExcludesAndExtensions(f.name, parsed),
+        );
+      }
       const fresh = view === 'recents' ? rawFresh.slice(0, 24) : rawFresh;
       isPaginated = true;
+      const combined = [...currentItems, ...fresh];
+      const nextItems =
+        view === 'search' && sortBy === 'default'
+          ? (() => {
+              const parsed = parseSearchQuery(searchQuery);
+              return [...combined].sort(
+                (a, b) => scoreSearchResult(b.name, parsed) - scoreSearchResult(a.name, parsed),
+              );
+            })()
+          : sortItems(combined, sortBy, sortDir);
       set({
-        items: sortItems([...currentItems, ...fresh], sortBy, sortDir),
-        hasMore: Boolean(page.has_more && page.cursor && fresh.length > 0),
+        items: nextItems,
+        hasMore: Boolean(page.has_more && page.cursor && (page.files?.length ?? 0) > 0),
         nextCursor: page.cursor ?? null,
         loadingMore: false,
       });
@@ -1173,24 +1205,90 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     });
     try {
       const { fileTypeFilter, videoOrientationFilter, sortBy, sortDir } = get();
+      const parsed = parseSearchQuery(trimmed);
       const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
       const ob = sortBy !== 'default' ? sortBy : null;
       const od = sortBy !== 'default' ? sortDir : null;
-      const page = await api.searchFiles(
-        trimmed,
-        apiScope,
-        null,
-        100,
-        types,
-        ob,
-        od,
-        dirId,
-      );
+      const exts = parsed.extensions.length > 0 ? parsed.extensions : null;
+
+      let files: FileItem[] = [];
+      let nextCursor: string | null = null;
+      let hasMore = false;
+      let usedApiQuery = parsed.branches[0]?.apiQuery ?? trimmed;
+      let usedClientMatch = false;
+
+      if (parsed.branches.length > 1) {
+        const branchPages = await Promise.all(
+          parsed.branches.slice(0, 3).map(async (b) => {
+            let p = await api.searchFiles(b.apiQuery, apiScope, null, 100, types, ob, od, dirId, exts);
+            if ((p?.files?.length ?? 0) === 0 && b.fallbackToken) {
+              p = await api.searchFiles(b.fallbackToken, apiScope, null, 100, types, ob, od, dirId, exts);
+            }
+            return p?.files ?? [];
+          }),
+        );
+        const seen = new Set<number>();
+        for (const list of branchPages) {
+          for (const item of list) {
+            if (!seen.has(item.id) && matchesSearchQuery(item.name, parsed)) {
+              seen.add(item.id);
+              files.push(item);
+            }
+          }
+        }
+        usedClientMatch = true;
+      } else {
+        const branch = parsed.branches[0];
+        let page = await api.searchFiles(
+          branch.apiQuery,
+          apiScope,
+          null,
+          100,
+          types,
+          ob,
+          od,
+          dirId,
+          exts,
+        );
+        if ((page?.files?.length ?? 0) === 0 && branch.fallbackToken) {
+          usedApiQuery = branch.fallbackToken;
+          usedClientMatch = true;
+          page = await api.searchFiles(
+            branch.fallbackToken,
+            apiScope,
+            null,
+            100,
+            types,
+            ob,
+            od,
+            dirId,
+            exts,
+          );
+          files = (page?.files ?? []).filter((f) => matchesSearchQuery(f.name, parsed));
+        } else {
+          files = (page?.files ?? []).filter((f) =>
+            branch.phrases.length > 0
+              ? matchesSearchQuery(f.name, parsed)
+              : matchesExcludesAndExtensions(f.name, parsed),
+          );
+        }
+        nextCursor = page?.cursor ?? null;
+        hasMore = Boolean(page?.has_more && page?.cursor);
+      }
+
+      if (sortBy === 'default' && files.length > 1) {
+        files = [...files].sort(
+          (a, b) => scoreSearchResult(b.name, parsed) - scoreSearchResult(a.name, parsed),
+        );
+      }
+
       if (reqSeq !== viewRequestSeq) return;
       set({
-        items: page?.files ?? [],
-        hasMore: Boolean(page?.has_more && page?.cursor),
-        nextCursor: page?.cursor ?? null,
+        items: files,
+        searchApiQuery: usedApiQuery,
+        searchClientMatch: usedClientMatch,
+        hasMore,
+        nextCursor,
         loading: false,
       });
     } catch (e) {

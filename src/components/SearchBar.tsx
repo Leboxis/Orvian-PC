@@ -165,6 +165,7 @@ export function SearchBar() {
         placeholder={
           isFolderScope ? `Rechercher dans ${folderLabel}...` : 'Rechercher dans tout le Drive...'
         }
+        title='Mots séparés par espaces (ET) · "phrase exacte" · -exclure · | OU · .mp4'
         className="w-full min-w-0 bg-transparent text-[12.5px] text-ink placeholder:text-ink-muted focus:outline-none"
       />
       {draft && (
