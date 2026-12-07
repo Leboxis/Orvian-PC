@@ -131,6 +131,7 @@ interface DriveState {
   excludedIds: Set<number>;
   resolvingSelection: boolean;
   focusedId: number | null;
+  revealItemId: number | null;
   localFilter: string;
   searchQuery: string;
   searchApiQuery: string;
@@ -218,6 +219,8 @@ interface DriveState {
   resolveSelectedItems: (visibleItems: FileItem[]) => Promise<FileItem[]>;
   setFocusedId: (id: number | null) => void;
   openQuickLook: (id: number | null) => void;
+  requestRevealItem: (id: number | null) => void;
+  clearRevealItem: () => void;
   openRandomMedia: () => Promise<void>;
   startOptimisticTransfer: (
     id: string,
@@ -476,6 +479,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   excludedIds: new Set(),
   resolvingSelection: false,
   focusedId: null,
+  revealItemId: null,
   localFilter: '',
   searchQuery: '',
   searchApiQuery: '',
@@ -2019,6 +2023,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   setViewMode: (viewMode) => set({ viewMode }),
   setVisibleColumns: (visibleColumns) =>
     set((s) => (s.visibleColumns === visibleColumns ? s : { visibleColumns })),
+  requestRevealItem: (revealItemId) => set({ revealItemId }),
+  clearRevealItem: () => set({ revealItemId: null }),
   setLocalFilter: (localFilter) => {
     set({ localFilter, filteredTotalCount: null, selectAllMode: false, excludedIds: new Set() });
     void get().recomputeFilteredTotal();

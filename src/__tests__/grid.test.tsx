@@ -205,4 +205,35 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     fireEvent.click(screen.getByRole('button', { name: /Annuler/i }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
+
+  it('FileGrid selects and scrolls to revealItemId once loaded', () => {
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      });
+    try {
+      const items = Array.from({ length: 40 }, (_, i) => ({
+        ...sampleFile,
+        id: 200 + i,
+        name: `Clip-${i}.mp4`,
+      }));
+      useDriveStore.getState().requestRevealItem(235);
+      render(
+        <FileGrid
+          items={items}
+          categories={sampleCategories}
+          onOpenItem={vi.fn()}
+          onContextMenu={vi.fn()}
+          onDropMove={vi.fn()}
+        />,
+      );
+      expect(useDriveStore.getState().selectedIds.has(235)).toBe(true);
+      expect(useDriveStore.getState().focusedId).toBe(235);
+      expect(useDriveStore.getState().revealItemId).toBeNull();
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
 });

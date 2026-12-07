@@ -51,8 +51,10 @@ export const FileGrid = memo(function FileGrid({
   const selectAllMode = useDriveStore((s) => s.selectAllMode);
   const excludedIds = useDriveStore((s) => s.excludedIds);
   const focusedId = useDriveStore((s) => s.focusedId);
+  const revealItemId = useDriveStore((s) => s.revealItemId);
   const loading = useDriveStore((s) => s.loading);
   const selectOnly = useDriveStore((s) => s.selectOnly);
+  const clearRevealItem = useDriveStore((s) => s.clearRevealItem);
   const toggleSelect = useDriveStore((s) => s.toggleSelect);
   const selectRange = useDriveStore((s) => s.selectRange);
   const clearSelection = useDriveStore((s) => s.clearSelection);
@@ -188,6 +190,29 @@ export const FileGrid = memo(function FileGrid({
   useEffect(() => {
     virtualizer.measure();
   }, [estimatedRowHeight, cols, containerWidth, scrollEl, virtualizer]);
+
+  useEffect(() => {
+    if (revealItemId == null || !scrollEl) return;
+    const idx = items.findIndex((i) => i.id === revealItemId);
+    if (idx < 0) {
+      if (!loading && items.length > 0) clearRevealItem();
+      return;
+    }
+    const rowIndex = Math.floor(idx / cols);
+    selectOnly(revealItemId);
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        virtualizer.scrollToIndex(rowIndex, { align: 'center', behavior: 'auto' });
+        clearRevealItem();
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [revealItemId, items, cols, scrollEl, loading, virtualizer, selectOnly, clearRevealItem]);
 
   const itemsRef = useRef(items);
   itemsRef.current = items;

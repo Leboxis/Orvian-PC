@@ -139,22 +139,51 @@ export const FileList = memo(function FileList({
   loadingMore = false,
 }: FileListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const [parentEl, setParentEl] = useState<HTMLDivElement | null>(null);
+  const setParentNode = useCallback((node: HTMLDivElement | null) => {
+    parentRef.current = node;
+    setParentEl(node);
+  }, []);
   const [dragOverId, setDragOverId] = useState<number | null>(null);
   const selectedIds = useDriveStore((s) => s.selectedIds);
   const selectAllMode = useDriveStore((s) => s.selectAllMode);
   const excludedIds = useDriveStore((s) => s.excludedIds);
+  const revealItemId = useDriveStore((s) => s.revealItemId);
   const loading = useDriveStore((s) => s.loading);
   const selectOnly = useDriveStore((s) => s.selectOnly);
+  const clearRevealItem = useDriveStore((s) => s.clearRevealItem);
   const toggleSelect = useDriveStore((s) => s.toggleSelect);
   const selectRange = useDriveStore((s) => s.selectRange);
   const clearSelection = useDriveStore((s) => s.clearSelection);
 
   const virtualizer = useVirtualizer({
     count: items.length,
-    getScrollElement: () => parentRef.current,
+    getScrollElement: () => parentEl,
     estimateSize: () => 44,
     overscan: 6,
   });
+
+  useEffect(() => {
+    if (revealItemId == null || !parentEl) return;
+    const idx = items.findIndex((i) => i.id === revealItemId);
+    if (idx < 0) {
+      if (!loading && items.length > 0) clearRevealItem();
+      return;
+    }
+    selectOnly(revealItemId);
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        virtualizer.scrollToIndex(idx, { align: 'center', behavior: 'auto' });
+        clearRevealItem();
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [revealItemId, items, parentEl, loading, virtualizer, selectOnly, clearRevealItem]);
 
   const handleScroll = useCallback(() => {
     if (!onEndReached || !hasMore || loadingMore) return;
@@ -258,7 +287,7 @@ export const FileList = memo(function FileList({
   return (
     <SmoothScroll scrollRef={parentRef} scrollKey={scrollKey}>
       <div
-        ref={parentRef}
+        ref={setParentNode}
         onScroll={handleScroll}
         onClick={() => clearSelection()}
         className="h-full w-full overflow-y-auto pb-24"

@@ -1180,6 +1180,7 @@ export default function App() {
                       : segments.length >= 2
                         ? segments[segments.length - 2]
                         : 'Dossier';
+                  useDriveStore.getState().requestRevealItem(target.id);
                   void openFolder(parentId, parentName).then(() => {
                     useDriveStore.getState().selectOnly(target.id);
                   });
