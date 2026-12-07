@@ -1168,6 +1168,24 @@ export default function App() {
             return st.selectedIds.has(ctxMenu.item.id) ? st.selectedIds.size : 1;
           })()}
           onClose={() => setCtxMenu(null)}
+          onOpenLocation={
+            !isTrashContext && ctxMenu.item.parent_id != null
+              ? () => {
+                  const target = ctxMenu.item;
+                  const parentId = target.parent_id!;
+                  const segments = target.path?.split('/').filter(Boolean) ?? [];
+                  const parentName =
+                    parentId === rootFolder.id
+                      ? rootFolder.name
+                      : segments.length >= 2
+                        ? segments[segments.length - 2]
+                        : 'Dossier';
+                  void openFolder(parentId, parentName).then(() => {
+                    useDriveStore.getState().selectOnly(target.id);
+                  });
+                }
+              : undefined
+          }
           onDownload={() => {
             const st = useDriveStore.getState();
             const isMulti = st.selectAllMode

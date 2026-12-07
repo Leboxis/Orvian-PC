@@ -60,6 +60,7 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
   });
 
   it('ContextMenu exposes basic actions and NEVER renders share link actions', () => {
+    const onOpenLocation = vi.fn();
     render(
       <ContextMenu
         item={sampleFile}
@@ -67,6 +68,7 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
         categories={sampleCategories}
         isPinned={false}
         onClose={vi.fn()}
+        onOpenLocation={onOpenLocation}
         onDownload={vi.fn()}
         onRename={vi.fn()}
         onMove={vi.fn()}
@@ -79,6 +81,10 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     );
 
     expect(screen.queryByText(/Aperçu rapide/i)).not.toBeInTheDocument();
+    const openLocBtn = screen.getByText(/Ouvrir l'emplacement/i);
+    expect(openLocBtn).toBeInTheDocument();
+    fireEvent.click(openLocBtn);
+    expect(onOpenLocation).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/Télécharger/i)).toBeInTheDocument();
     expect(screen.getByText(/Renommer/i)).toBeInTheDocument();
     expect(screen.getByText(/Déplacer/i)).toBeInTheDocument();

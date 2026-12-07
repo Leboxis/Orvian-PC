@@ -3,6 +3,7 @@ import {
   IconCheck,
   IconCopy,
   IconDownload,
+  IconFolderOpen,
   IconFolderSymlink,
   IconPalette,
   IconPencil,
@@ -25,6 +26,7 @@ interface ContextMenuProps {
   inTrash?: boolean;
   selectedCount?: number;
   onClose: () => void;
+  onOpenLocation?: () => void;
   onDownload: () => void;
   onRename: () => void;
   onMove?: () => void;
@@ -47,6 +49,7 @@ export function ContextMenu({
   inTrash = false,
   selectedCount = 1,
   onClose,
+  onOpenLocation,
   onDownload,
   onRename,
   onMove,
@@ -121,6 +124,19 @@ export function ContextMenu({
       }}
       className="z-50 w-56 rounded-[12px] bg-surface border border-border-default p-1.5 shadow-2xl"
     >
+      {!inTrash && onOpenLocation && item.parent_id != null && (
+        <button
+          type="button"
+          className={btn}
+          onClick={() => {
+            onOpenLocation();
+            onClose();
+          }}
+        >
+          <IconFolderOpen size={15} stroke={1.75} />
+          Ouvrir l&apos;emplacement
+        </button>
+      )}
       <button
         type="button"
         className={btn}
