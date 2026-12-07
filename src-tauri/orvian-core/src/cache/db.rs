@@ -606,11 +606,7 @@ mod tests {
         let db = CacheDb::open_in_memory().unwrap();
         let items = vec![sample_file(1, "a.txt", 10)];
         db.upsert_directory_files(10, &items, true).unwrap();
-        let page = PagedFiles {
-            files: items,
-            cursor: None,
-            has_more: false,
-        };
+        let page = PagedFiles::from_page(items, None, false);
         db.set_cached_special_view("favorites", &page).unwrap();
         assert!(db.get_cached_special_view("favorites").unwrap().is_some());
 

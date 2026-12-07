@@ -66,4 +66,51 @@ describe('Critical bug regression proofs', () => {
 
     expect(useDriveStore.getState().authenticated).toBe(false);
   });
+
+  it('virtual selectAll resolves unloaded items and respects exclusions', async () => {
+    const page1 = [
+      { id: 1, name: 'a.jpg', type: 'file', has_thumbnail: true, is_favorite: true, categories: [] },
+      { id: 2, name: 'b.mp4', type: 'file', has_thumbnail: true, is_favorite: true, categories: [] },
+    ];
+    const allItems = [
+      ...page1,
+      { id: 3, name: 'c.jpg', type: 'file', has_thumbnail: true, is_favorite: true, categories: [] },
+      { id: 4, name: 'd.pdf', type: 'file', has_thumbnail: false, is_favorite: true, categories: [] },
+    ];
+    vi.spyOn(api, 'getViewAllItems').mockResolvedValueOnce(allItems);
+
+    useDriveStore.setState({
+      view: 'favorites',
+      items: page1,
+      hasMore: true,
+      nextCursor: 'cur-1',
+      totalCount: null,
+      totalCountComplete: false,
+      totalCountKey: 'favorites',
+      filteredTotalCount: null,
+      fileTypeFilter: 'all',
+      videoOrientationFilter: 'all',
+      localFilter: '',
+      selectedIds: new Set(),
+      selectAllMode: false,
+      excludedIds: new Set(),
+    });
+
+    useDriveStore.getState().applyViewTotal({
+      key: 'favorites',
+      total: 4,
+      complete: true,
+      elapsed_ms: 42,
+    });
+    expect(useDriveStore.getState().totalCount).toBe(4);
+
+    useDriveStore.getState().selectAll(page1);
+    expect(useDriveStore.getState().selectAllMode).toBe(true);
+
+    useDriveStore.getState().toggleSelect(2);
+    expect(useDriveStore.getState().excludedIds.has(2)).toBe(true);
+
+    const resolved = await useDriveStore.getState().resolveSelectedItems(page1);
+    expect(resolved.map((i) => i.id)).toEqual([1, 3, 4]);
+  });
 });

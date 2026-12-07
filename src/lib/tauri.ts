@@ -19,6 +19,7 @@ export interface Category {
   name: string;
   color: string | null;
   is_predefined: boolean;
+  user_uses?: number | null;
 }
 
 export interface FileCategoryRef {
@@ -50,6 +51,15 @@ export interface PagedFiles {
   files: FileItem[];
   cursor: string | null;
   has_more: boolean;
+  total_count?: number | null;
+  total_complete?: boolean | null;
+}
+
+export interface ViewTotalSummary {
+  key: string;
+  total: number;
+  complete: boolean;
+  elapsed_ms: number;
 }
 
 export interface PinnedSpace {
@@ -259,6 +269,28 @@ export const api = {
       orderDir: orderDir ?? null,
       directoryId: directoryId ?? null,
       extensions: extensions ?? null,
+    }),
+  getViewAllItems: (params: {
+    view: string;
+    dirId?: number | null;
+    categoryId?: number | null;
+    categoryIds?: number[] | null;
+    query?: string | null;
+    searchScope?: string | null;
+    types?: string[] | null;
+    extensions?: string[] | null;
+    forceRefresh?: boolean;
+  }) =>
+    invoke<FileItem[]>('get_view_all_items', {
+      view: params.view,
+      dirId: params.dirId ?? null,
+      categoryId: params.categoryId ?? null,
+      categoryIds: params.categoryIds ?? null,
+      query: params.query ?? null,
+      searchScope: params.searchScope ?? null,
+      types: params.types ?? null,
+      extensions: params.extensions ?? null,
+      forceRefresh: params.forceRefresh ?? false,
     }),
   pickRandomMedia: (
     view: string,

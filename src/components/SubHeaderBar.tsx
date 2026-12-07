@@ -72,7 +72,14 @@ export const SubHeaderBar = memo(function SubHeaderBar({
   const resetFilters = useDriveStore((s) => s.resetFilters);
   const itemsCount = useDriveStore((s) => s.items.length);
   const trashCount = useDriveStore((s) => s.trashCount);
-  const selectedCount = useDriveStore((s) => s.selectedIds.size);
+  const hasMore = useDriveStore((s) => s.hasMore);
+  const totalCount = useDriveStore((s) => s.totalCount);
+  const totalCountComplete = useDriveStore((s) => s.totalCountComplete);
+  const filteredTotalCount = useDriveStore((s) => s.filteredTotalCount);
+  const localFilter = useDriveStore((s) => s.localFilter);
+  const selectedIdsSize = useDriveStore((s) => s.selectedIds.size);
+  const selectAllMode = useDriveStore((s) => s.selectAllMode);
+  const excludedCount = useDriveStore((s) => s.excludedIds.size);
   const pickingRandom = useDriveStore((s) => s.pickingRandom);
   const openRandomMedia = useDriveStore((s) => s.openRandomMedia);
 
@@ -82,10 +89,31 @@ export const SubHeaderBar = memo(function SubHeaderBar({
 
   const currentLabel = SORT_OPTIONS.find((o) => o.field === sortBy)?.label ?? 'Par défaut';
   const filterActive = fileTypeFilter !== 'all' || videoOrientationFilter !== 'all';
+  const anyClientFilter = filterActive || (view !== 'search' && localFilter.trim().length > 0);
   const ActiveTypeIcon = TYPE_OPTIONS.find((o) => o.value === fileTypeFilter)?.icon ?? IconFilter;
   const ActiveOrientIcon = ORIENTATION_OPTIONS.find(
     (o) => o.value === videoOrientationFilter,
   )?.icon;
+
+  const isRecents = view === 'recents';
+  const loadedVisible = visibleCount ?? itemsCount;
+  const knownTotal = !isRecents && totalCount != null ? Math.max(totalCount, itemsCount) : itemsCount;
+  const displayTotal = anyClientFilter
+    ? (filteredTotalCount ?? loadedVisible)
+    : !isRecents
+      ? knownTotal
+      : loadedVisible;
+  const isApprox =
+    !isRecents &&
+    hasMore &&
+    (!totalCountComplete || (anyClientFilter && filteredTotalCount == null));
+  const selectedCount = selectAllMode
+    ? Math.max(0, displayTotal - excludedCount)
+    : selectedIdsSize;
+  const countLabel =
+    anyClientFilter && !isRecents && totalCount != null && filteredTotalCount != null && filteredTotalCount !== knownTotal
+      ? `${displayTotal} / ${knownTotal} élément${knownTotal > 1 ? 's' : ''}`
+      : `${displayTotal}${isApprox ? '+' : ''} élément${displayTotal > 1 ? 's' : ''}`;
 
   return (
     <div className="px-6 pt-3 pb-2 flex items-center gap-2 shrink-0">
@@ -265,8 +293,8 @@ export const SubHeaderBar = memo(function SubHeaderBar({
       )}
 
       <div className="text-[11.5px] text-ink-muted tabular-data">
-        {selectedCount > 0 ? `${selectedCount} sélectionné(s) · ` : ''}
-        {visibleCount ?? itemsCount} élément{(visibleCount ?? itemsCount) > 1 ? 's' : ''}
+        {selectedCount > 0 ? `${selectedCount}${selectAllMode && isApprox ? '+' : ''} sélectionné(s) · ` : ''}
+        {countLabel}
       </div>
     </div>
   );

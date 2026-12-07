@@ -35,7 +35,7 @@ interface BulkActionBarProps {
 }
 
 export const BulkActionBar = memo(function BulkActionBar(props: BulkActionBarProps) {
-  const hasBulk = useDriveStore((s) => s.selectedIds.size >= 2);
+  const hasBulk = useDriveStore((s) => s.selectedIds.size >= 2 || s.selectAllMode);
   return (
     <AnimatePresence>
       {hasBulk && <BulkActionBarContent key="bulk-bar" {...props} />}
@@ -59,16 +59,50 @@ function BulkActionBarContent({
   onPermanentDelete,
 }: BulkActionBarProps) {
   const selectedIds = useDriveStore((s) => s.selectedIds);
+  const selectAllMode = useDriveStore((s) => s.selectAllMode);
+  const excludedIds = useDriveStore((s) => s.excludedIds);
+  const resolvingSelection = useDriveStore((s) => s.resolvingSelection);
+  const view = useDriveStore((s) => s.view);
+  const hasMore = useDriveStore((s) => s.hasMore);
+  const totalCount = useDriveStore((s) => s.totalCount);
+  const totalCountComplete = useDriveStore((s) => s.totalCountComplete);
+  const filteredTotalCount = useDriveStore((s) => s.filteredTotalCount);
+  const fileTypeFilter = useDriveStore((s) => s.fileTypeFilter);
+  const videoOrientationFilter = useDriveStore((s) => s.videoOrientationFilter);
+  const localFilter = useDriveStore((s) => s.localFilter);
   const allItems = useDriveStore((s) => s.items);
   const selectedItems = useMemo(
-    () => allItems.filter((i) => selectedIds.has(i.id)),
-    [allItems, selectedIds],
+    () =>
+      selectAllMode
+        ? visibleItems.filter((i) => !excludedIds.has(i.id))
+        : allItems.filter((i) => selectedIds.has(i.id)),
+    [allItems, excludedIds, selectAllMode, selectedIds, visibleItems],
   );
-  const totalCount = visibleItems.length;
-  const count = selectedItems.length;
-  const allFavorites = count > 0 && selectedItems.every((i) => i.is_favorite);
+  const anyClientFilter =
+    fileTypeFilter !== 'all' ||
+    videoOrientationFilter !== 'all' ||
+    (view !== 'search' && localFilter.trim().length > 0);
+  const totalCountEffective =
+    view === 'recents'
+      ? visibleItems.length
+      : anyClientFilter
+        ? (filteredTotalCount ?? visibleItems.length)
+        : totalCount != null
+          ? Math.max(totalCount, visibleItems.length)
+          : visibleItems.length;
+  const isApprox =
+    view !== 'recents' &&
+    hasMore &&
+    (!totalCountComplete || (anyClientFilter && filteredTotalCount == null));
+  const count = selectAllMode
+    ? Math.max(0, totalCountEffective - excludedIds.size)
+    : selectedItems.length;
+  const allFavorites = selectedItems.length > 0 && selectedItems.every((i) => i.is_favorite);
+  const showSelectAllBtn =
+    (selectAllMode && excludedIds.size > 0) ||
+    (!selectAllMode && (count < totalCountEffective || (view !== 'recents' && hasMore)));
 
-  if (count < 2) return null;
+  if (count < 2 && !selectAllMode) return null;
 
   const categoryCoverage = (catId: number): 'all' | 'some' | 'none' => {
     let hits = 0;
@@ -78,12 +112,12 @@ function BulkActionBarContent({
       }
     }
     if (hits === 0) return 'none';
-    if (hits === count) return 'all';
+    if (hits === selectedItems.length) return 'all';
     return 'some';
   };
 
   const iconBtn =
-    'h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors active:scale-[0.96] cursor-pointer';
+    'h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors active:scale-[0.96] disabled:opacity-50 cursor-pointer';
 
   return (
     <motion.div
@@ -96,16 +130,19 @@ function BulkActionBarContent({
       className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-surface/95 backdrop-blur-md border border-border-default shadow-2xl"
     >
           <span className="pl-2 pr-1 text-[12.5px] font-semibold text-ink tabular-data whitespace-nowrap">
-            {count} sélectionnés
+            {resolvingSelection
+              ? 'Préparation…'
+              : `${count}${selectAllMode && isApprox ? '+' : ''} sélectionnés`}
           </span>
 
-          {count < totalCount && (
+          {showSelectAllBtn && (
             <button
               type="button"
               aria-label="Tout sélectionner"
               title="Tout sélectionner (Ctrl+A)"
+              disabled={resolvingSelection}
               onClick={onSelectAll}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors cursor-pointer"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink hover:bg-surface-hover transition-colors disabled:opacity-50 cursor-pointer"
             >
               <IconSelectAll size={15} stroke={1.75} />
             </button>
@@ -156,6 +193,7 @@ function BulkActionBarContent({
             <>
               <button
                 type="button"
+                disabled={resolvingSelection}
                 onClick={onMove}
                 className={iconBtn}
                 title="Déplacer la sélection"
@@ -166,6 +204,7 @@ function BulkActionBarContent({
               {onCopy && (
                 <button
                   type="button"
+                  disabled={resolvingSelection}
                   onClick={onCopy}
                   className={iconBtn}
                   title="Copier vers un dossier"
@@ -176,6 +215,7 @@ function BulkActionBarContent({
               )}
               <button
                 type="button"
+                disabled={resolvingSelection}
                 onClick={onDuplicate}
                 className={iconBtn}
                 title="Dupliquer la sélection"
@@ -185,6 +225,7 @@ function BulkActionBarContent({
               </button>
               <button
                 type="button"
+                disabled={resolvingSelection}
                 onClick={() => onToggleFavorite(!allFavorites)}
                 className={iconBtn}
                 title={allFavorites ? 'Retirer des favoris' : 'Ajouter aux favoris'}
@@ -203,16 +244,18 @@ function BulkActionBarContent({
             <>
               <button
                 type="button"
+                disabled={resolvingSelection}
                 onClick={onRestore}
-                className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-emerald-500 hover:bg-emerald-500/12 transition-colors active:scale-[0.96] cursor-pointer"
+                className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-emerald-500 hover:bg-emerald-500/12 transition-colors active:scale-[0.96] disabled:opacity-50 cursor-pointer"
               >
                 <IconRestore size={15} stroke={1.75} />
                 <span>Restaurer</span>
               </button>
               <button
                 type="button"
+                disabled={resolvingSelection}
                 onClick={onPermanentDelete}
-                className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-rose-500 hover:bg-rose-500/12 transition-colors active:scale-[0.96] cursor-pointer"
+                className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-rose-500 hover:bg-rose-500/12 transition-colors active:scale-[0.96] disabled:opacity-50 cursor-pointer"
               >
                 <IconTrashX size={15} stroke={1.75} />
                 <span>Supprimer</span>
@@ -221,8 +264,9 @@ function BulkActionBarContent({
           ) : (
             <button
               type="button"
+              disabled={resolvingSelection}
               onClick={onTrash}
-              className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/12 transition-colors active:scale-[0.96] cursor-pointer"
+              className="h-8 px-2.5 rounded-full flex items-center gap-1.5 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/12 transition-colors active:scale-[0.96] disabled:opacity-50 cursor-pointer"
             >
               <IconTrash size={15} stroke={1.75} />
               <span>Supprimer</span>

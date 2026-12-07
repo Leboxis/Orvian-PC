@@ -154,6 +154,7 @@ pub fn run() {
             commands::cancel_actions,
             commands::get_video_orientations,
             commands::search_files,
+            commands::get_view_all_items,
             commands::pick_random_media,
             commands::list_categories,
             commands::create_category,

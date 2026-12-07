@@ -141,6 +141,8 @@ export const FileList = memo(function FileList({
   const parentRef = useRef<HTMLDivElement>(null);
   const [dragOverId, setDragOverId] = useState<number | null>(null);
   const selectedIds = useDriveStore((s) => s.selectedIds);
+  const selectAllMode = useDriveStore((s) => s.selectAllMode);
+  const excludedIds = useDriveStore((s) => s.excludedIds);
   const loading = useDriveStore((s) => s.loading);
   const selectOnly = useDriveStore((s) => s.selectOnly);
   const toggleSelect = useDriveStore((s) => s.toggleSelect);
@@ -208,7 +210,8 @@ export const FileList = memo(function FileList({
   const handleRowContextMenu = useCallback(
     (item: FileItem, e: MouseEvent) => {
       const live = useDriveStore.getState();
-      if (!live.selectedIds.has(item.id)) live.selectOnly(item.id);
+      const isSel = live.selectAllMode ? !live.excludedIds.has(item.id) : live.selectedIds.has(item.id);
+      if (!isSel) live.selectOnly(item.id);
       onContextMenu(item, { x: e.clientX, y: e.clientY });
     },
     [onContextMenu],
@@ -276,7 +279,7 @@ export const FileList = memo(function FileList({
                 item={item}
                 inTrash={inTrash}
                 start={vRow.start}
-                selected={selectedIds.has(item.id)}
+                selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
                 dragOver={dragOverId === item.id}
                 canDrop={Boolean(onDropMove)}
                 onRowClick={handleRowClick}

@@ -33,7 +33,7 @@ import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
 import { TransferPill } from './components/TransferPill';
 import { UpdateToast } from './components/UpdateToast';
-import { api, type FileItem } from './lib/tauri';
+import { api, type FileItem, type ViewTotalSummary } from './lib/tauri';
 import { classifyFileFilterType, useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
 import { useUpdateStore } from './stores/updateStore';
@@ -59,7 +59,7 @@ function ApiErrorToast({
   retry?: () => void;
   reducedMotion: boolean;
 }) {
-  const hasBulkBar = useDriveStore((s) => s.selectedIds.size >= 2);
+  const hasBulkBar = useDriveStore((s) => s.selectedIds.size >= 2 || s.selectAllMode);
   return (
     <motion.div
       role="alert"
@@ -347,11 +347,15 @@ export default function App() {
     let unlistenAuth: (() => void) | undefined;
     let unlistenFolder: (() => void) | undefined;
     let unlistenSpecial: (() => void) | undefined;
+    let unlistenViewTotal: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
 
     // Late-resolving listener registrations are immediately unregistered if the
     // component unmounted meanwhile, so no handler can run twice.
-    const keep = (unlisten: () => void, slot: 'auth' | 'folder' | 'special' | 'drop') => {
+    const keep = (
+      unlisten: () => void,
+      slot: 'auth' | 'folder' | 'special' | 'viewTotal' | 'drop',
+    ) => {
       if (disposed) {
         unlisten();
         return;
@@ -359,6 +363,7 @@ export default function App() {
       if (slot === 'auth') unlistenAuth = unlisten;
       else if (slot === 'folder') unlistenFolder = unlisten;
       else if (slot === 'special') unlistenSpecial = unlisten;
+      else if (slot === 'viewTotal') unlistenViewTotal = unlisten;
       else unlistenDrop = unlisten;
     };
 
@@ -408,6 +413,14 @@ export default function App() {
       .then((u) => keep(u, 'special'))
       .catch(() => {});
 
+    void listen<ViewTotalSummary>('view-total-updated', (ev) => {
+      if (ev.payload) {
+        useDriveStore.getState().applyViewTotal(ev.payload);
+      }
+    })
+      .then((u) => keep(u, 'viewTotal'))
+      .catch(() => {});
+
     try {
       void getCurrentWebview()
         .onDragDropEvent((ev) => {
@@ -448,6 +461,7 @@ export default function App() {
       unlistenAuth?.();
       unlistenFolder?.();
       unlistenSpecial?.();
+      unlistenViewTotal?.();
       unlistenDrop?.();
     };
   }, [setAuthenticated]);
@@ -524,7 +538,14 @@ export default function App() {
         (st.searchScope === 'trash' ||
           (st.searchScope === 'folder' && st.searchOrigin?.view === 'trash')));
     if (inTrashNow || draggedId == null) return;
-    const base = !st.selectedIds.has(draggedId) ? [draggedId] : Array.from(st.selectedIds);
+    const isDraggedSelected = st.selectAllMode
+      ? !st.excludedIds.has(draggedId)
+      : st.selectedIds.has(draggedId);
+    const base = !isDraggedSelected
+      ? [draggedId]
+      : st.selectAllMode
+        ? (await st.resolveSelectedItems(visibleItems)).map((i) => i.id)
+        : Array.from(st.selectedIds);
     const ids = base.filter((id) => id !== destDirId);
     if (ids.length === 0) return;
     const runMove = async () => {
@@ -549,7 +570,7 @@ export default function App() {
       }
     };
     await runMove();
-  }, []);
+  }, [visibleItems]);
 
   const handleContextMenu = useCallback((item: FileItem, pos: { x: number; y: number }) => {
     setCtxMenu({ item, pos });
@@ -586,17 +607,14 @@ export default function App() {
     void useDriveStore.getState().loadMore();
   }, []);
 
-  // Bulk actions follow the real selection, not the locally filtered view: a
-  // stray filter must never shrink what a bulk operation applies to.
-  const selectedTargets = useCallback(
-    <T,>(project: (i: FileItem) => T): T[] => {
-      const sel = useDriveStore.getState().selectedIds;
-      return useDriveStore
-        .getState()
-        .items.filter((i) => sel.has(i.id))
-        .map(project);
+  // Bulk actions follow the real selection (including virtual select-all across
+  // unloaded pages), resolving all matching items from the Rust view index when needed.
+  const resolveSelectedTargets = useCallback(
+    async <T,>(project: (i: FileItem) => T): Promise<T[]> => {
+      const items = await useDriveStore.getState().resolveSelectedItems(visibleItems);
+      return items.map(project);
     },
-    [],
+    [visibleItems],
   );
 
   const handleDuplicateIds = useCallback((ids: number[]) => {
@@ -708,21 +726,23 @@ export default function App() {
         handleNewFolder();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        store.setSelection(st.visibleItems.map((i) => i.id));
-      } else if (e.key === 'Escape' && store.selectedIds.size > 0) {
+        store.selectAll(st.visibleItems);
+      } else if (e.key === 'Escape' && (store.selectedIds.size > 0 || store.selectAllMode)) {
         store.clearSelection();
-      } else if (e.key === 'Delete' && store.selectedIds.size > 0) {
-        const targets = selectedTargets((i) => ({ id: i.id, name: i.name }));
-        if (targets.length > 0) {
-          setPendingTrash({
-            items: targets,
-            permanent:
-              st.view === 'trash' ||
-              (st.view === 'search' &&
-                (store.searchScope === 'trash' ||
-                  (store.searchScope === 'folder' && store.searchOrigin?.view === 'trash'))),
-          });
-        }
+      } else if (e.key === 'Delete' && (store.selectedIds.size > 0 || store.selectAllMode)) {
+        void store.resolveSelectedItems(st.visibleItems).then((resolved) => {
+          const targets = resolved.map((i) => ({ id: i.id, name: i.name }));
+          if (targets.length > 0) {
+            setPendingTrash({
+              items: targets,
+              permanent:
+                st.view === 'trash' ||
+                (st.view === 'search' &&
+                  (store.searchScope === 'trash' ||
+                    (store.searchScope === 'folder' && store.searchOrigin?.view === 'trash'))),
+            });
+          }
+        });
       }
     };
     window.addEventListener('keydown', onKey);
@@ -851,84 +871,94 @@ export default function App() {
         visibleItems={visibleItems}
         categories={categories}
         inTrash={isTrashContext}
-        onSelectAll={() => useDriveStore.getState().setSelection(visibleItems.map((i) => i.id))}
+        onSelectAll={() => useDriveStore.getState().selectAll(visibleItems)}
         onClear={() => useDriveStore.getState().clearSelection()}
         onMove={() => {
-          const ids = selectedTargets((i) => i.id);
-          if (ids.length > 0) setFolderPicker({ mode: 'move', ids });
+          void resolveSelectedTargets((i) => i.id).then((ids) => {
+            if (ids.length > 0) setFolderPicker({ mode: 'move', ids });
+          });
         }}
         onCopy={() => {
-          const ids = selectedTargets((i) => i.id);
-          if (ids.length > 0) setFolderPicker({ mode: 'copy', ids });
+          void resolveSelectedTargets((i) => i.id).then((ids) => {
+            if (ids.length > 0) setFolderPicker({ mode: 'copy', ids });
+          });
         }}
         onDuplicate={() => {
-          const ids = selectedTargets((i) => i.id);
-          if (ids.length > 0) handleDuplicateIds(ids);
+          void resolveSelectedTargets((i) => i.id).then((ids) => {
+            if (ids.length > 0) handleDuplicateIds(ids);
+          });
         }}
         onToggleCategory={(catId, isAssign) => {
-          const ids = selectedTargets((i) => i.id);
-          if (ids.length === 0) return;
-          useDriveStore.getState().optimisticCategory(ids, catId, isAssign);
-          const run = () => {
-            void api
-              .setItemsCategory(ids, catId, isAssign)
-              .catch((err) => {
-                useDriveStore.getState().setApiError({
-                  message: `Impossible d'appliquer la catégorie : ${toErrorMessage(err)}`,
-                  retry: run,
+          void resolveSelectedTargets((i) => i.id).then((ids) => {
+            if (ids.length === 0) return;
+            useDriveStore.getState().optimisticCategory(ids, catId, isAssign);
+            const run = () => {
+              void api
+                .setItemsCategory(ids, catId, isAssign)
+                .catch((err) => {
+                  useDriveStore.getState().setApiError({
+                    message: `Impossible d'appliquer la catégorie : ${toErrorMessage(err)}`,
+                    retry: run,
+                  });
+                  void useDriveStore.getState().refreshCurrent();
                 });
-                void useDriveStore.getState().refreshCurrent();
-              });
-          };
-          run();
+            };
+            run();
+          });
         }}
         onToggleFavorite={(favorite) => {
-          const ids = selectedTargets((i) => i.id);
-          if (ids.length === 0) return;
-          useDriveStore.getState().optimisticFavorite(ids, favorite);
-          const run = () => {
-            void api
-              .setItemsFavorite(ids, favorite)
-              .catch((err) => {
-                useDriveStore.getState().setApiError({
-                  message: `Impossible de modifier les favoris : ${toErrorMessage(err)}`,
-                  retry: run,
+          void resolveSelectedTargets((i) => i.id).then((ids) => {
+            if (ids.length === 0) return;
+            useDriveStore.getState().optimisticFavorite(ids, favorite);
+            const run = () => {
+              void api
+                .setItemsFavorite(ids, favorite)
+                .catch((err) => {
+                  useDriveStore.getState().setApiError({
+                    message: `Impossible de modifier les favoris : ${toErrorMessage(err)}`,
+                    retry: run,
+                  });
+                  void useDriveStore.getState().refreshCurrent();
                 });
-                void useDriveStore.getState().refreshCurrent();
-              });
-          };
-          run();
+            };
+            run();
+          });
         }}
         onTrash={() => {
-          const targets = selectedTargets((i) => ({ id: i.id, name: i.name }));
-          if (targets.length > 0) setPendingTrash({ items: targets, permanent: false });
+          void resolveSelectedTargets((i) => ({ id: i.id, name: i.name })).then((targets) => {
+            if (targets.length > 0) setPendingTrash({ items: targets, permanent: false });
+          });
         }}
         onRestore={() => {
-          const targets = selectedTargets((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id]);
-          if (targets.length === 0) return;
-          useDriveStore
-            .getState()
-            .optimisticRemove(
-              targets.map(([id]) => id),
-              { affectsTrash: true },
-            );
-          const run = () => {
-            void api
-              .restoreTrashItems(targets)
-              .then(() => useDriveStore.getState().refreshTrashCount())
-              .catch((err) => {
-                useDriveStore.getState().setApiError({
-                  message: `Impossible de restaurer : ${toErrorMessage(err)}`,
-                  retry: run,
-                });
-                void useDriveStore.getState().refreshCurrent();
-              });
-          };
-          run();
+          void resolveSelectedTargets((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id]).then(
+            (targets) => {
+              if (targets.length === 0) return;
+              useDriveStore
+                .getState()
+                .optimisticRemove(
+                  targets.map(([id]) => id),
+                  { affectsTrash: true },
+                );
+              const run = () => {
+                void api
+                  .restoreTrashItems(targets)
+                  .then(() => useDriveStore.getState().refreshTrashCount())
+                  .catch((err) => {
+                    useDriveStore.getState().setApiError({
+                      message: `Impossible de restaurer : ${toErrorMessage(err)}`,
+                      retry: run,
+                    });
+                    void useDriveStore.getState().refreshCurrent();
+                  });
+              };
+              run();
+            },
+          );
         }}
         onPermanentDelete={() => {
-          const targets = selectedTargets((i) => ({ id: i.id, name: i.name }));
-          if (targets.length > 0) setPendingTrash({ items: targets, permanent: true });
+          void resolveSelectedTargets((i) => ({ id: i.id, name: i.name })).then((targets) => {
+            if (targets.length > 0) setPendingTrash({ items: targets, permanent: true });
+          });
         }}
       />
 
@@ -1067,32 +1097,46 @@ export default function App() {
           categories={categories}
           isPinned={usePrefsStore.getState().pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)}
           inTrash={isTrashContext}
-          selectedCount={
-            useDriveStore.getState().selectedIds.has(ctxMenu.item.id)
-              ? useDriveStore.getState().selectedIds.size
-              : 1
-          }
+          selectedCount={(() => {
+            const st = useDriveStore.getState();
+            if (st.selectAllMode) {
+              if (st.excludedIds.has(ctxMenu.item.id)) return 1;
+              const base = st.filteredTotalCount ?? st.totalCount ?? visibleItems.length;
+              return Math.max(1, base - st.excludedIds.size);
+            }
+            return st.selectedIds.has(ctxMenu.item.id) ? st.selectedIds.size : 1;
+          })()}
           onClose={() => setCtxMenu(null)}
           onDownload={() => {
-            const selectedDownloads = selectedTargets(
-              (i): [number, string, boolean] => [i.id, i.name, i.type === 'dir'],
-            );
-            const targets =
-              selectedDownloads.length > 1
-                ? selectedDownloads
-                : ([[ctxMenu.item.id, ctxMenu.item.name, ctxMenu.item.type === 'dir']] as [
-                    number,
-                    string,
-                    boolean,
-                  ][]);
-            const txId = newTransferId('dl');
-            startOptimisticTransfer(txId, ctxMenu.item.name, 'download', {
-              fileId: ctxMenu.item.id,
-              inTrash: isTrashContext,
-            });
-            void api
-              .downloadItems(txId, targets, handleTransferEvent)
-              .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
+            const st = useDriveStore.getState();
+            const isMulti = st.selectAllMode
+              ? !st.excludedIds.has(ctxMenu.item.id)
+              : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
+            const runDownload = (targets: [number, string, boolean][]) => {
+              const txId = newTransferId('dl');
+              startOptimisticTransfer(txId, ctxMenu.item.name, 'download', {
+                fileId: ctxMenu.item.id,
+                inTrash: isTrashContext,
+              });
+              void api
+                .downloadItems(txId, targets, handleTransferEvent)
+                .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
+            };
+            if (isMulti) {
+              void resolveSelectedTargets((i): [number, string, boolean] => [
+                i.id,
+                i.name,
+                i.type === 'dir',
+              ]).then((selectedDownloads) => {
+                runDownload(
+                  selectedDownloads.length > 0
+                    ? selectedDownloads
+                    : [[ctxMenu.item.id, ctxMenu.item.name, ctxMenu.item.type === 'dir']],
+                );
+              });
+            } else {
+              runDownload([[ctxMenu.item.id, ctxMenu.item.name, ctxMenu.item.type === 'dir']]);
+            }
           }}
           onRename={() => {
             setPromptModal({
@@ -1101,28 +1145,43 @@ export default function App() {
             });
           }}
           onMove={() => {
-            const sel = useDriveStore.getState().selectedIds;
-            const ids =
-              sel.size > 1 && sel.has(ctxMenu.item.id)
-                ? selectedTargets((i) => i.id)
-                : [ctxMenu.item.id];
-            setFolderPicker({ mode: 'move', ids });
+            const st = useDriveStore.getState();
+            const isMulti = st.selectAllMode
+              ? !st.excludedIds.has(ctxMenu.item.id)
+              : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
+            if (isMulti) {
+              void resolveSelectedTargets((i) => i.id).then((ids) => {
+                setFolderPicker({ mode: 'move', ids: ids.length > 0 ? ids : [ctxMenu.item.id] });
+              });
+            } else {
+              setFolderPicker({ mode: 'move', ids: [ctxMenu.item.id] });
+            }
           }}
           onCopy={() => {
-            const sel = useDriveStore.getState().selectedIds;
-            const ids =
-              sel.size > 1 && sel.has(ctxMenu.item.id)
-                ? selectedTargets((i) => i.id)
-                : [ctxMenu.item.id];
-            setFolderPicker({ mode: 'copy', ids });
+            const st = useDriveStore.getState();
+            const isMulti = st.selectAllMode
+              ? !st.excludedIds.has(ctxMenu.item.id)
+              : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
+            if (isMulti) {
+              void resolveSelectedTargets((i) => i.id).then((ids) => {
+                setFolderPicker({ mode: 'copy', ids: ids.length > 0 ? ids : [ctxMenu.item.id] });
+              });
+            } else {
+              setFolderPicker({ mode: 'copy', ids: [ctxMenu.item.id] });
+            }
           }}
           onDuplicate={() => {
-            const sel = useDriveStore.getState().selectedIds;
-            const ids =
-              sel.size > 1 && sel.has(ctxMenu.item.id)
-                ? selectedTargets((i) => i.id)
-                : [ctxMenu.item.id];
-            handleDuplicateIds(ids);
+            const st = useDriveStore.getState();
+            const isMulti = st.selectAllMode
+              ? !st.excludedIds.has(ctxMenu.item.id)
+              : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
+            if (isMulti) {
+              void resolveSelectedTargets((i) => i.id).then((ids) => {
+                handleDuplicateIds(ids.length > 0 ? ids : [ctxMenu.item.id]);
+              });
+            } else {
+              handleDuplicateIds([ctxMenu.item.id]);
+            }
           }}
           onChangeColor={() => {
             setColorModalFolder({
@@ -1132,51 +1191,65 @@ export default function App() {
             });
           }}
           onToggleFavorite={() => {
-            const sel = useDriveStore.getState().selectedIds;
+            const st = useDriveStore.getState();
             const nextFav = !ctxMenu.item.is_favorite;
-            const ids =
-              sel.size > 1 && sel.has(ctxMenu.item.id)
-                ? selectedTargets((i) => i.id)
-                : [ctxMenu.item.id];
-            useDriveStore.getState().optimisticFavorite(ids, nextFav);
-            const run = () => {
-              const req =
-                ids.length > 1
-                  ? api.setItemsFavorite(ids, nextFav)
-                  : api.toggleFavorite(ctxMenu.item.id, nextFav);
-              void req
-                .catch((err) => {
+            const isMulti = st.selectAllMode
+              ? !st.excludedIds.has(ctxMenu.item.id)
+              : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
+            const exec = (ids: number[]) => {
+              useDriveStore.getState().optimisticFavorite(ids, nextFav);
+              const run = () => {
+                const req =
+                  ids.length > 1
+                    ? api.setItemsFavorite(ids, nextFav)
+                    : api.toggleFavorite(ctxMenu.item.id, nextFav);
+                void req.catch((err) => {
                   useDriveStore.getState().setApiError({
                     message: `Impossible de modifier les favoris : ${toErrorMessage(err)}`,
                     retry: run,
                   });
                   void useDriveStore.getState().refreshCurrent();
                 });
+              };
+              run();
             };
-            run();
+            if (isMulti) {
+              void resolveSelectedTargets((i) => i.id).then((ids) =>
+                exec(ids.length > 0 ? ids : [ctxMenu.item.id]),
+              );
+            } else {
+              exec([ctxMenu.item.id]);
+            }
           }}
           onToggleCategory={(catId, assign) => {
-            const sel = useDriveStore.getState().selectedIds;
-            const ids =
-              sel.size > 1 && sel.has(ctxMenu.item.id)
-                ? selectedTargets((i) => i.id)
-                : [ctxMenu.item.id];
-            useDriveStore.getState().optimisticCategory(ids, catId, assign);
-            const run = () => {
-              const req =
-                ids.length > 1
-                  ? api.setItemsCategory(ids, catId, assign)
-                  : api.setItemCategory(ctxMenu.item.id, catId, assign);
-              void req
-                .catch((err) => {
+            const st = useDriveStore.getState();
+            const isMulti = st.selectAllMode
+              ? !st.excludedIds.has(ctxMenu.item.id)
+              : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
+            const exec = (ids: number[]) => {
+              useDriveStore.getState().optimisticCategory(ids, catId, assign);
+              const run = () => {
+                const req =
+                  ids.length > 1
+                    ? api.setItemsCategory(ids, catId, assign)
+                    : api.setItemCategory(ctxMenu.item.id, catId, assign);
+                void req.catch((err) => {
                   useDriveStore.getState().setApiError({
                     message: `Impossible d'appliquer la catégorie : ${toErrorMessage(err)}`,
                     retry: run,
                   });
                   void useDriveStore.getState().refreshCurrent();
                 });
+              };
+              run();
             };
-            run();
+            if (isMulti) {
+              void resolveSelectedTargets((i) => i.id).then((ids) =>
+                exec(ids.length > 0 ? ids : [ctxMenu.item.id]),
+              );
+            } else {
+              exec([ctxMenu.item.id]);
+            }
           }}
           onTogglePin={() => {
             if (usePrefsStore.getState().pinnedSpaces.some((s) => s.folder_id === ctxMenu.item.id)) {
@@ -1186,49 +1259,75 @@ export default function App() {
             }
           }}
           onRestore={() => {
-            const sel = useDriveStore.getState().selectedIds;
-            const targets =
-              sel.size > 1 && sel.has(ctxMenu.item.id)
-                ? selectedTargets((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id])
-                : ([[ctxMenu.item.id, ctxMenu.item.parent_id ?? rootFolder.id]] as [
-                    number,
-                    number,
-                  ][]);
-            useDriveStore
-              .getState()
-              .optimisticRemove(
-                targets.map(([id]) => id),
-                { affectsTrash: true },
-              );
-            const run = () => {
-              void api
-                .restoreTrashItems(targets)
-                .then(() => useDriveStore.getState().refreshTrashCount())
-                .catch((err) => {
-                  useDriveStore.getState().setApiError({
-                    message: `Impossible de restaurer : ${toErrorMessage(err)}`,
-                    retry: run,
+            const st = useDriveStore.getState();
+            const isMulti = st.selectAllMode
+              ? !st.excludedIds.has(ctxMenu.item.id)
+              : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
+            const exec = (targets: [number, number][]) => {
+              useDriveStore
+                .getState()
+                .optimisticRemove(
+                  targets.map(([id]) => id),
+                  { affectsTrash: true },
+                );
+              const run = () => {
+                void api
+                  .restoreTrashItems(targets)
+                  .then(() => useDriveStore.getState().refreshTrashCount())
+                  .catch((err) => {
+                    useDriveStore.getState().setApiError({
+                      message: `Impossible de restaurer : ${toErrorMessage(err)}`,
+                      retry: run,
+                    });
+                    void useDriveStore.getState().refreshCurrent();
                   });
-                  void useDriveStore.getState().refreshCurrent();
-                });
+              };
+              run();
             };
-            run();
+            if (isMulti) {
+              void resolveSelectedTargets((i): [number, number] => [
+                i.id,
+                i.parent_id ?? rootFolder.id,
+              ]).then((targets) =>
+                exec(
+                  targets.length > 0 ? targets : [[ctxMenu.item.id, ctxMenu.item.parent_id ?? rootFolder.id]],
+                ),
+              );
+            } else {
+              exec([[ctxMenu.item.id, ctxMenu.item.parent_id ?? rootFolder.id]]);
+            }
           }}
           onPermanentDelete={() => {
-            const sel = useDriveStore.getState().selectedIds;
-            const targets =
-              sel.size > 1 && sel.has(ctxMenu.item.id)
-                ? selectedTargets((i) => ({ id: i.id, name: i.name }))
-                : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
-            setPendingTrash({ items: targets, permanent: true });
+            const st = useDriveStore.getState();
+            const isMulti = st.selectAllMode
+              ? !st.excludedIds.has(ctxMenu.item.id)
+              : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
+            if (isMulti) {
+              void resolveSelectedTargets((i) => ({ id: i.id, name: i.name })).then((targets) => {
+                setPendingTrash({
+                  items: targets.length > 0 ? targets : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }],
+                  permanent: true,
+                });
+              });
+            } else {
+              setPendingTrash({ items: [{ id: ctxMenu.item.id, name: ctxMenu.item.name }], permanent: true });
+            }
           }}
           onTrash={() => {
-            const sel = useDriveStore.getState().selectedIds;
-            const targets =
-              sel.size > 1 && sel.has(ctxMenu.item.id)
-                ? selectedTargets((i) => ({ id: i.id, name: i.name }))
-                : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }];
-            setPendingTrash({ items: targets, permanent: false });
+            const st = useDriveStore.getState();
+            const isMulti = st.selectAllMode
+              ? !st.excludedIds.has(ctxMenu.item.id)
+              : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
+            if (isMulti) {
+              void resolveSelectedTargets((i) => ({ id: i.id, name: i.name })).then((targets) => {
+                setPendingTrash({
+                  items: targets.length > 0 ? targets : [{ id: ctxMenu.item.id, name: ctxMenu.item.name }],
+                  permanent: false,
+                });
+              });
+            } else {
+              setPendingTrash({ items: [{ id: ctxMenu.item.id, name: ctxMenu.item.name }], permanent: false });
+            }
           }}
         />
       )}

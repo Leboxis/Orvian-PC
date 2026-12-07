@@ -30,6 +30,8 @@ pub struct Category {
     pub color: Option<String>,
     #[serde(default)]
     pub is_predefined: bool,
+    #[serde(default)]
+    pub user_uses: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -87,6 +89,32 @@ pub struct PagedFiles {
     pub files: Vec<FileItem>,
     pub cursor: Option<String>,
     pub has_more: bool,
+    #[serde(default)]
+    pub total_count: Option<usize>,
+    #[serde(default)]
+    pub total_complete: Option<bool>,
+}
+
+impl PagedFiles {
+    pub fn from_page(files: Vec<FileItem>, cursor: Option<String>, has_more: bool) -> Self {
+        let total_count = if !has_more { Some(files.len()) } else { None };
+        let total_complete = if !has_more { Some(true) } else { None };
+        Self {
+            files,
+            cursor,
+            has_more,
+            total_count,
+            total_complete,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ViewTotalSummary {
+    pub key: String,
+    pub total: usize,
+    pub complete: bool,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

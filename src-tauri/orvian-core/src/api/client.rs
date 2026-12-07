@@ -84,15 +84,71 @@ fn is_media_file(item: &FileItem) -> bool {
     )
 }
 
-const MAX_SHUFFLE_CACHE_ENTRIES: usize = 16;
-const SHUFFLE_CACHE_TTL: Duration = Duration::from_secs(300);
+const MAX_VIEW_INDEX_ENTRIES: usize = 32;
+const VIEW_INDEX_CACHE_TTL: Duration = Duration::from_secs(300);
+const MAX_VIEW_INDEX_PAGES: usize = 15;
+const MAX_SEARCH_INDEX_PAGES: usize = 5;
+const MAX_VIEW_INDEX_ITEMS: usize = 15_000;
+
+#[derive(Debug, Clone)]
+pub struct ViewIndexQuery {
+    pub view: String,
+    pub dir_id: Option<u64>,
+    pub category_id: Option<u64>,
+    pub category_ids: Option<Vec<u64>>,
+    pub query: Option<String>,
+    pub search_scope: Option<String>,
+    pub types: Option<Vec<String>>,
+    pub extensions: Option<Vec<String>>,
+}
+
+impl ViewIndexQuery {
+    pub fn cache_key(&self) -> String {
+        match self.view.as_str() {
+            "drive" => format!("drive:{}", self.dir_id.unwrap_or(1)),
+            "favorites" => "favorites".to_string(),
+            "trash" => format!("trash:{}", self.dir_id.unwrap_or(0)),
+            "category" => format!("category:{}", self.category_id.unwrap_or(0)),
+            "categories_cross" => {
+                let mut ids = self.category_ids.clone().unwrap_or_default();
+                ids.sort_unstable();
+                ids.dedup();
+                let id_part = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join("&");
+                let mut ts = self.types.clone().unwrap_or_default();
+                ts.sort();
+                format!("categories-cross:{id_part}:{}", ts.join(","))
+            }
+            "search" => {
+                let scope = self.search_scope.as_deref().unwrap_or("all");
+                let dir = self.dir_id.unwrap_or(0);
+                let q = self.query.as_deref().unwrap_or("").trim();
+                let mut ts = self.types.clone().unwrap_or_default();
+                ts.sort();
+                let mut exts = self.extensions.clone().unwrap_or_default();
+                exts.sort();
+                format!("search:{scope}:{dir}:{q}:{}:{}", ts.join(","), exts.join(","))
+            }
+            other => format!(
+                "{other}:{}:{}:{}:{}",
+                self.dir_id.unwrap_or(0),
+                self.category_id.unwrap_or(0),
+                self.query.as_deref().unwrap_or(""),
+                self.search_scope.as_deref().unwrap_or("all")
+            ),
+        }
+    }
+}
+
+type InflightIndexRx =
+    tokio::sync::watch::Receiver<Option<Result<(Arc<Vec<FileItem>>, bool), String>>>;
 
 pub struct KDriveClient {
     base_url: String,
     http: Client,
     token: RwLock<Option<String>>,
     preferred_page_limit: AtomicU32,
-    shuffle_cache: std::sync::Mutex<HashMap<String, (Instant, Arc<Vec<FileItem>>)>>,
+    view_index_cache: std::sync::Mutex<HashMap<String, (Instant, bool, Arc<Vec<FileItem>>)>>,
+    inflight_view_index: std::sync::Mutex<HashMap<String, InflightIndexRx>>,
 }
 
 const URL_PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
@@ -120,7 +176,8 @@ impl KDriveClient {
             http,
             token: RwLock::new(token),
             preferred_page_limit: AtomicU32::new(1000),
-            shuffle_cache: std::sync::Mutex::new(HashMap::new()),
+            view_index_cache: std::sync::Mutex::new(HashMap::new()),
+            inflight_view_index: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -346,11 +403,7 @@ impl KDriveClient {
             match self.parse_envelope::<Vec<FileItem>>(resp).await {
                 Ok((mut files, next_cursor, has_more)) => {
                     normalize_items(&mut files);
-                    return Ok(PagedFiles {
-                        files,
-                        cursor: next_cursor,
-                        has_more,
-                    });
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
@@ -386,11 +439,7 @@ impl KDriveClient {
         let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
             self.parse_envelope(resp).await?;
         normalize_items(&mut files);
-        Ok(PagedFiles {
-            files,
-            cursor: next_cursor,
-            has_more,
-        })
+        Ok(PagedFiles::from_page(files, next_cursor, has_more))
     }
 
     pub async fn get_file(&self, file_id: u64) -> Result<FileItem, AppError> {
@@ -445,11 +494,7 @@ impl KDriveClient {
                         }
                     }
                     normalize_items(&mut files);
-                    return Ok(PagedFiles {
-                        files,
-                        cursor: next_cursor,
-                        has_more,
-                    });
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
@@ -530,11 +575,7 @@ impl KDriveClient {
                 }
 
                 normalize_items(&mut out);
-                Ok::<PagedFiles, AppError>(PagedFiles {
-                    files: out,
-                    cursor: cur,
-                    has_more,
-                })
+                Ok::<PagedFiles, AppError>(PagedFiles::from_page(out, cur, has_more))
             }
             .await;
 
@@ -565,11 +606,11 @@ impl KDriveClient {
                 self.parse_envelope(req.send().await?).await?;
             files.retain(|f| f.kind != "dir" && !f.name.is_empty());
             normalize_items(&mut files);
-            Ok::<PagedFiles, AppError>(PagedFiles {
+            Ok::<PagedFiles, AppError>(PagedFiles::from_page(
                 files,
-                cursor: next_cur.map(|c| format!("lm:{c}")),
+                next_cur.map(|c| format!("lm:{c}")),
                 has_more,
-            })
+            ))
         }
         .await;
 
@@ -581,11 +622,7 @@ impl KDriveClient {
                 if failures == attempts {
                     Err(last_err.unwrap_or(e))
                 } else {
-                    Ok(PagedFiles {
-                        files: Vec::new(),
-                        cursor: None,
-                        has_more: false,
-                    })
+                    Ok(PagedFiles::from_page(Vec::new(), None, false))
                 }
             }
         }
@@ -673,11 +710,7 @@ impl KDriveClient {
         types: Option<&[String]>,
     ) -> Result<PagedFiles, AppError> {
         if category_ids.is_empty() {
-            return Ok(PagedFiles {
-                files: Vec::new(),
-                cursor: None,
-                has_more: false,
-            });
+            return Ok(PagedFiles::from_page(Vec::new(), None, false));
         }
         if category_ids.len() == 1 && types.map(|t| t.is_empty()).unwrap_or(true) {
             return self
@@ -709,11 +742,7 @@ impl KDriveClient {
             match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
                 Ok((mut files, next_cursor, has_more)) => {
                     normalize_items(&mut files);
-                    return Ok(PagedFiles {
-                        files,
-                        cursor: next_cursor,
-                        has_more,
-                    });
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
@@ -778,11 +807,7 @@ impl KDriveClient {
             match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
                 Ok((mut files, next_cursor, has_more)) => {
                     normalize_items(&mut files);
-                    return Ok(PagedFiles {
-                        files,
-                        cursor: next_cursor,
-                        has_more,
-                    });
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
@@ -866,51 +891,59 @@ impl KDriveClient {
             Some("shared_with_me") => format!("/3/drive/{DRIVE_ID}/files/search/shared_with_me"),
             _ => format!("/3/drive/{DRIVE_ID}/files/search"),
         };
-        let mut req = self.authed(Method::GET, &path)?.query(&[
-            ("with", FILE_WITH_FIELDS),
-            ("limit", &limit.to_string()),
-        ]);
-        if !query.trim().is_empty() {
-            req = req.query(&[("query", query)]);
-        }
-        if let Some(exts) = extensions {
-            for ext in exts {
-                req = req.query(&[("extensions[]", ext.as_str())]);
+        let mut active_limit = limit;
+        loop {
+            let mut req = self.authed(Method::GET, &path)?.query(&[
+                ("with", FILE_WITH_FIELDS),
+                ("limit", &active_limit.to_string()),
+            ]);
+            if !query.trim().is_empty() {
+                req = req.query(&[("query", query)]);
+            }
+            if let Some(exts) = extensions {
+                for ext in exts {
+                    req = req.query(&[("extensions[]", ext.as_str())]);
+                }
+            }
+            if let Some(dir_id) = directory_id {
+                if scope.is_none() || scope == Some("all") {
+                    req = req.query(&[
+                        ("directory_id", dir_id.to_string()),
+                        ("depth", "unlimited".to_string()),
+                    ]);
+                }
+            }
+            if let Some(ob) = order_by {
+                if !ob.is_empty() && ob != "default" {
+                    let od = order_dir.unwrap_or("desc");
+                    req = req.query(&[
+                        ("order_by[]", ob),
+                        (&format!("order_for[{ob}]"), od),
+                    ]);
+                }
+            }
+            if let Some(ts) = types {
+                for t in ts {
+                    req = req.query(&[("types[]", t.as_str())]);
+                }
+            }
+            if let Some(c) = cursor {
+                req = req.query(&[("cursor", c)]);
+            }
+            match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
+                Ok((mut files, next_cursor, has_more)) => {
+                    normalize_items(&mut files);
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
+                }
+                Err(AppError::Api {
+                    status: 400 | 422, ..
+                }) if active_limit > 200 => {
+                    self.preferred_page_limit.store(200, Ordering::Relaxed);
+                    active_limit = 200;
+                }
+                Err(e) => return Err(e),
             }
         }
-        if let Some(dir_id) = directory_id {
-            if scope.is_none() || scope == Some("all") {
-                req = req.query(&[
-                    ("directory_id", dir_id.to_string()),
-                    ("depth", "unlimited".to_string()),
-                ]);
-            }
-        }
-        if let Some(ob) = order_by {
-            if !ob.is_empty() && ob != "default" {
-                let od = order_dir.unwrap_or("desc");
-                req = req.query(&[
-                    ("order_by[]", ob),
-                    (&format!("order_for[{ob}]"), od),
-                ]);
-            }
-        }
-        if let Some(ts) = types {
-            for t in ts {
-                req = req.query(&[("types[]", t.as_str())]);
-            }
-        }
-        if let Some(c) = cursor {
-            req = req.query(&[("cursor", c)]);
-        }
-        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
-            self.parse_envelope(req.send().await?).await?;
-        normalize_items(&mut files);
-        Ok(PagedFiles {
-            files,
-            cursor: next_cursor,
-            has_more,
-        })
     }
 
     pub async fn list_largest_files(&self, limit: u32) -> Result<Vec<FileItem>, AppError> {
@@ -1056,9 +1089,37 @@ impl KDriveClient {
     }
 
     pub fn invalidate_shuffle_cache(&self) {
-        if let Ok(mut guard) = self.shuffle_cache.lock() {
+        if let Ok(mut guard) = self.view_index_cache.lock() {
             guard.clear();
         }
+    }
+
+    pub fn seed_view_index(&self, key: &str, files: Vec<FileItem>, complete: bool) {
+        let shared = Arc::new(files);
+        if let Ok(mut guard) = self.view_index_cache.lock() {
+            let now = Instant::now();
+            guard.retain(|_, (ts, _, _)| now.duration_since(*ts) < VIEW_INDEX_CACHE_TTL);
+            if guard.len() >= MAX_VIEW_INDEX_ENTRIES && !guard.contains_key(key) {
+                if let Some(oldest_key) = guard
+                    .iter()
+                    .min_by_key(|(_, (ts, _, _))| *ts)
+                    .map(|(k, _)| k.clone())
+                {
+                    guard.remove(&oldest_key);
+                }
+            }
+            guard.insert(key.to_string(), (now, complete, shared));
+        }
+    }
+
+    pub fn get_cached_view_index(&self, key: &str) -> Option<(Arc<Vec<FileItem>>, bool)> {
+        self.view_index_cache.lock().ok().and_then(|mut guard| {
+            let now = Instant::now();
+            guard.retain(|_, (ts, _, _)| now.duration_since(*ts) < VIEW_INDEX_CACHE_TTL);
+            guard
+                .get(key)
+                .map(|(_, complete, items)| (Arc::clone(items), *complete))
+        })
     }
 
     pub async fn create_directory(
@@ -1649,23 +1710,39 @@ impl KDriveClient {
         Ok(())
     }
 
-    async fn fetch_shuffle_pages(
+    async fn fetch_view_index_pages(
         &self,
-        view: &str,
-        dir_id: Option<u64>,
-        category_id: Option<u64>,
-        query: Option<&str>,
-        search_scope: Option<&str>,
+        q: &ViewIndexQuery,
+        seed: Option<(Vec<FileItem>, Option<String>)>,
         limit: u32,
-    ) -> Result<Vec<FileItem>, AppError> {
+    ) -> Result<(Vec<FileItem>, bool), AppError> {
         let mut all: Vec<FileItem> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut cursor: Option<String> = None;
 
-        for _ in 0..10 {
-            let page = match view {
+        if let Some((seed_files, seed_cursor)) = seed {
+            for item in seed_files {
+                if seen.insert(item.id) {
+                    all.push(item);
+                }
+            }
+            cursor = seed_cursor;
+            if cursor.is_none() {
+                return Ok((all, true));
+            }
+        }
+
+        let max_pages = if q.view == "search" {
+            MAX_SEARCH_INDEX_PAGES
+        } else {
+            MAX_VIEW_INDEX_PAGES
+        };
+        let mut complete = false;
+        for _ in 0..max_pages {
+            let page = match q.view.as_str() {
                 "drive" => {
-                    let did = dir_id.unwrap_or(1);
-                    self.list_directory_light(did, cursor.as_deref(), limit)
+                    let did = q.dir_id.unwrap_or(1);
+                    self.list_directory(did, cursor.as_deref(), limit, "default", "desc")
                         .await?
                 }
                 "recents" => self.list_recent_files(cursor.as_deref(), 100).await?,
@@ -1674,34 +1751,168 @@ impl KDriveClient {
                         .await?
                 }
                 "trash" => {
-                    self.list_special("trash", cursor.as_deref(), limit, None, None)
-                        .await?
+                    if let Some(did) = q.dir_id.filter(|&d| d > 0) {
+                        self.list_trash_directory(did, cursor.as_deref(), limit, None, None)
+                            .await?
+                    } else {
+                        self.list_special("trash", cursor.as_deref(), limit, None, None)
+                            .await?
+                    }
                 }
                 "category" => {
-                    let cid = category_id
+                    let cid = q
+                        .category_id
                         .ok_or_else(|| AppError::InvalidInput("category_id requis".into()))?;
                     self.list_category_files(cid, cursor.as_deref(), limit, None, None)
                         .await?
                 }
+                "categories_cross" => {
+                    let ids = q.category_ids.as_deref().unwrap_or(&[]);
+                    self.list_cross_category_files(
+                        ids,
+                        cursor.as_deref(),
+                        limit,
+                        q.types.as_deref(),
+                    )
+                    .await?
+                }
                 "search" => {
-                    let q = query.unwrap_or("");
-                    if q.trim().is_empty() {
+                    let text = q.query.as_deref().unwrap_or("");
+                    if text.trim().is_empty() && q.extensions.as_ref().map(|e| e.is_empty()).unwrap_or(true) {
+                        complete = true;
                         break;
                     }
-                    self.search_files(q, search_scope, cursor.as_deref(), limit, None, None, None, None, None)
-                        .await?
+                    self.search_files(
+                        text,
+                        q.search_scope.as_deref(),
+                        cursor.as_deref(),
+                        limit,
+                        q.types.as_deref(),
+                        None,
+                        None,
+                        q.dir_id,
+                        q.extensions.as_deref(),
+                    )
+                    .await?
                 }
-                _ => break,
+                _ => {
+                    complete = true;
+                    break;
+                }
             };
 
-            all.extend(page.files);
+            let mut added = 0usize;
+            for item in page.files {
+                if seen.insert(item.id) {
+                    all.push(item);
+                    added += 1;
+                }
+            }
             cursor = page.cursor;
-            if !page.has_more || cursor.is_none() || all.len() >= 10000 {
+            if !page.has_more || cursor.is_none() || added == 0 {
+                complete = true;
+                break;
+            }
+            if all.len() >= MAX_VIEW_INDEX_ITEMS {
+                complete = false;
                 break;
             }
         }
 
-        Ok(all)
+        Ok((all, complete))
+    }
+
+    pub async fn ensure_view_index(
+        &self,
+        q: &ViewIndexQuery,
+        seed: Option<(Vec<FileItem>, Option<String>)>,
+        force_refresh: bool,
+    ) -> Result<(Arc<Vec<FileItem>>, bool, u64), AppError> {
+        let started = Instant::now();
+        let cache_key = q.cache_key();
+
+        if !force_refresh {
+            if let Some((items, complete)) = self.get_cached_view_index(&cache_key) {
+                return Ok((items, complete, started.elapsed().as_millis() as u64));
+            }
+        }
+
+        let existing_rx = if !force_refresh {
+            self.inflight_view_index
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&cache_key).cloned())
+        } else {
+            None
+        };
+
+        if let Some(mut rx) = existing_rx {
+            loop {
+                if let Some(res) = rx.borrow().clone() {
+                    return res
+                        .map(|(items, complete)| {
+                            (items, complete, started.elapsed().as_millis() as u64)
+                        })
+                        .map_err(AppError::Network);
+                }
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+            if let Some((items, complete)) = self.get_cached_view_index(&cache_key) {
+                return Ok((items, complete, started.elapsed().as_millis() as u64));
+            }
+        }
+
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        if let Ok(mut guard) = self.inflight_view_index.lock() {
+            guard.insert(cache_key.clone(), rx);
+        }
+
+        let initial_limit = self.preferred_page_limit.load(Ordering::Relaxed);
+        let fetch_res = match self
+            .fetch_view_index_pages(q, seed.clone(), initial_limit)
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(AppError::Api {
+                status: 400 | 422, ..
+            }) if initial_limit > 200 => {
+                self.preferred_page_limit.store(200, Ordering::Relaxed);
+                self.fetch_view_index_pages(q, seed, 200).await
+            }
+            Err(e) => Err(e),
+        };
+
+        if let Ok(mut guard) = self.inflight_view_index.lock() {
+            guard.remove(&cache_key);
+        }
+
+        match fetch_res {
+            Ok((files, complete)) => {
+                let shared = Arc::new(files);
+                if let Ok(mut guard) = self.view_index_cache.lock() {
+                    let now = Instant::now();
+                    guard.retain(|_, (ts, _, _)| now.duration_since(*ts) < VIEW_INDEX_CACHE_TTL);
+                    if guard.len() >= MAX_VIEW_INDEX_ENTRIES && !guard.contains_key(&cache_key) {
+                        if let Some(oldest_key) = guard
+                            .iter()
+                            .min_by_key(|(_, (ts, _, _))| *ts)
+                            .map(|(k, _)| k.clone())
+                        {
+                            guard.remove(&oldest_key);
+                        }
+                    }
+                    guard.insert(cache_key, (now, complete, Arc::clone(&shared)));
+                }
+                let _ = tx.send(Some(Ok((Arc::clone(&shared), complete))));
+                Ok((shared, complete, started.elapsed().as_millis() as u64))
+            }
+            Err(e) => {
+                let _ = tx.send(Some(Err(e.to_string())));
+                Err(e)
+            }
+        }
     }
 
     pub async fn pick_random_media(
@@ -1712,58 +1923,18 @@ impl KDriveClient {
         query: Option<&str>,
         search_scope: Option<&str>,
     ) -> Result<Option<FileItem>, AppError> {
-        let cache_key = format!(
-            "{view}:{}:{}:{}:{}",
-            dir_id.unwrap_or(0),
-            category_id.unwrap_or(0),
-            query.unwrap_or(""),
-            search_scope.unwrap_or("all")
-        );
-
-        let cached = self.shuffle_cache.lock().ok().and_then(|mut guard| {
-            let now = Instant::now();
-            guard.retain(|_, (ts, _)| now.duration_since(*ts) < SHUFFLE_CACHE_TTL);
-            guard.get(&cache_key).map(|(_, items)| Arc::clone(items))
-        });
-        if let Some(items) = cached {
-            return Ok(pick_random_from(items));
-        }
-
-        let initial_limit = self.preferred_page_limit.load(Ordering::Relaxed);
-        let all = match self
-            .fetch_shuffle_pages(view, dir_id, category_id, query, search_scope, initial_limit)
-            .await
-        {
-            Ok(files) => files,
-            Err(AppError::Api {
-                status: 400 | 422,
-                description,
-                code,
-            }) if initial_limit > 200 => {
-                self.preferred_page_limit.store(200, Ordering::Relaxed);
-                eprintln!(
-                    "shuffle: limit=1000 rejected by API (code {code}: {description}), falling back to limit=200"
-                );
-                self.fetch_shuffle_pages(view, dir_id, category_id, query, search_scope, 200)
-                    .await?
-            }
-            Err(e) => return Err(e),
+        let q = ViewIndexQuery {
+            view: view.to_string(),
+            dir_id,
+            category_id,
+            category_ids: None,
+            query: query.map(|s| s.to_string()),
+            search_scope: search_scope.map(|s| s.to_string()),
+            types: None,
+            extensions: None,
         };
-
-        let shared = Arc::new(all);
-        if let Ok(mut guard) = self.shuffle_cache.lock() {
-            if guard.len() >= MAX_SHUFFLE_CACHE_ENTRIES {
-                if let Some(oldest_key) = guard
-                    .iter()
-                    .min_by_key(|(_, (ts, _))| *ts)
-                    .map(|(k, _)| k.clone())
-                {
-                    guard.remove(&oldest_key);
-                }
-            }
-            guard.insert(cache_key, (Instant::now(), Arc::clone(&shared)));
-        }
-        Ok(pick_random_from(shared))
+        let (items, _, _) = self.ensure_view_index(&q, None, false).await?;
+        Ok(pick_random_from(items))
     }
 }
 

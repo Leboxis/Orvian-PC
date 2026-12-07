@@ -1,8 +1,8 @@
 use crate::state::AppState;
-use orvian_core::api::client::KDriveClient;
+use orvian_core::api::client::{KDriveClient, ViewIndexQuery};
 use orvian_core::api::models::{
     Category, DriveInfo, FileItem, PagedFiles, StorageAnalytics, StorageCategoryStats, TrashCount,
-    UserProfile,
+    UserProfile, ViewTotalSummary,
 };
 use orvian_core::auth;
 use orvian_core::cache::db::{PinnedSpace, UserPreferences};
@@ -136,6 +136,47 @@ pub async fn get_drive_info(
 const MAX_DIRECTORY_PAGES: usize = 10;
 const DEFAULT_PAGE_LIMIT: u32 = 1000;
 
+fn attach_or_spawn_view_index(
+    app: &AppHandle,
+    client: &Arc<KDriveClient>,
+    query: ViewIndexQuery,
+    page: &mut PagedFiles,
+    force_refresh: bool,
+) {
+    let key = query.cache_key();
+    if !page.has_more {
+        client.seed_view_index(&key, page.files.clone(), true);
+        page.total_count = Some(page.files.len());
+        page.total_complete = Some(true);
+        return;
+    }
+    if !force_refresh {
+        if let Some((cached, complete)) = client.get_cached_view_index(&key) {
+            page.total_count = Some(cached.len());
+            page.total_complete = Some(complete);
+            return;
+        }
+    }
+    let client_bg = Arc::clone(client);
+    let app_bg = app.clone();
+    let seed = Some((page.files.clone(), page.cursor.clone()));
+    tokio::spawn(async move {
+        if let Ok((items, complete, elapsed_ms)) =
+            client_bg.ensure_view_index(&query, seed, force_refresh).await
+        {
+            let _ = app_bg.emit(
+                "view-total-updated",
+                ViewTotalSummary {
+                    key,
+                    total: items.len(),
+                    complete,
+                    elapsed_ms,
+                },
+            );
+        }
+    });
+}
+
 async fn fetch_remaining_directory_pages(
     client: &orvian_core::api::client::KDriveClient,
     dir_id: u64,
@@ -157,11 +198,7 @@ async fn fetch_remaining_directory_pages(
         cursor = page.cursor;
         has_more = page.has_more;
     }
-    Ok(PagedFiles {
-        files: all,
-        cursor,
-        has_more,
-    })
+    Ok(PagedFiles::from_page(all, cursor, has_more))
 }
 
 async fn fetch_all_directory_pages(
@@ -197,11 +234,7 @@ pub async fn get_cached_folder(
     if files.is_empty() {
         return Ok(None);
     }
-    Ok(Some(PagedFiles {
-        files,
-        cursor: None,
-        has_more: false,
-    }))
+    Ok(Some(PagedFiles::from_page(files, None, false)))
 }
 
 #[tauri::command]
@@ -237,9 +270,22 @@ pub async fn list_folder(
             let od = order_dir.clone();
             let cached_snapshot = cached.clone();
             tokio::spawn(async move {
+                let started = std::time::Instant::now();
                 match fetch_all_directory_pages(&client, dir_id, &ob, &od).await {
                     Ok(fresh) => {
-                        let _ = db.upsert_directory_files(dir_id, &fresh.files, !fresh.has_more);
+                        let complete = !fresh.has_more;
+                        let key = format!("drive:{dir_id}");
+                        client.seed_view_index(&key, fresh.files.clone(), complete);
+                        let _ = app_bg.emit(
+                            "view-total-updated",
+                            ViewTotalSummary {
+                                key,
+                                total: fresh.files.len(),
+                                complete,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                            },
+                        );
+                        let _ = db.upsert_directory_files(dir_id, &fresh.files, complete);
                         let normalized = db
                             .get_directory_files(dir_id, &ob, desc)
                             .unwrap_or(fresh.files);
@@ -253,15 +299,19 @@ pub async fn list_folder(
                     Err(_) => {}
                 }
             });
-            return Ok(PagedFiles {
-                files: cached,
-                cursor: None,
-                has_more: false,
-            });
+            let mut res = PagedFiles::from_page(cached.clone(), None, false);
+            let key = format!("drive:{dir_id}");
+            if let Some((idx_items, complete)) = state.client.get_cached_view_index(&key) {
+                res.total_count = Some(idx_items.len());
+                res.total_complete = Some(complete);
+            } else {
+                state.client.seed_view_index(&key, cached, true);
+            }
+            return Ok(res);
         }
     }
 
-    let page1 = handle_auth_err(
+    let mut page1 = handle_auth_err(
         &app,
         state
             .client
@@ -272,7 +322,12 @@ pub async fn list_folder(
         .db
         .upsert_directory_files(dir_id, &page1.files, !page1.has_more)?;
 
-    if page1.has_more && page1.cursor.is_some() {
+    let key = format!("drive:{dir_id}");
+    if !page1.has_more {
+        state.client.seed_view_index(&key, page1.files.clone(), true);
+        page1.total_count = Some(page1.files.len());
+        page1.total_complete = Some(true);
+    } else if page1.cursor.is_some() {
         let client = state.client.clone();
         let db = state.db.clone();
         let app_bg = app.clone();
@@ -281,10 +336,22 @@ pub async fn list_folder(
         let all = page1.files.clone();
         let cur = page1.cursor.clone();
         tokio::spawn(async move {
+            let started = std::time::Instant::now();
             if let Ok(full) =
                 fetch_remaining_directory_pages(&client, dir_id, &ob, &od, all, cur, true).await
             {
-                let _ = db.upsert_directory_files(dir_id, &full.files, !full.has_more);
+                let complete = !full.has_more;
+                client.seed_view_index(&key, full.files.clone(), complete);
+                let _ = app_bg.emit(
+                    "view-total-updated",
+                    ViewTotalSummary {
+                        key,
+                        total: full.files.len(),
+                        complete,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    },
+                );
+                let _ = db.upsert_directory_files(dir_id, &full.files, complete);
                 let _ = app_bg.emit("folder-updated", dir_id);
             }
         });
@@ -365,8 +432,21 @@ pub async fn list_special_view(
     };
 
     if cursor.is_none() && !force && !has_custom_sort {
-        if let Ok(Some(cached)) = state.db.get_cached_special_view(&cache_key) {
+        if let Ok(Some(mut cached)) = state.db.get_cached_special_view(&cache_key) {
             if !cached.files.is_empty() {
+                if view != "recents" {
+                    let q = ViewIndexQuery {
+                        view: view.clone(),
+                        dir_id: None,
+                        category_id,
+                        category_ids: None,
+                        query: None,
+                        search_scope: None,
+                        types: None,
+                        extensions: None,
+                    };
+                    attach_or_spawn_view_index(&app, &state.client, q, &mut cached, false);
+                }
                 let client = state.client.clone();
                 let db = state.db.clone();
                 let app_bg = app.clone();
@@ -375,7 +455,20 @@ pub async fn list_special_view(
                 let cached_snapshot = cached.files.clone();
                 tokio::spawn(async move {
                     match fetch_special_view_page(&client, &view_bg, category_id, None, limit, None, None).await {
-                        Ok(fresh) => {
+                        Ok(mut fresh) => {
+                            if view_bg != "recents" {
+                                let q = ViewIndexQuery {
+                                    view: view_bg.clone(),
+                                    dir_id: None,
+                                    category_id,
+                                    category_ids: None,
+                                    query: None,
+                                    search_scope: None,
+                                    types: None,
+                                    extensions: None,
+                                };
+                                attach_or_spawn_view_index(&app_bg, &client, q, &mut fresh, false);
+                            }
                             let _ = db.set_cached_special_view(&key_bg, &fresh);
                             if fresh.files != cached_snapshot {
                                 let _ = app_bg.emit("special-view-updated", key_bg);
@@ -392,7 +485,7 @@ pub async fn list_special_view(
         }
     }
 
-    let fresh = handle_auth_err(
+    let mut fresh = handle_auth_err(
         &app,
         fetch_special_view_page(
             &state.client,
@@ -405,6 +498,19 @@ pub async fn list_special_view(
         )
         .await,
     )?;
+    if cursor.is_none() && view != "recents" {
+        let q = ViewIndexQuery {
+            view: view.clone(),
+            dir_id: None,
+            category_id,
+            category_ids: None,
+            query: None,
+            search_scope: None,
+            types: None,
+            extensions: None,
+        };
+        attach_or_spawn_view_index(&app, &state.client, q, &mut fresh, force);
+    }
     if cursor.is_none() && !has_custom_sort {
         let _ = state.db.set_cached_special_view(&cache_key, &fresh);
     }
@@ -420,7 +526,7 @@ pub async fn list_cross_category_files(
     limit: Option<u32>,
     types: Option<Vec<String>>,
 ) -> Result<PagedFiles, AppError> {
-    handle_auth_err(
+    let mut page = handle_auth_err(
         &app,
         state
             .client
@@ -431,7 +537,21 @@ pub async fn list_cross_category_files(
                 types.as_deref(),
             )
             .await,
-    )
+    )?;
+    if cursor.is_none() {
+        let q = ViewIndexQuery {
+            view: "categories_cross".to_string(),
+            dir_id: None,
+            category_id: None,
+            category_ids: Some(category_ids),
+            query: None,
+            search_scope: None,
+            types,
+            extensions: None,
+        };
+        attach_or_spawn_view_index(&app, &state.client, q, &mut page, false);
+    }
+    Ok(page)
 }
 
 #[tauri::command]
@@ -444,7 +564,7 @@ pub async fn list_trash_folder(
     order_by: Option<String>,
     order_dir: Option<String>,
 ) -> Result<PagedFiles, AppError> {
-    handle_auth_err(
+    let mut page = handle_auth_err(
         &app,
         state
             .client
@@ -456,7 +576,21 @@ pub async fn list_trash_folder(
                 order_dir.as_deref(),
             )
             .await,
-    )
+    )?;
+    if cursor.is_none() {
+        let q = ViewIndexQuery {
+            view: "trash".to_string(),
+            dir_id: Some(dir_id),
+            category_id: None,
+            category_ids: None,
+            query: None,
+            search_scope: None,
+            types: None,
+            extensions: None,
+        };
+        attach_or_spawn_view_index(&app, &state.client, q, &mut page, false);
+    }
+    Ok(page)
 }
 
 #[tauri::command]
@@ -505,7 +639,7 @@ pub async fn search_files(
     directory_id: Option<u64>,
     extensions: Option<Vec<String>>,
 ) -> Result<PagedFiles, AppError> {
-    handle_auth_err(
+    let mut page = handle_auth_err(
         &app,
         state
             .client
@@ -521,7 +655,55 @@ pub async fn search_files(
                 extensions.as_deref(),
             )
             .await,
-    )
+    )?;
+    if cursor.is_none() {
+        let q = ViewIndexQuery {
+            view: "search".to_string(),
+            dir_id: directory_id,
+            category_id: None,
+            category_ids: None,
+            query: Some(query),
+            search_scope: scope,
+            types,
+            extensions,
+        };
+        attach_or_spawn_view_index(&app, &state.client, q, &mut page, false);
+    }
+    Ok(page)
+}
+
+#[tauri::command]
+pub async fn get_view_all_items(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    view: String,
+    dir_id: Option<u64>,
+    category_id: Option<u64>,
+    category_ids: Option<Vec<u64>>,
+    query: Option<String>,
+    search_scope: Option<String>,
+    types: Option<Vec<String>>,
+    extensions: Option<Vec<String>>,
+    force_refresh: Option<bool>,
+) -> Result<Vec<FileItem>, AppError> {
+    let q = ViewIndexQuery {
+        view,
+        dir_id,
+        category_id,
+        category_ids,
+        query,
+        search_scope,
+        types,
+        extensions,
+    };
+    let (items, _, _) = handle_auth_err(
+        &app,
+        state
+            .client
+            .ensure_view_index(&q, None, force_refresh.unwrap_or(false))
+            .await,
+    )?;
+    Ok((*items).clone())
 }
 
 #[tauri::command]

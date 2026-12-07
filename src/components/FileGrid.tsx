@@ -43,6 +43,8 @@ export const FileGrid = memo(function FileGrid({
   const [containerWidth, setContainerWidth] = useState(960);
 
   const selectedIds = useDriveStore((s) => s.selectedIds);
+  const selectAllMode = useDriveStore((s) => s.selectAllMode);
+  const excludedIds = useDriveStore((s) => s.excludedIds);
   const focusedId = useDriveStore((s) => s.focusedId);
   const loading = useDriveStore((s) => s.loading);
   const selectOnly = useDriveStore((s) => s.selectOnly);
@@ -194,7 +196,8 @@ export const FileGrid = memo(function FileGrid({
       // Read selection from the store so this callback stays stable: depending on
       // `selectedIds` here would invalidate every memoized card on each click.
       const live = useDriveStore.getState();
-      if (!live.selectedIds.has(id)) live.selectOnly(id);
+      const isSel = live.selectAllMode ? !live.excludedIds.has(id) : live.selectedIds.has(id);
+      if (!isSel) live.selectOnly(id);
       onContextMenu(item, { x: e.clientX, y: e.clientY });
     },
     [onContextMenu],
@@ -298,7 +301,7 @@ export const FileGrid = memo(function FileGrid({
                     showSize={showSize}
                     showCategories={showCategories}
                     showExtension={showExtension}
-                    selected={selectedIds.has(item.id)}
+                    selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
                     focused={focusedId === item.id}
                     onClick={handleCardClick}
                     onDoubleClick={handleCardDoubleClick}
