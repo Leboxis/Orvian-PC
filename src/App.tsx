@@ -5,6 +5,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { IconAlertTriangle, IconArrowBackUp, IconRefresh, IconTrashX, IconUpload, IconX } from '@tabler/icons-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { BulkActionBar } from './components/BulkActionBar';
+import { ConfirmDuplicateUploadModal } from './components/ConfirmDuplicateUploadModal';
 import { ConfirmTrashModal } from './components/ConfirmTrashModal';
 import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
@@ -40,6 +41,11 @@ import { useUpdateStore } from './stores/updateStore';
 
 function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function baseName(p: string): string {
+  const parts = p.replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts[parts.length - 1] || p;
 }
 
 function newTransferId(prefix: string): string {
@@ -266,6 +272,85 @@ export default function App() {
     active: false,
     paths: [],
   });
+  const [pendingDuplicateUpload, setPendingDuplicateUpload] = useState<{
+    destId: number;
+    targetFolderName: string;
+    allPaths: string[];
+    nonDuplicatePaths: string[];
+    duplicateNames: string[];
+    prefix: 'drop' | 'up';
+  } | null>(null);
+
+  const executeUpload = useCallback((paths: string[], destId: number, prefix: 'drop' | 'up') => {
+    if (paths.length === 0) return;
+    const st = useDriveStore.getState();
+    const txId = newTransferId(prefix);
+    const firstName = baseName(paths[0]) || 'Importation';
+    st.startOptimisticTransfer(txId, firstName, 'upload', { localPaths: paths });
+    void api
+      .uploadLocalPaths(txId, paths, destId, st.handleTransferEvent)
+      .then(() => useDriveStore.getState().refreshAfterMutation())
+      .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
+  }, []);
+
+  const initiateUpload = useCallback(
+    async (paths: string[], prefix: 'drop' | 'up') => {
+      if (paths.length === 0) return;
+      const st = useDriveStore.getState();
+      const destId =
+        st.view === 'drive'
+          ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id)
+          : st.rootFolder.id;
+      const targetFolderName =
+        st.view === 'drive'
+          ? (st.breadcrumbs.at(-1)?.name ?? st.rootFolder.name)
+          : st.rootFolder.name;
+
+      let existingItems: FileItem[] = [];
+      if (st.view === 'drive') {
+        existingItems = st.items;
+      } else {
+        try {
+          const cached = await api.getCachedFolder(destId, st.sortBy, st.sortDir);
+          if (cached?.files) {
+            existingItems = cached.files;
+          } else {
+            const page = await api.listFolder(destId, st.sortBy, st.sortDir, false);
+            existingItems = page.files;
+          }
+        } catch {
+          existingItems = [];
+        }
+      }
+
+      const existingNames = new Set(existingItems.map((item) => item.name.trim().toLowerCase()));
+      const duplicateNames: string[] = [];
+      const nonDuplicatePaths: string[] = [];
+      for (const p of paths) {
+        const name = baseName(p);
+        if (existingNames.has(name.trim().toLowerCase())) {
+          duplicateNames.push(name);
+        } else {
+          nonDuplicatePaths.push(p);
+        }
+      }
+
+      if (duplicateNames.length > 0) {
+        setPendingDuplicateUpload({
+          destId,
+          targetFolderName,
+          allPaths: paths,
+          nonDuplicatePaths,
+          duplicateNames,
+          prefix,
+        });
+        return;
+      }
+
+      executeUpload(paths, destId, prefix);
+    },
+    [executeUpload],
+  );
 
   useEffect(() => {
     if (videoOrientationFilter !== 'all') {
@@ -435,19 +520,7 @@ export default function App() {
           } else if (ev.payload.type === 'drop') {
             setDragOverlay({ active: false, paths: [] });
             if (ev.payload.paths.length > 0) {
-              const destId =
-                st.view === 'drive'
-                  ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id)
-                  : st.rootFolder.id;
-              const txId = newTransferId('drop');
-              const firstName =
-                ev.payload.paths[0].replace(/\\/g, '/').split('/').filter(Boolean).pop() ??
-                'Importation';
-              st.startOptimisticTransfer(txId, firstName, 'upload', { localPaths: ev.payload.paths });
-              void api
-                .uploadLocalPaths(txId, ev.payload.paths, destId, st.handleTransferEvent)
-                .then(() => useDriveStore.getState().refreshAfterMutation())
-                .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
+              void initiateUpload(ev.payload.paths, 'drop');
             }
           }
         })
@@ -464,7 +537,7 @@ export default function App() {
       unlistenViewTotal?.();
       unlistenDrop?.();
     };
-  }, [setAuthenticated]);
+  }, [initiateUpload, setAuthenticated]);
 
   const handleOpenItem = useCallback(
     (item: FileItem) => {
@@ -514,21 +587,8 @@ export default function App() {
     if (!selected) return;
     const paths = Array.isArray(selected) ? selected : [selected];
     if (paths.length === 0) return;
-    const st = useDriveStore.getState();
-    const destId =
-      st.view === 'drive'
-        ? (st.breadcrumbs.at(-1)?.id ?? st.rootFolder.id)
-        : st.rootFolder.id;
-    const txId = newTransferId('up');
-    const firstName = paths[0].replace(/\\/g, '/').split('/').filter(Boolean).pop() ?? 'Importation';
-    st.startOptimisticTransfer(txId, firstName, 'upload', { localPaths: paths });
-    try {
-      await api.uploadLocalPaths(txId, paths, destId, st.handleTransferEvent);
-      await useDriveStore.getState().refreshAfterMutation();
-    } catch (err) {
-      useDriveStore.getState().failTransfer(txId, toErrorMessage(err));
-    }
-  }, []);
+    await initiateUpload(paths, 'up');
+  }, [initiateUpload]);
 
   const handleDropMove = useCallback(async (destDirId: number, draggedId: number | null) => {
     const st = useDriveStore.getState();
@@ -636,6 +696,7 @@ export default function App() {
   const modalOpen =
     quickLookId != null ||
     pendingTrash.items.length > 0 ||
+    pendingDuplicateUpload !== null ||
     folderPicker !== null ||
     colorModalFolder !== null ||
     confirmEmptyTrash ||
@@ -1456,6 +1517,29 @@ export default function App() {
         active={dragOverlay.active}
         paths={dragOverlay.paths}
         targetFolderName={dropTargetName}
+      />
+
+      <ConfirmDuplicateUploadModal
+        open={pendingDuplicateUpload !== null}
+        targetFolderName={pendingDuplicateUpload?.targetFolderName ?? dropTargetName}
+        duplicateNames={pendingDuplicateUpload?.duplicateNames ?? []}
+        totalCount={pendingDuplicateUpload?.allPaths.length ?? 0}
+        onCancel={() => setPendingDuplicateUpload(null)}
+        onUploadAll={() => {
+          if (!pendingDuplicateUpload) return;
+          const { allPaths, destId, prefix } = pendingDuplicateUpload;
+          setPendingDuplicateUpload(null);
+          executeUpload(allPaths, destId, prefix);
+        }}
+        onSkipDuplicates={
+          pendingDuplicateUpload && pendingDuplicateUpload.nonDuplicatePaths.length > 0
+            ? () => {
+                const { nonDuplicatePaths, destId, prefix } = pendingDuplicateUpload;
+                setPendingDuplicateUpload(null);
+                executeUpload(nonDuplicatePaths, destId, prefix);
+              }
+            : undefined
+        }
       />
 
       {authChecked && !authenticated && <TokenOnboardingModal />}

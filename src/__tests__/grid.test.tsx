@@ -1,10 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 import { FileCard } from '../components/FileCard';
+import { FileGrid } from '../components/FileGrid';
+import { ConfirmDuplicateUploadModal } from '../components/ConfirmDuplicateUploadModal';
 import { ContextMenu } from '../components/ContextMenu';
 import { Topbar } from '../components/Topbar';
 import { VideoPlayer } from '../components/VideoPlayer';
 import { Sidebar } from '../components/Sidebar';
+import { useDriveStore } from '../stores/driveStore';
 import type { Category, FileItem } from '../lib/tauri';
 
 const sampleFile: FileItem = {
@@ -116,5 +119,84 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     fireEvent.click(speedBtn);
     expect(speedBtn).toHaveTextContent('1.25x');
     expect(screen.getByRole('button', { name: /Plein écran/i })).toBeInTheDocument();
+  });
+
+  it('FileGrid attaches ResizeObserver after transitioning from empty to populated and updates columns on maximize', () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    const OrigRO = globalThis.ResizeObserver;
+    class MockRO {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe = observe;
+      unobserve = vi.fn();
+      disconnect = disconnect;
+    }
+    vi.stubGlobal('ResizeObserver', MockRO);
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      });
+    try {
+      const baseProps = {
+        categories: sampleCategories,
+        onOpenItem: vi.fn(),
+        onContextMenu: vi.fn(),
+        onDropMove: vi.fn(),
+      };
+      const { rerender } = render(<FileGrid items={[]} {...baseProps} />);
+      expect(observe).not.toHaveBeenCalled();
+
+      const items = Array.from({ length: 8 }, (_, i) => ({
+        ...sampleFile,
+        id: 100 + i,
+        name: `Video-${i}.mp4`,
+      }));
+      rerender(<FileGrid items={items} {...baseProps} />);
+      expect(observe).toHaveBeenCalled();
+
+      act(() => {
+        for (const cb of callbacks) {
+          cb(
+            [{ contentRect: { width: 1680, height: 900 } } as ResizeObserverEntry],
+            {} as ResizeObserver,
+          );
+        }
+      });
+      expect(useDriveStore.getState().visibleColumns).toBeGreaterThanOrEqual(7);
+    } finally {
+      rafSpy.mockRestore();
+      vi.stubGlobal('ResizeObserver', OrigRO);
+    }
+  });
+
+  it('ConfirmDuplicateUploadModal lists duplicates and supports cancel, upload all, and skip', () => {
+    const onCancel = vi.fn();
+    const onUploadAll = vi.fn();
+    const onSkipDuplicates = vi.fn();
+    render(
+      <ConfirmDuplicateUploadModal
+        open
+        targetFolderName="Vidéos"
+        duplicateNames={['clip1.mp4', 'clip2.mp4']}
+        totalCount={3}
+        onCancel={onCancel}
+        onUploadAll={onUploadAll}
+        onSkipDuplicates={onSkipDuplicates}
+      />,
+    );
+    expect(screen.getByText('2 fichiers existent déjà')).toBeInTheDocument();
+    expect(screen.getByText('clip1.mp4')).toBeInTheDocument();
+    expect(screen.getByText('clip2.mp4')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Ignorer les doublons/i }));
+    expect(onSkipDuplicates).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: /Importer quand même/i }));
+    expect(onUploadAll).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: /Annuler/i }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });

@@ -40,6 +40,11 @@ export const FileGrid = memo(function FileGrid({
   loadingMore = false,
 }: FileGridProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const setContainerNode = useCallback((node: HTMLDivElement | null) => {
+    containerRef.current = node;
+    setScrollEl(node);
+  }, []);
   const [containerWidth, setContainerWidth] = useState(960);
 
   const selectedIds = useDriveStore((s) => s.selectedIds);
@@ -82,21 +87,41 @@ export const FileGrid = memo(function FileGrid({
   const showExtension = usePrefsStore((s) => s.prefs.show_extension);
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
+    if (!scrollEl) return;
+    const measureWidth = () => {
+      const style = window.getComputedStyle(scrollEl);
+      const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const w = Math.max(0, scrollEl.clientWidth - padX);
+      if (w > 0) setContainerWidth((prev) => (Math.abs(prev - w) >= 1 ? w : prev));
+    };
+    measureWidth();
     let raf = 0;
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
+    const scheduleWidth = (w: number) => {
       if (!w) return;
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => setContainerWidth(w));
-    });
-    ro.observe(el);
+      raf = requestAnimationFrame(() =>
+        setContainerWidth((prev) => (Math.abs(prev - w) >= 1 ? w : prev)),
+      );
+    };
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver((entries) => {
+            const w = entries[0]?.contentRect.width;
+            if (w) scheduleWidth(w);
+          })
+        : null;
+    ro?.observe(scrollEl);
+    const onWindowResize = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(measureWidth);
+    };
+    window.addEventListener('resize', onWindowResize);
     return () => {
       cancelAnimationFrame(raf);
-      ro.disconnect();
+      ro?.disconnect();
+      window.removeEventListener('resize', onWindowResize);
     };
-  }, []);
+  }, [scrollEl]);
 
   const categoryMap = useMemo(() => {
     const map = new Map<number, Category>();
@@ -151,14 +176,18 @@ export const FileGrid = memo(function FileGrid({
 
   const virtualizer = useVirtualizer({
     count: rowCount,
-    getScrollElement: () => containerRef.current,
+    getScrollElement: () => scrollEl,
     estimateSize: () => estimatedRowHeight,
+    measureElement: (el) => {
+      const h = el.getBoundingClientRect().height;
+      return h > 0 ? h : estimatedRowHeight;
+    },
     overscan: 2,
   });
 
   useEffect(() => {
     virtualizer.measure();
-  }, [estimatedRowHeight, cols, virtualizer]);
+  }, [estimatedRowHeight, cols, containerWidth, scrollEl, virtualizer]);
 
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -251,7 +280,7 @@ export const FileGrid = memo(function FileGrid({
   return (
     <SmoothScroll scrollRef={containerRef} scrollKey={scrollKey}>
       <div
-        ref={containerRef}
+        ref={setContainerNode}
         role="grid"
         onScroll={handleScroll}
         onClick={() => clearSelection()}
@@ -271,6 +300,7 @@ export const FileGrid = memo(function FileGrid({
               <div
                 key={vRow.key}
                 data-index={vRow.index}
+                ref={virtualizer.measureElement}
                 role="row"
                 style={{
                   position: 'absolute',
