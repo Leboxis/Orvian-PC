@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFolderOpen } from '@tabler/icons-react';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
@@ -186,10 +186,34 @@ export const FileGrid = memo(function FileGrid({
     },
     overscan: 2,
   });
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
 
-  useEffect(() => {
+  const prevLayoutRef = useRef<{
+    cols: number;
+    rowHeight: number;
+    scrollKey: string | undefined;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    const prev = prevLayoutRef.current;
+    prevLayoutRef.current = { cols, rowHeight: estimatedRowHeight, scrollKey };
+
     virtualizer.measure();
-  }, [estimatedRowHeight, cols, containerWidth, scrollEl, virtualizer]);
+
+    if (
+      scrollEl &&
+      prev &&
+      prev.scrollKey === scrollKey &&
+      (prev.cols !== cols || prev.rowHeight !== estimatedRowHeight) &&
+      scrollEl.scrollTop > 0
+    ) {
+      const nextScrollTop = Math.max(
+        0,
+        scrollEl.scrollTop * (prev.cols / cols) * (estimatedRowHeight / prev.rowHeight),
+      );
+      scrollEl.scrollTop = nextScrollTop;
+    }
+  }, [estimatedRowHeight, cols, containerWidth, scrollEl, scrollKey, virtualizer]);
 
   useEffect(() => {
     if (revealItemId == null || !scrollEl) return;

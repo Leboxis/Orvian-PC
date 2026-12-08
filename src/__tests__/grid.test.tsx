@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
+import { useRef } from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { FileCard } from '../components/FileCard';
 import { FileGrid } from '../components/FileGrid';
+import { SmoothScroll } from '../components/SmoothScroll';
 import { ConfirmDuplicateUploadModal } from '../components/ConfirmDuplicateUploadModal';
 import { ContextMenu } from '../components/ContextMenu';
 import { Topbar } from '../components/Topbar';
@@ -234,6 +236,127 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
       expect(useDriveStore.getState().revealItemId).toBeNull();
     } finally {
       rafSpy.mockRestore();
+    }
+  });
+
+  it('FileGrid preserves anchored scroll position across sidebar width toggles and SmoothScroll clamps idle RAF delta', () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const OrigRO = globalThis.ResizeObserver;
+    class MockRO {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('ResizeObserver', MockRO);
+
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafQueue.push(cb);
+        return rafQueue.length;
+      });
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = (() => ({
+      matches: false,
+      media: '',
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    try {
+      const items = Array.from({ length: 120 }, (_, i) => ({
+        ...sampleFile,
+        id: 300 + i,
+        name: `Clip-${i}.mp4`,
+      }));
+      render(
+        <FileGrid
+          items={items}
+          categories={sampleCategories}
+          scrollKey="drive:99"
+          onOpenItem={vi.fn()}
+          onContextMenu={vi.fn()}
+          onDropMove={vi.fn()}
+        />,
+      );
+      const grid = screen.getByRole('grid') as HTMLDivElement;
+      const fireWidth = (w: number) => {
+        act(() => {
+          for (const cb of callbacks) {
+            cb([{ contentRect: { width: w, height: 700 } } as ResizeObserverEntry], {} as ResizeObserver);
+          }
+          while (rafQueue.length > 0) rafQueue.shift()?.(16);
+        });
+      };
+
+      fireWidth(920);
+      grid.scrollTop = 2400;
+      fireWidth(1120);
+      expect(grid.scrollTop).toBeLessThan(2400);
+      fireWidth(920);
+      expect(grid.scrollTop).toBeCloseTo(2400, 0);
+
+      function ScrollHarness() {
+        const ref = useRef<HTMLDivElement>(null);
+        const setBox = (node: HTMLDivElement | null) => {
+          ref.current = node;
+          if (!node) return;
+          Object.defineProperty(node, 'clientHeight', { value: 500, configurable: true });
+          Object.defineProperty(node, 'scrollHeight', { value: 4000, configurable: true });
+          node.scrollTo = ((opts?: ScrollToOptions | number, y?: number) => {
+            node.scrollTop = typeof opts === 'number' ? (y ?? 0) : (opts?.top ?? 0);
+          }) as typeof node.scrollTo;
+        };
+        const setContent = (node: HTMLDivElement | null) => {
+          if (!node) return;
+          Object.defineProperty(node, 'scrollHeight', { value: 4000, configurable: true });
+          Object.defineProperty(node, 'offsetHeight', { value: 4000, configurable: true });
+        };
+        return (
+          <SmoothScroll scrollRef={ref} scrollKey="wheel-test">
+            <div ref={setBox} data-testid="wheel-box">
+              <div ref={setContent} data-testid="wheel-content" />
+            </div>
+          </SmoothScroll>
+        );
+      }
+      render(<ScrollHarness />);
+      const wheelBox = screen.getByTestId('wheel-box') as HTMLDivElement;
+      rafQueue.length = 0;
+
+      // Scroll notch 1 and let animation finish to idle
+      wheelBox.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }));
+      let t = 1000;
+      for (let i = 0; i < 80 && rafQueue.length > 0; i++) {
+        t += 16;
+        rafQueue.shift()?.(t);
+      }
+      const settledTop = wheelBox.scrollTop;
+      expect(settledTop).toBeGreaterThan(100);
+      expect(rafQueue.length).toBe(0);
+
+      // Wait 3s idle, then scroll notch 2: first frame must interpolate smoothly, not jump +120px at once
+      wheelBox.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }));
+      const wakeTick = rafQueue.shift();
+      expect(wakeTick).toBeDefined();
+      wakeTick?.(t + 3000);
+      const firstFrameDelta = wheelBox.scrollTop - settledTop;
+      expect(firstFrameDelta).toBeGreaterThan(0);
+      expect(firstFrameDelta).toBeLessThan(60);
+    } finally {
+      window.matchMedia = origMatchMedia;
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+      vi.stubGlobal('ResizeObserver', OrigRO);
     }
   });
 });

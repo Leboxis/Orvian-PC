@@ -118,9 +118,19 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
     let rafId = 0;
     let running = false;
     let idleFrames = 0;
+    let lastFrameTime: number | null = null;
+    let wakeTime = 0;
+    let virtualTime = 1;
+    lenis.raf(virtualTime);
 
     const tick = (time: number) => {
-      lenis?.raf(time);
+      const dt =
+        lastFrameTime === null
+          ? Math.min(Math.max(time - wakeTime, 8), 20)
+          : Math.min(Math.max(time - lastFrameTime, 0), 50);
+      lastFrameTime = time;
+      virtualTime += dt;
+      lenis?.raf(virtualTime);
       const active = Boolean(lenis && (lenis.isScrolling || Math.abs(lenis.velocity) > 0.01));
       if (active) {
         idleFrames = 0;
@@ -130,6 +140,7 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
         rafId = requestAnimationFrame(tick);
       } else {
         running = false;
+        lastFrameTime = null;
         rafId = 0;
       }
     };
@@ -138,6 +149,8 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }:
       idleFrames = 0;
       if (!running) {
         running = true;
+        wakeTime = performance.now();
+        lastFrameTime = null;
         rafId = requestAnimationFrame(tick);
       }
     };
