@@ -429,7 +429,7 @@ export function SortableCategoryStack({
   const isSquare = layoutMode === 'square';
   const gridClass = isSquare
     ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3'
-    : 'grid grid-cols-1 sm:grid-cols-2 gap-2.5';
+    : 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5';
 
   const sortLabels: Record<CategorySortMode, string> = {
     api: 'Par défaut',
@@ -440,7 +440,7 @@ export function SortableCategoryStack({
 
   return (
     <div className="h-full overflow-y-auto pt-3 pb-16">
-      <div className="max-w-4xl mx-auto flex flex-col gap-3">
+      <div className="max-w-6xl mx-auto flex flex-col gap-3">
         <div className="flex items-center justify-between px-1">
           <span className="text-[12px] text-ink-muted tabular-data">
             {crossMode
@@ -552,12 +552,12 @@ export function SortableCategoryStack({
               </Menu.Portal>
             </Menu.Root>
 
-            {/* Square grid vs 2-column stack toggle */}
+            {/* Square grid vs 3-column stack toggle */}
             <button
               type="button"
               aria-label={isSquare ? 'Affichage en liste' : 'Affichage en grille carrée'}
               aria-pressed={isSquare}
-              title={isSquare ? 'Passer en 2 colonnes' : 'Afficher en grille carrée'}
+              title={isSquare ? 'Passer en 3 colonnes' : 'Afficher en grille carrée'}
               onClick={toggleLayout}
               style={
                 isSquare
