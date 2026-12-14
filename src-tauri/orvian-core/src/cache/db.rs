@@ -1,5 +1,6 @@
 use crate::api::models::{Category, FileCategoryRef, FileItem, PagedFiles, StorageAnalytics};
 use crate::error::AppError;
+use crate::proxy::VideoMeta;
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -550,6 +551,28 @@ impl CacheDb {
         }
         txn.commit().map_err(db_err)?;
         Ok(())
+    }
+
+    pub fn get_video_meta_batch(
+        &self,
+        file_ids: &[u64],
+    ) -> Result<std::collections::HashMap<u64, VideoMeta>, AppError> {
+        let mut out = std::collections::HashMap::new();
+        let txn = self.db.begin_read().map_err(db_err)?;
+        let meta = txn.open_table(META_TABLE).map_err(db_err)?;
+        for &fid in file_ids {
+            let key = format!("video_meta:{fid}");
+            if let Some(guard) = meta.get(key.as_str()).map_err(db_err)? {
+                if let Ok(vm) = serde_json::from_str::<VideoMeta>(guard.value()) {
+                    out.insert(fid, vm);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn set_video_meta(&self, file_id: u64, vm: &VideoMeta) -> Result<(), AppError> {
+        self.set_meta(&format!("video_meta:{file_id}"), vm)
     }
 }
 

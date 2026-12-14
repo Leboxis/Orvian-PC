@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import { classifyPreview } from '../lib/format';
 import {
   matchesExcludesAndExtensions,
   matchesSearchQuery,
@@ -8,317 +7,59 @@ import {
 } from '../lib/searchQuery';
 import {
   api,
-  type Category,
-  type DriveInfo,
   type FileItem,
   type PagedFiles,
-  type TransferEvent,
-  type UserProfile,
-  type ViewTotalSummary,
 } from '../lib/tauri';
+import {
+  activeCacheKey,
+  cacheView,
+  DEFAULT_ROOT_STORAGE_KEY,
+  FAVORITES_INITIAL_LIMIT,
+  FAVORITES_MORE_LIMIT,
+  inflightPrefetches,
+  inflightSpecialPrefetches,
+  invalidateMemoryKeys,
+  memoryViewCache,
+  patchMemoryCacheFiles,
+  sortItems,
+  specialCacheKey,
+  VIEW_CACHE_TTL_MS,
+} from './driveCache';
+import {
+  apiTypesForFilter,
+  classifyFileFilterType,
+  FAVORITES_ROOT_CRUMB_ID,
+  type ActiveTransfer,
+  type ApiErrorToast,
+  type BreadcrumbNode,
+  type DriveState,
+  type FileTypeFilter,
+  type FolderOrigin,
+  type NavView,
+  type SearchOrigin,
+  type SearchScope,
+  type SortField,
+  type UndoEntry,
+  type VideoOrientation,
+  type VideoOrientationFilter,
+} from './driveTypes';
 
-export type NavView = 'drive' | 'recents' | 'favorites' | 'categories' | 'trash' | 'search' | 'storage';
-export type SearchScope = 'all' | 'folder' | 'favorites' | 'trash';
-
-export interface SearchOrigin {
-  view: Exclude<NavView, 'search'>;
-  activeCategoryId: number | null;
-  activeCategoryIds: number[];
-}
-
-export interface FolderOrigin {
-  view: 'favorites' | 'recents' | 'categories' | 'search';
-  categoryId: number | null;
-  categoryIds: number[];
-  searchQuery: string;
-}
-
-export const FAVORITES_ROOT_CRUMB_ID = -2;
-export type SortField = 'default' | 'added_at' | 'last_modified_at' | 'name' | 'size' | 'type';
-export type FileTypeFilter = 'all' | 'video' | 'image' | 'dir' | 'other';
-export type VideoOrientation = 'landscape' | 'portrait' | 'square';
-export type VideoOrientationFilter = 'all' | VideoOrientation;
-
-export function classifyFileFilterType(item: FileItem): Exclude<FileTypeFilter, 'all'> {
-  if (item.type === 'dir' || item.extension_type === 'dir') return 'dir';
-  if (item.extension_type === 'video') return 'video';
-  if (item.extension_type === 'image') return 'image';
-  const kind = classifyPreview(item.name, item.mime_type);
-  if (kind === 'video') return 'video';
-  if (kind === 'image') return 'image';
-  return 'other';
-}
-
-function apiTypesForFilter(
-  fileType: FileTypeFilter,
-  orientation: VideoOrientationFilter,
-): string[] | null {
-  if (orientation !== 'all') return ['video'];
-  if (fileType === 'video') return ['video'];
-  if (fileType === 'image') return ['image'];
-  if (fileType === 'dir') return ['dir'];
-  return null;
-}
-
-export interface ApiErrorToast {
-  message: string;
-  retry?: () => void;
-}
-
-export interface BreadcrumbNode {
-  id: number;
-  name: string;
-}
-
-export interface ActiveTransfer {
-  id: string;
-  name: string;
-  kind: 'upload' | 'download' | string;
-  loaded: number;
-  total: number;
-  status: 'running' | 'completed' | 'failed' | 'cancelled';
-  error?: string;
-  localPath?: string;
-  localPaths?: string[];
-  fileId?: number;
-  inTrash?: boolean;
-  startedAt?: number;
-  lastProgressAt?: number;
-  lastLoaded?: number;
-  speedBps?: number;
-}
-
-export interface UndoEntry {
-  label: string;
-  cancelIds: string[];
-}
-
-interface DriveState {
-  authenticated: boolean;
-  authChecked: boolean;
-  profile: UserProfile | null;
-  driveInfo: DriveInfo | null;
-  categories: Category[];
-  view: NavView;
-  activeCategoryId: number | null;
-  activeCategoryIds: number[];
-  rootFolder: BreadcrumbNode;
-  breadcrumbs: BreadcrumbNode[];
-  folderOrigin: FolderOrigin | null;
-  trashBreadcrumbs: BreadcrumbNode[];
-  trashCount: number;
-  undoStack: UndoEntry[];
-  undoToast: string | null;
-  items: FileItem[];
-  loading: boolean;
-  loadingMore: boolean;
-  hasMore: boolean;
-  nextCursor: string | null;
-  totalCount: number | null;
-  totalCountComplete: boolean;
-  totalCountKey: string | null;
-  filteredTotalCount: number | null;
-  error: string | null;
-  sortBy: SortField;
-  sortDir: 'asc' | 'desc';
-  fileTypeFilter: FileTypeFilter;
-  videoOrientationFilter: VideoOrientationFilter;
-  videoOrientations: Record<number, VideoOrientation>;
-  viewMode: 'grid' | 'list';
-  visibleColumns: number;
-  selectedIds: Set<number>;
-  selectAllMode: boolean;
-  excludedIds: Set<number>;
-  resolvingSelection: boolean;
-  focusedId: number | null;
-  revealItemId: number | null;
-  localFilter: string;
-  searchQuery: string;
-  searchApiQuery: string;
-  searchClientMatch: boolean;
-  searchScope: SearchScope;
-  searchDirectoryId: number | null;
-  searchDirectoryName: string | null;
-  searchOrigin: SearchOrigin | null;
-  quickLookId: number | null;
-  quickLookAdHoc: FileItem | null;
-  pickingRandom: boolean;
-  transfers: Record<string, ActiveTransfer>;
-  apiError: ApiErrorToast | null;
-
-  setAuthenticated: (auth: boolean) => void;
-  setSessionData: (profile: UserProfile, drive: DriveInfo) => void;
-  bootstrap: () => Promise<void>;
-  resolveDefaultRoot: () => Promise<void>;
-  openFolder: (
-    dirId: number,
-    name?: string,
-    forceRefresh?: boolean,
-    resetOrigin?: boolean,
-  ) => Promise<void>;
-  openStorageView: () => void;
-  prefetchFolder: (dirId: number) => void;
-  prefetchCommonViews: () => void;
-  navigateBreadcrumb: (index: number) => Promise<void>;
-  goUp: () => Promise<void>;
-  openSpecialView: (
-    view: Exclude<NavView, 'drive' | 'search' | 'storage'>,
-    categoryId?: number | null,
-    forceRefresh?: boolean,
-  ) => Promise<void>;
-  openCrossCategories: (categoryIds: number[], forceRefresh?: boolean) => Promise<void>;
-  openTrashFolder: (dirId: number, name?: string, forceRefresh?: boolean) => Promise<void>;
-  navigateTrashBreadcrumb: (index: number) => Promise<void>;
-  refreshTrashCount: () => Promise<void>;
-  emptyTrash: () => Promise<void>;
-  recordUndo: (label: string, cancelIds: string[]) => void;
-  undoLastAction: () => Promise<void>;
-  dismissUndoToast: () => void;
-  createCategory: (name: string, color: string) => Promise<Category>;
-  updateCategory: (categoryId: number, name: string, color?: string | null) => Promise<Category>;
-  deleteCategory: (categoryId: number) => Promise<void>;
-  loadMore: () => Promise<void>;
-  loadMoreRecents: () => Promise<void>;
-  runRemoteSearch: (query: string) => Promise<void>;
-  refreshCurrent: () => Promise<void>;
-  refreshAfterMutation: (opts?: { invalidateFolderId?: number | null; fullReset?: boolean }) => Promise<void>;
-  optimisticRename: (fileId: number, newName: string) => void;
-  optimisticColor: (fileIds: number[], color: string) => void;
-  optimisticFavorite: (fileIds: number[], favorite: boolean) => void;
-  optimisticCategory: (fileIds: number[], categoryId: number, assign: boolean) => void;
-  optimisticRemove: (fileIds: number[], opts?: { affectsTrash?: boolean; invalidateDestId?: number }) => void;
-  updateFileItem: (item: FileItem) => void;
-  applyCachedFolder: (
-    dirId: number,
-    files: FileItem[],
-    expectedSort?: { sortBy: SortField; sortDir: 'asc' | 'desc' },
-  ) => void;
-  applyCachedSpecialView: (key: string, page: PagedFiles) => void;
-  applyViewTotal: (summary: ViewTotalSummary) => void;
-  recomputeFilteredTotal: () => Promise<void>;
-  failTransfer: (id: string, error: string) => void;
-  setSort: (field: SortField, dir?: 'asc' | 'desc') => Promise<void>;
-  setFileTypeFilter: (filter: FileTypeFilter) => Promise<void>;
-  setVideoOrientationFilter: (orientation: VideoOrientationFilter) => Promise<void>;
-  resetFilters: () => Promise<void>;
-  recordVideoOrientation: (fileId: number, width: number, height: number) => void;
-  resolveVisibleVideoOrientations: () => Promise<void>;
-  setViewMode: (mode: 'grid' | 'list') => void;
-  setVisibleColumns: (columns: number) => void;
-  setLocalFilter: (filter: string) => void;
-  setSearchScope: (scope: SearchScope) => void;
-  clearSearch: () => void;
-  setApiError: (error: ApiErrorToast) => void;
-  clearApiError: () => void;
-  selectOnly: (id: number) => void;
-  toggleSelect: (id: number) => void;
-  selectRange: (targetId: number, orderedIds: number[]) => void;
-  setSelection: (ids: number[]) => void;
-  selectAll: (visibleItems: FileItem[]) => void;
-  clearSelection: () => void;
-  resolveSelectedItems: (visibleItems: FileItem[]) => Promise<FileItem[]>;
-  setFocusedId: (id: number | null) => void;
-  openQuickLook: (id: number | null) => void;
-  requestRevealItem: (id: number | null) => void;
-  clearRevealItem: () => void;
-  openRandomMedia: () => Promise<void>;
-  startOptimisticTransfer: (
-    id: string,
-    name: string,
-    kind: 'upload' | 'download',
-    opts?: { localPaths?: string[]; fileId?: number; inTrash?: boolean },
-  ) => void;
-  handleTransferEvent: (ev: TransferEvent) => void;
-  dismissTransfer: (id: string) => void;
-}
-
-interface CachedViewEntry {
-  files: FileItem[];
-  cursor: string | null;
-  hasMore: boolean;
-  totalCount?: number | null;
-  totalComplete?: boolean;
-  fetchedAt: number;
-}
-
-const memoryViewCache = new Map<string, CachedViewEntry>();
-const inflightPrefetches = new Set<string>();
-const inflightSpecialPrefetches = new Map<string, Promise<PagedFiles | null>>();
-const MAX_MEMORY_VIEWS = 160;
-const VIEW_CACHE_TTL_MS = 45_000;
-const FAVORITES_INITIAL_LIMIT = 100;
-const FAVORITES_MORE_LIMIT = 200;
-const DEFAULT_ROOT_STORAGE_KEY = 'orvian:default-root';
-
-function cacheView(key: string, entry: Omit<CachedViewEntry, 'fetchedAt'>) {
-  memoryViewCache.delete(key);
-  memoryViewCache.set(key, { ...entry, fetchedAt: Date.now() });
-  while (memoryViewCache.size > MAX_MEMORY_VIEWS) {
-    const oldest = memoryViewCache.keys().next().value;
-    if (oldest === undefined) break;
-    memoryViewCache.delete(oldest);
-  }
-}
-
-function specialCacheKey(
-  view: NavView,
-  categoryId: number | null,
-  sortBy: SortField,
-  sortDir: 'asc' | 'desc',
-): string {
-  const base = activeCacheKey(view, categoryId);
-  return sortBy === 'default' ? base : `${base}:${sortBy}:${sortDir}`;
-}
-
-function sortItems(files: FileItem[], field: SortField, dir: 'asc' | 'desc'): FileItem[] {
-  if (field === 'default') return files;
-  const sign = dir === 'asc' ? 1 : -1;
-  return [...files].sort((a, b) => {
-    const dirOrder = (b.type === 'dir' ? 1 : 0) - (a.type === 'dir' ? 1 : 0);
-    if (dirOrder !== 0) return dirOrder;
-    let ord: number;
-    switch (field) {
-      case 'size':
-        ord = (a.size ?? 0) - (b.size ?? 0);
-        break;
-      case 'added_at':
-        ord = (a.added_at ?? a.created_at ?? 0) - (b.added_at ?? b.created_at ?? 0);
-        break;
-      case 'last_modified_at':
-        ord = (a.last_modified_at ?? 0) - (b.last_modified_at ?? 0);
-        break;
-      case 'type':
-        ord = (a.extension_type ?? '').localeCompare(b.extension_type ?? '');
-        if (ord === 0) ord = a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' });
-        break;
-      default:
-        ord = a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' });
-    }
-    return ord * sign;
-  });
-}
-
-function invalidateMemoryKeys(predicate: (key: string) => boolean) {
-  for (const key of Array.from(memoryViewCache.keys())) {
-    if (predicate(key)) memoryViewCache.delete(key);
-  }
-  for (const key of Array.from(inflightPrefetches)) {
-    if (predicate(key)) inflightPrefetches.delete(key);
-  }
-  for (const key of Array.from(inflightSpecialPrefetches.keys())) {
-    if (predicate(key)) inflightSpecialPrefetches.delete(key);
-  }
-}
-
-function patchMemoryCacheFiles(updater: (files: FileItem[]) => FileItem[]) {
-  for (const [key, entry] of memoryViewCache.entries()) {
-    memoryViewCache.set(key, { ...entry, files: updater(entry.files) });
-  }
-}
-
-function activeCacheKey(view: NavView, categoryId: number | null): string {
-  return view === 'categories' && categoryId != null ? `category:${categoryId}` : view;
-}
+export {
+  classifyFileFilterType,
+  FAVORITES_ROOT_CRUMB_ID,
+  type ActiveTransfer,
+  type ApiErrorToast,
+  type BreadcrumbNode,
+  type FileTypeFilter,
+  type FolderOrigin,
+  type NavView,
+  type SearchOrigin,
+  type SearchScope,
+  type SortField,
+  type UndoEntry,
+  type VideoOrientation,
+  type VideoOrientationFilter,
+};
 
 function buildViewIndexParams(s: DriveState): {
   key: string;
@@ -472,6 +213,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   fileTypeFilter: 'all',
   videoOrientationFilter: 'all',
   videoOrientations: {},
+  videoMeta: {},
   viewMode: 'grid',
   visibleColumns: 1,
   selectedIds: new Set(),
@@ -2017,6 +1759,27 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       // ignore transient thumbnail errors
     } finally {
       for (const id of missing) inFlightVideoOrientations.delete(id);
+    }
+  },
+
+  applyVideoMeta: (fileId, meta) =>
+    set((s) => ({
+      videoMeta: { ...s.videoMeta, [fileId]: meta },
+    })),
+
+  fetchVideoMetadata: async (fileIds) => {
+    const existing = get().videoMeta;
+    const missing = fileIds.filter((id) => !existing[id]);
+    if (missing.length === 0) return;
+    try {
+      const resolved = await api.getVideoMetadata(missing);
+      if (resolved && Object.keys(resolved).length > 0) {
+        set((s) => ({
+          videoMeta: { ...s.videoMeta, ...resolved },
+        }));
+      }
+    } catch {
+      // ignore non-Tauri or transient probe errors
     }
   },
 

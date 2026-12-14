@@ -1,4 +1,6 @@
-﻿mod storage;
+﻿mod media;
+mod storage;
+pub use media::*;
 pub use storage::*;
 
 use crate::state::AppState;

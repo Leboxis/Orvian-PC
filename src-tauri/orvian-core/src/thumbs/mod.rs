@@ -318,7 +318,13 @@ impl ThumbCache {
             }
         };
         let (raw, ct) = fetched;
-        let bytes = Bytes::from(raw);
+        let max_dim = width.max(height).clamp(128, 420);
+        let (bytes, ct) = tokio::task::spawn_blocking(move || compact_thumbnail(raw, ct, max_dim))
+            .await
+            .unwrap_or_else(|_| (Bytes::new(), "image/jpeg".to_string()));
+        if bytes.is_empty() {
+            return Err(Self::unavailable());
+        }
         let _ = tokio::fs::create_dir_all(&self.disk_dir).await;
         let prev_len = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
         if tokio::fs::write(&path, &bytes).await.is_ok() {
@@ -415,6 +421,38 @@ pub fn classify_orientation(w: u32, h: u32) -> &'static str {
     } else {
         "square"
     }
+}
+
+/// Re-encodes oversized thumbnails (> max_dim or > 38 KiB) into compact 82%-quality JPEG
+/// so WebView2 never decodes multi-megapixel previews into large GPU textures for 200px cards.
+fn compact_thumbnail(raw: Vec<u8>, orig_ct: String, max_dim: u32) -> (Bytes, String) {
+    if raw.len() <= 38 * 1024 {
+        if let Some((w, h)) = parse_image_dimensions(&raw) {
+            if w <= max_dim && h <= max_dim {
+                return (Bytes::from(raw), orig_ct);
+            }
+        } else {
+            return (Bytes::from(raw), orig_ct);
+        }
+    }
+    let Ok(img) = image::load_from_memory(&raw) else {
+        return (Bytes::from(raw), orig_ct);
+    };
+    let (w, h) = (img.width(), img.height());
+    let resized = if w > max_dim || h > max_dim {
+        img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let mut out = Vec::with_capacity(24 * 1024);
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+    if enc.encode_image(&resized.to_rgb8()).is_ok()
+        && !out.is_empty()
+        && (w > max_dim || h > max_dim || out.len() < raw.len())
+    {
+        return (Bytes::from(out), "image/jpeg".to_string());
+    }
+    (Bytes::from(raw), orig_ct)
 }
 
 /// Reads pixel dimensions from PNG, JPEG, or WebP headers without full image decoding.

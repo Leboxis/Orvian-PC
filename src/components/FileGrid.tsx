@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFolderOpen } from '@tabler/icons-react';
+import { classifyPreview } from '../lib/format';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
 import type { Category, FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
@@ -54,6 +55,8 @@ export const FileGrid = memo(function FileGrid({
   const focusedId = useDriveStore((s) => s.focusedId);
   const revealItemId = useDriveStore((s) => s.revealItemId);
   const loading = useDriveStore((s) => s.loading);
+  const videoMeta = useDriveStore((s) => s.videoMeta);
+  const fetchVideoMetadata = useDriveStore((s) => s.fetchVideoMetadata);
   const selectOnly = useDriveStore((s) => s.selectOnly);
   const clearRevealItem = useDriveStore((s) => s.clearRevealItem);
   const toggleSelect = useDriveStore((s) => s.toggleSelect);
@@ -292,6 +295,27 @@ export const FileGrid = memo(function FileGrid({
     }
   }, [hasMore, loadingMore, onEndReached]);
 
+  const virtualRows = virtualizer.getVirtualItems();
+
+  useEffect(() => {
+    if (inTrash || virtualRows.length === 0) return;
+    const videoIds: number[] = [];
+    for (const vRow of virtualRows) {
+      const start = vRow.index * cols;
+      for (let idx = start; idx < Math.min(items.length, start + cols); idx++) {
+        const it = items[idx];
+        if (it && it.type !== 'dir' && (it.extension_type === 'video' || classifyPreview(it.name, it.mime_type) === 'video')) {
+          videoIds.push(it.id);
+        }
+      }
+    }
+    if (videoIds.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void fetchVideoMetadata(videoIds);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [virtualRows, cols, items, inTrash, fetchVideoMetadata]);
+
   if (error && items.length === 0) {
     return (
       <div className="h-full flex flex-col items-center justify-center text-ink-muted gap-3 px-6">
@@ -344,7 +368,7 @@ export const FileGrid = memo(function FileGrid({
             position: 'relative',
           }}
         >
-          {virtualizer.getVirtualItems().map((vRow) => {
+          {virtualRows.map((vRow) => {
             const start = vRow.index * cols;
             const rowItems = items.slice(start, start + cols);
             return (
@@ -376,6 +400,7 @@ export const FileGrid = memo(function FileGrid({
                     color={item.color ?? null}
                     categoryIds={catIdsById.get(item.id) ?? EMPTY_CAT_IDS}
                     categoryMap={categoryMap}
+                    videoMeta={videoMeta[item.id]}
                     inTrash={inTrash}
                     aspect={cardAspect}
                     showSize={showSize}

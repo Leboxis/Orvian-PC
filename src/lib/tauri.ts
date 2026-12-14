@@ -140,6 +140,12 @@ export interface BulkResult {
   cancel_ids?: string[];
 }
 
+export interface VideoMeta {
+  duration_secs?: number | null;
+  width?: number | null;
+  height?: number | null;
+}
+
 export interface TrashCount {
   count: number;
   files: number;
@@ -248,6 +254,15 @@ export const api = {
       fileIds,
       inTrash,
     }),
+  getVideoMetadata: (fileIds: number[]) =>
+    invoke<Record<number, VideoMeta>>('get_video_metadata', { fileIds }),
+  saveVideoMetadata: (
+    fileId: number,
+    durationSecs: number | null,
+    width: number | null,
+    height: number | null,
+  ) =>
+    invoke<void>('save_video_metadata', { fileId, durationSecs, width, height }),
   searchFiles: (
     query: string,
     scope?: string | null,

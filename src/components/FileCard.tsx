@@ -11,7 +11,7 @@ import {
   IconStarFilled,
 } from '@tabler/icons-react';
 import { classifyPreview, formatBytes, getExtension } from '../lib/format';
-import { thumbUrl, type Category } from '../lib/tauri';
+import { thumbUrl, type Category, type VideoMeta } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 
 export interface FileCardProps {
@@ -25,6 +25,7 @@ export interface FileCardProps {
   categoryIds: number[];
   categories?: Category[];
   categoryMap?: Map<number, Category>;
+  videoMeta?: VideoMeta;
   inTrash?: boolean;
   aspect: string;
   showSize: boolean;
@@ -64,6 +65,25 @@ function FileGlyph({ name }: { name: string }) {
   }
 }
 
+function formatVideoDuration(secs?: number | null): string | null {
+  if (secs == null || !Number.isFinite(secs) || secs <= 0) return null;
+  const total = Math.round(secs);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+function videoQualityLabel(meta?: VideoMeta): '4K' | 'HD' | null {
+  if (!meta?.width || !meta?.height) return null;
+  const longSide = Math.max(meta.width, meta.height);
+  const shortSide = Math.min(meta.width, meta.height);
+  if (longSide >= 3840 || shortSide >= 2160) return '4K';
+  if (longSide >= 1280 || shortSide >= 720) return 'HD';
+  return null;
+}
+
 export const FileCard = memo(function FileCard({
   id,
   name,
@@ -75,6 +95,7 @@ export const FileCard = memo(function FileCard({
   categoryIds,
   categories,
   categoryMap,
+  videoMeta,
   inTrash = false,
   aspect,
   showSize,
@@ -244,6 +265,23 @@ export const FileCard = memo(function FileCard({
             {ext}
           </span>
         )}
+
+        {previewKind === 'video' && (() => {
+          const quality = videoQualityLabel(videoMeta);
+          const dur = formatVideoDuration(videoMeta?.duration_secs);
+          if (!quality && !dur) return null;
+          return (
+            <span className="pointer-events-none absolute bottom-1.5 right-1.5 px-1.5 py-[1px] rounded-[5px] bg-black/72 backdrop-blur-[2px] text-[10px] font-medium tabular-data text-white/95 flex items-center gap-1 leading-tight">
+              {quality && (
+                <span className="text-[9px] font-bold tracking-[0.03em] text-white/85">
+                  {quality}
+                </span>
+              )}
+              {quality && dur && <span className="opacity-45">·</span>}
+              {dur && <span>{dur}</span>}
+            </span>
+          );
+        })()}
       </div>
 
       <div className="px-1.5 pt-1 pb-1.5 min-w-0 text-center">

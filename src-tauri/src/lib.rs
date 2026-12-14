@@ -157,6 +157,8 @@ pub fn run() {
             commands::empty_trash,
             commands::cancel_actions,
             commands::get_video_orientations,
+            commands::get_video_metadata,
+            commands::save_video_metadata,
             commands::search_files,
             commands::get_view_all_items,
             commands::pick_random_media,

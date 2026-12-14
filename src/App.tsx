@@ -35,7 +35,7 @@ import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
 import { TransferPill } from './components/TransferPill';
 import { UpdateToast } from './components/UpdateToast';
-import { api, type FileItem, type ViewTotalSummary } from './lib/tauri';
+import { api, type FileItem, type VideoMeta, type ViewTotalSummary } from './lib/tauri';
 import { classifyFileFilterType, useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
 import { useUpdateStore } from './stores/updateStore';
@@ -319,13 +319,14 @@ export default function App() {
     let unlistenFolder: (() => void) | undefined;
     let unlistenSpecial: (() => void) | undefined;
     let unlistenViewTotal: (() => void) | undefined;
+    let unlistenVideoMeta: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
 
     // Late-resolving listener registrations are immediately unregistered if the
     // component unmounted meanwhile, so no handler can run twice.
     const keep = (
       unlisten: () => void,
-      slot: 'auth' | 'folder' | 'special' | 'viewTotal' | 'drop',
+      slot: 'auth' | 'folder' | 'special' | 'viewTotal' | 'videoMeta' | 'drop',
     ) => {
       if (disposed) {
         unlisten();
@@ -335,6 +336,7 @@ export default function App() {
       else if (slot === 'folder') unlistenFolder = unlisten;
       else if (slot === 'special') unlistenSpecial = unlisten;
       else if (slot === 'viewTotal') unlistenViewTotal = unlisten;
+      else if (slot === 'videoMeta') unlistenVideoMeta = unlisten;
       else unlistenDrop = unlisten;
     };
 
@@ -392,6 +394,14 @@ export default function App() {
       .then((u) => keep(u, 'viewTotal'))
       .catch(() => {});
 
+    void listen<{ file_id: number; meta: VideoMeta }>('video-meta-updated', (ev) => {
+      if (ev.payload?.meta) {
+        useDriveStore.getState().applyVideoMeta(ev.payload.file_id, ev.payload.meta);
+      }
+    })
+      .then((u) => keep(u, 'videoMeta'))
+      .catch(() => {});
+
     try {
       void getCurrentWebview()
         .onDragDropEvent((ev) => {
@@ -421,6 +431,7 @@ export default function App() {
       unlistenFolder?.();
       unlistenSpecial?.();
       unlistenViewTotal?.();
+      unlistenVideoMeta?.();
       unlistenDrop?.();
     };
   }, [initiateUpload, setAuthenticated]);

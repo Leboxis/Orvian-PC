@@ -1,4 +1,5 @@
-import { IconAlertTriangle, IconDownload, IconRefresh, IconX } from '@tabler/icons-react';
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { IconAlertTriangle, IconDownload, IconExternalLink, IconRefresh, IconX } from '@tabler/icons-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useUpdateStore } from '../stores/updateStore';
 
@@ -106,29 +107,55 @@ export function UpdateToast() {
           )}
 
           {status === 'error' && (
-            <div className="flex items-center gap-2">
-              <span className="w-6 h-6 rounded-full bg-rose-500/12 border border-rose-500/25 text-rose-500 flex items-center justify-center shrink-0">
-                <IconAlertTriangle size={13} stroke={1.75} />
-              </span>
-              <span title={error ?? ''} className="text-[12px] text-ink truncate flex-1">
-                Échec de la mise à jour
-              </span>
-              <button
-                type="button"
-                onClick={() => void checkForUpdate(false)}
-                className="h-7 px-2 rounded-[8px] bg-tray border border-border-default text-[11.5px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                <IconRefresh size={12} stroke={1.75} />
-                Réessayer
-              </button>
-              <button
-                type="button"
-                aria-label="Fermer"
-                onClick={dismiss}
-                className="w-6 h-6 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer shrink-0"
-              >
-                <IconX size={13} stroke={1.75} />
-              </button>
+            <div className="flex flex-col gap-2">
+              <div className="flex items-start gap-2">
+                <span className="w-6 h-6 rounded-full bg-rose-500/12 border border-rose-500/25 text-rose-500 flex items-center justify-center shrink-0 mt-0.5">
+                  <IconAlertTriangle size={13} stroke={1.75} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12px] font-semibold text-ink">
+                    Échec de la mise à jour
+                  </div>
+                  {error && (
+                    <div
+                      title={error}
+                      className="text-[11px] text-ink-muted line-clamp-2 break-words mt-0.5"
+                    >
+                      {error}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label="Fermer"
+                  onClick={dismiss}
+                  className="w-6 h-6 rounded-full hover:bg-surface-hover flex items-center justify-center text-ink-muted hover:text-ink cursor-pointer shrink-0"
+                >
+                  <IconX size={13} stroke={1.75} />
+                </button>
+              </div>
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openUrl('https://github.com/Leboxis/Orvian-PC/releases/latest').catch(
+                      () => {},
+                    )
+                  }
+                  className="h-7 px-2 rounded-[8px] bg-tray border border-border-subtle text-[11.5px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <IconExternalLink size={12} stroke={1.75} />
+                  Release
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void checkForUpdate(false)}
+                  className="h-7 px-2.5 rounded-[8px] bg-tray border border-border-default text-[11.5px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <IconRefresh size={12} stroke={1.75} />
+                  Réessayer
+                </button>
+              </div>
             </div>
           )}
         </motion.div>

@@ -148,9 +148,17 @@ struct MediaQuery {
     start: Option<f64>,
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct VideoMeta {
+    pub duration_secs: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
 pub struct MediaProxy {
     port: u16,
     nonce: String,
+    state: ProxyState,
 }
 
 impl MediaProxy {
@@ -174,13 +182,62 @@ impl MediaProxy {
             .route("/media/{file_id}", get(handle_media).head(handle_media))
             .route("/upscaled/{token}", get(handle_upscaled).head(handle_upscaled))
             .route("/internal/raw/{token}", get(handle_internal_raw).head(handle_internal_raw))
-            .with_state(state);
+            .with_state(state.clone());
 
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
 
-        Ok(Self { port, nonce })
+        Ok(Self { port, nonce, state })
+    }
+
+    pub async fn probe_video_meta(&self, file_id: u64) -> Option<VideoMeta> {
+        if self.state.client.token().is_none() {
+            return None;
+        }
+        let _permit = self.state.ffmpeg_sem.clone().acquire_owned().await.ok()?;
+        let (internal_tok, _token_guard) = self.state.issue_internal_token(file_id);
+        let source_url = format!("http://127.0.0.1:{}/internal/raw/{internal_tok}", self.port);
+        let ffmpeg = resolve_ffmpeg_binary();
+
+        let mut cmd = Command::new(&ffmpeg);
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .args(["-hide_banner", "-i", &source_url]);
+
+        let mut child = cmd.spawn().ok()?;
+        let stderr = child.stderr.take()?;
+        let read = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut buf = Vec::new();
+            let mut limited = stderr.take(MAX_PROBE_STDERR_BYTES);
+            let _ = limited.read_to_end(&mut buf).await;
+            String::from_utf8_lossy(&buf).to_string()
+        })
+        .await;
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+
+        let text = read.ok()?;
+        let duration_secs = parse_ffmpeg_duration(&text);
+        let (width, height) = match parse_ffmpeg_resolution(&text) {
+            Some((w, h)) => (Some(w), Some(h)),
+            None => (None, None),
+        };
+        if duration_secs.is_none() && width.is_none() {
+            return None;
+        }
+        Some(VideoMeta {
+            duration_secs,
+            width,
+            height,
+        })
     }
 
     pub fn url_for_file(&self, file_id: u64, mode: &str) -> String {
@@ -390,6 +447,25 @@ async fn handle_transcode(
     )
     .body(Body::from_stream(stream))
     .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
+}
+
+fn parse_ffmpeg_resolution(stderr: &str) -> Option<(u32, u32)> {
+    for line in stderr.lines() {
+        if !line.contains("Video:") {
+            continue;
+        }
+        for part in line.split(',') {
+            let token = part.trim().split_whitespace().next().unwrap_or("");
+            if let Some((w_str, h_str)) = token.split_once('x') {
+                if let (Ok(w), Ok(h)) = (w_str.parse::<u32>(), h_str.parse::<u32>()) {
+                    if (64..=16384).contains(&w) && (64..=16384).contains(&h) {
+                        return Some((w, h));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn parse_ffmpeg_duration(stderr: &str) -> Option<f64> {
