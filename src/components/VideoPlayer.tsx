@@ -85,6 +85,7 @@ export function VideoPlayer({
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [controlsHovered, setControlsHovered] = useState(false);
   const [catMenuOpen, setCatMenuOpen] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
 
@@ -208,9 +209,16 @@ export function VideoPlayer({
     [activeSrc, duration, isTranscodeStream],
   );
 
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    hideTimer.current = window.setTimeout(() => setControlsVisible(false), 2600);
+  }, []);
+
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
+    revealControls();
     if (v.paused) {
       setPlaying(true);
       void v.play()?.catch(() => setPlaying(false));
@@ -218,7 +226,7 @@ export function VideoPlayer({
       v.pause();
       setPlaying(false);
     }
-  }, []);
+  }, [revealControls]);
 
   const skip = useCallback(
     (delta: number) => {
@@ -255,13 +263,18 @@ export function VideoPlayer({
     }
   }, []);
 
-  const revealControls = useCallback(() => {
-    setControlsVisible(true);
-    if (hideTimer.current) window.clearTimeout(hideTimer.current);
-    hideTimer.current = window.setTimeout(() => setControlsVisible(false), 2600);
-  }, []);
-
   const scrubCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    revealControls();
+    const onActivity = () => revealControls();
+    window.addEventListener('pointermove', onActivity, { passive: true, capture: true });
+    window.addEventListener('mousemove', onActivity, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener('pointermove', onActivity, { capture: true });
+      window.removeEventListener('mousemove', onActivity, { capture: true });
+    };
+  }, [revealControls]);
 
   useEffect(() => {
     return () => {
@@ -316,14 +329,15 @@ export function VideoPlayer({
     duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const bufferedPct =
     duration > 0 ? Math.min(100, Math.max(0, (bufferedEnd / duration) * 100)) : 0;
-  const showChrome = controlsVisible || !playing || isSeeking || catMenuOpen;
+  const showChrome = controlsVisible || !playing || isSeeking || catMenuOpen || controlsHovered;
 
   return (
     <div
       ref={containerRef}
+      onPointerMove={revealControls}
       onMouseMove={revealControls}
       onMouseEnter={revealControls}
-      className="relative w-full h-full bg-black flex items-center justify-center overflow-hidden select-none"
+      className="relative isolate w-full h-full bg-black flex items-center justify-center overflow-hidden select-none"
     >
       <video
         ref={videoRef}
@@ -367,7 +381,7 @@ export function VideoPlayer({
         }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
-        className="w-full h-full object-contain cursor-pointer"
+        className="relative z-0 w-full h-full object-contain cursor-pointer"
       />
 
       {playbackError && (
@@ -406,7 +420,12 @@ export function VideoPlayer({
       {/* Top auto-hiding app-fullscreen header bar */}
       <div
         data-tauri-drag-region
-        className={`absolute top-0 inset-x-0 z-20 px-5 pt-4 pb-10 bg-gradient-to-b from-black/75 via-black/35 to-transparent flex items-center justify-between gap-4 transition-opacity duration-200 ${
+        onMouseEnter={() => setControlsHovered(true)}
+        onMouseLeave={() => {
+          setControlsHovered(false);
+          revealControls();
+        }}
+        className={`absolute top-0 inset-x-0 z-20 gpu-layer px-5 pt-4 pb-10 bg-gradient-to-b from-black/75 via-black/35 to-transparent flex items-center justify-between gap-4 transition-opacity duration-200 ${
           showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -464,7 +483,7 @@ export function VideoPlayer({
             e.stopPropagation();
             onPrev();
           }}
-          className={`absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
+          className={`absolute left-3 top-1/2 -translate-y-1/2 z-20 gpu-layer w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
             showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
@@ -480,7 +499,7 @@ export function VideoPlayer({
             e.stopPropagation();
             onNext();
           }}
-          className={`absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
+          className={`absolute right-3 top-1/2 -translate-y-1/2 z-20 gpu-layer w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
             showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
@@ -503,7 +522,12 @@ export function VideoPlayer({
       {/* Untitled UI bottom control bar (`size="lg"`) */}
       <div
         data-testid="video-controls-bar"
-        className={`absolute bottom-0 inset-x-0 z-20 px-5 pb-4 pt-12 bg-gradient-to-t from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
+        onMouseEnter={() => setControlsHovered(true)}
+        onMouseLeave={() => {
+          setControlsHovered(false);
+          revealControls();
+        }}
+        className={`absolute bottom-0 inset-x-0 z-20 gpu-layer px-5 pb-4 pt-12 bg-gradient-to-t from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
           showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >

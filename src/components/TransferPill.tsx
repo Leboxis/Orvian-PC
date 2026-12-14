@@ -282,6 +282,16 @@ const TransferAttachmentCard = memo(function TransferAttachmentCard({
 export const TransferPill = memo(function TransferPill() {
   const transfers = useDriveStore((s) => s.transfers);
   const dismissTransfer = useDriveStore((s) => s.dismissTransfer);
+  const hideUploadsForMedia = useDriveStore((s) => {
+    if (s.quickLookId == null) return false;
+    const active =
+      s.quickLookAdHoc?.id === s.quickLookId
+        ? s.quickLookAdHoc
+        : s.items.find((i) => i.id === s.quickLookId);
+    if (!active) return false;
+    const kind = classifyPreview(active.name, active.mime_type);
+    return kind === 'video' || kind === 'image';
+  });
   const timersRef = useRef<Map<string, number>>(new Map());
 
   const all = Object.values(transfers);
@@ -326,26 +336,26 @@ export const TransferPill = memo(function TransferPill() {
 
   // Preserve stable insertion order (no jumping between slots when a card finishes)
   // while capping upload cards to MAX_CONCURRENT_UPLOAD_CARDS (3).
-  let visibleUploads = uploads;
-  if (uploads.length > MAX_CONCURRENT_UPLOAD_CARDS) {
+  let visibleUploads = hideUploadsForMedia ? [] : uploads;
+  if (visibleUploads.length > MAX_CONCURRENT_UPLOAD_CARDS) {
     const kept = new Set<string>();
-    for (const tx of uploads) {
+    for (const tx of visibleUploads) {
       if (tx.status === 'running' && kept.size < MAX_CONCURRENT_UPLOAD_CARDS) {
         kept.add(tx.id);
       }
     }
-    for (const tx of uploads) {
+    for (const tx of visibleUploads) {
       if (kept.size >= MAX_CONCURRENT_UPLOAD_CARDS) break;
       kept.add(tx.id);
     }
-    visibleUploads = uploads.filter((tx) => kept.has(tx.id));
+    visibleUploads = visibleUploads.filter((tx) => kept.has(tx.id));
   }
 
   const list = [...downloads, ...visibleUploads];
   if (list.length === 0) return null;
 
   return (
-    <div className="fixed bottom-5 right-20 z-[70] flex flex-col items-end pointer-events-auto">
+    <div className="fixed bottom-5 right-20 z-40 flex flex-col items-end pointer-events-auto">
       <AnimatePresence initial={false}>
         {list.map((tx) => (
           <TransferAttachmentCard key={tx.id} tx={tx} onDismiss={dismissTransfer} />

@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ConfirmTrashModal } from '../components/ConfirmTrashModal';
 import { PromptModal } from '../components/PromptModal';
+import { TransferPill } from '../components/TransferPill';
+import { VideoPlayer } from '../components/VideoPlayer';
 import { api } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 
@@ -112,5 +114,85 @@ describe('Critical bug regression proofs', () => {
 
     const resolved = await useDriveStore.getState().resolveSelectedItems(page1);
     expect(resolved.map((i) => i.id)).toEqual([1, 3, 4]);
+  });
+
+  it('VideoPlayer auto-hides controls during playback and reveals them on window pointer/mouse move', () => {
+    vi.useFakeTimers();
+    try {
+      render(<VideoPlayer src="http://127.0.0.1:9999/media/1?nonce=x" title="clip.mp4" />);
+      const bar = screen.getByTestId('video-controls-bar');
+      expect(bar.className).toContain('opacity-100');
+
+      act(() => {
+        vi.advanceTimersByTime(2700);
+      });
+      expect(bar.className).toContain('opacity-0');
+
+      act(() => {
+        window.dispatchEvent(new Event('pointermove'));
+      });
+      expect(bar.className).toContain('opacity-100');
+
+      act(() => {
+        vi.advanceTimersByTime(2700);
+      });
+      expect(bar.className).toContain('opacity-0');
+
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mousemove'));
+      });
+      expect(bar.className).toContain('opacity-100');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('TransferPill hides upload cards while viewing a video or image in QuickLook and restores them on close', () => {
+    const videoItem = {
+      id: 501,
+      name: 'movie.mp4',
+      type: 'file' as const,
+      has_thumbnail: true,
+      is_favorite: false,
+      categories: [],
+    };
+    const imageItem = {
+      id: 502,
+      name: 'photo.png',
+      type: 'file' as const,
+      has_thumbnail: true,
+      is_favorite: false,
+      categories: [],
+    };
+    useDriveStore.setState({
+      items: [videoItem, imageItem],
+      quickLookId: 501,
+      quickLookAdHoc: null,
+      transfers: {
+        'up-1': {
+          id: 'up-1',
+          name: 'big-file.zip',
+          kind: 'upload',
+          loaded: 25,
+          total: 100,
+          status: 'running',
+        },
+      },
+    });
+
+    const { rerender } = render(<TransferPill />);
+    expect(screen.queryByTestId('transfer-toast')).not.toBeInTheDocument();
+
+    act(() => {
+      useDriveStore.setState({ quickLookId: 502 });
+    });
+    rerender(<TransferPill />);
+    expect(screen.queryByTestId('transfer-toast')).not.toBeInTheDocument();
+
+    act(() => {
+      useDriveStore.setState({ quickLookId: null });
+    });
+    rerender(<TransferPill />);
+    expect(screen.getByTestId('transfer-toast')).toBeInTheDocument();
   });
 });
