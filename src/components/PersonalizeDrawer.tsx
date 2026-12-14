@@ -449,6 +449,7 @@ function PersonalizeDrawerContent() {
             selected: prefs.double_click_action === val,
             onSelect: () => void updatePrefs({ double_click_action: val }),
           })),
+          footer: "Un clic simple ouvre l'élément ; Ctrl+clic ou clic droit permet de sélectionner.",
         },
         {
           title: "Doublon à l'upload",

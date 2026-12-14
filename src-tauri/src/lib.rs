@@ -71,7 +71,7 @@ pub fn run() {
                             .header("Content-Type", safe_ct)
                             .header("Access-Control-Allow-Origin", cors)
                             .header("Cache-Control", "public, max-age=86400")
-                            .body(bytes)
+                            .body(bytes.to_vec())
                         {
                             responder.respond(resp);
                         }
@@ -106,6 +106,10 @@ pub fn run() {
                 prefs.thumb_cache_mb.clamp(16, 65_536).saturating_mul(1024 * 1024),
                 client.clone(),
             ));
+            let thumbs_scan = thumbs.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                thumbs_scan.recompute_disk_bytes();
+            });
             let upscale_cache_dir = data_dir.join("upscale_cache");
             let upscaler = Arc::new(Upscaler::new(
                 data_dir.join("models"),

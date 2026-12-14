@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
   IconAlertTriangle,
   IconCloud,
@@ -258,6 +259,23 @@ export const StorageView = memo(function StorageView() {
 
   useEffect(() => {
     void load();
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen<StorageAnalytics>('storage-analytics-updated', (ev) => {
+      if (!disposed && mountedRef.current && ev.payload) {
+        setData(ev.payload);
+        setLoading(false);
+      }
+    })
+      .then((u) => {
+        if (disposed) u();
+        else unlisten = u;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [load]);
 
   const handleOpenFile = useCallback((file: FileItem) => {

@@ -1,5 +1,6 @@
 use crate::api::client::KDriveClient;
 use crate::error::AppError;
+use bytes::Bytes;
 use lru::LruCache;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
@@ -22,7 +23,7 @@ struct ThumbKey {
 }
 
 struct RamCache {
-    lru: LruCache<ThumbKey, (Vec<u8>, String)>,
+    lru: LruCache<ThumbKey, (Bytes, String)>,
     bytes: usize,
 }
 
@@ -34,11 +35,11 @@ impl RamCache {
         }
     }
 
-    fn get(&mut self, key: &ThumbKey) -> Option<(Vec<u8>, String)> {
+    fn get(&mut self, key: &ThumbKey) -> Option<(Bytes, String)> {
         self.lru.get(key).cloned()
     }
 
-    fn put(&mut self, key: ThumbKey, val: (Vec<u8>, String)) {
+    fn put(&mut self, key: ThumbKey, val: (Bytes, String)) {
         let sz = val.0.len();
         if let Some((_, prev)) = self.lru.push(key, val) {
             self.bytes = self.bytes.saturating_sub(prev.0.len());
@@ -76,11 +77,18 @@ pub struct ThumbCache {
 impl ThumbCache {
     pub fn new(disk_dir: PathBuf, max_disk_bytes: u64, client: Arc<KDriveClient>) -> Self {
         let _ = std::fs::create_dir_all(&disk_dir);
-        let initial_bytes = dir_size(&disk_dir);
+        let disk_bytes = Arc::new(AtomicU64::new(0));
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let scan_dir = disk_dir.clone();
+            let scan_bytes = disk_bytes.clone();
+            handle.spawn_blocking(move || {
+                scan_bytes.store(dir_size(&scan_dir), Ordering::Relaxed);
+            });
+        }
         Self {
             disk_dir,
             max_disk_bytes: AtomicU64::new(max_disk_bytes),
-            disk_bytes: Arc::new(AtomicU64::new(initial_bytes)),
+            disk_bytes,
             evicting: Arc::new(AtomicBool::new(false)),
             client,
             ram: Mutex::new(RamCache::new()),
@@ -88,6 +96,11 @@ impl ThumbCache {
             missing: Mutex::new(LruCache::new(NonZeroUsize::new(NEGATIVE_ENTRIES).unwrap())),
             semaphore: Arc::new(Semaphore::new(6)),
         }
+    }
+
+    pub fn recompute_disk_bytes(&self) {
+        self.disk_bytes
+            .store(dir_size(&self.disk_dir), Ordering::Relaxed);
     }
 
     fn disk_path(&self, key: ThumbKey) -> PathBuf {
@@ -117,7 +130,7 @@ impl ThumbCache {
         file_id: u64,
         width: u32,
         height: u32,
-    ) -> Result<(Vec<u8>, String), AppError> {
+    ) -> Result<(Bytes, String), AppError> {
         self.get_or_fetch_with_mode(file_id, width, height, false)
             .await
     }
@@ -128,7 +141,7 @@ impl ThumbCache {
         width: u32,
         height: u32,
         hd_image: bool,
-    ) -> Result<(Vec<u8>, String), AppError> {
+    ) -> Result<(Bytes, String), AppError> {
         self.get_or_fetch_ex(file_id, width, height, hd_image, false)
             .await
     }
@@ -140,7 +153,7 @@ impl ThumbCache {
         height: u32,
         hd_image: bool,
         trash: bool,
-    ) -> Result<(Vec<u8>, String), AppError> {
+    ) -> Result<(Bytes, String), AppError> {
         let key = ThumbKey {
             file_id,
             width,
@@ -164,15 +177,16 @@ impl ThumbCache {
         }
 
         let path = self.disk_path(key);
-        if let Ok(bytes) = tokio::fs::read(&path).await {
-            if bytes.is_empty() {
+        if let Ok(raw) = tokio::fs::read(&path).await {
+            if raw.is_empty() {
                 self.missing
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .put(key, std::time::Instant::now());
                 return Err(Self::unavailable());
             }
-            let ct = Self::detect_content_type(&bytes);
+            let ct = Self::detect_content_type(&raw);
+            let bytes = Bytes::from(raw);
             self.ram
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -207,9 +221,10 @@ impl ThumbCache {
                 {
                     return Err(Self::unavailable());
                 }
-                if let Ok(bytes) = tokio::fs::read(&path).await {
-                    if !bytes.is_empty() {
-                        let ct = Self::detect_content_type(&bytes);
+                if let Ok(raw) = tokio::fs::read(&path).await {
+                    if !raw.is_empty() {
+                        let ct = Self::detect_content_type(&raw);
+                        let bytes = Bytes::from(raw);
                         self.ram
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
@@ -302,7 +317,8 @@ impl ThumbCache {
                 }
             }
         };
-        let (bytes, ct) = fetched;
+        let (raw, ct) = fetched;
+        let bytes = Bytes::from(raw);
         let _ = tokio::fs::create_dir_all(&self.disk_dir).await;
         let prev_len = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
         if tokio::fs::write(&path, &bytes).await.is_ok() {

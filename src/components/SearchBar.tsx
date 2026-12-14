@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { IconFolder, IconSearch, IconWorld, IconX } from '@tabler/icons-react';
-import { motion } from 'motion/react';
 import { useDriveStore, type SearchScope } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
 
@@ -123,11 +122,10 @@ export function SearchBar() {
   };
 
   return (
-    <motion.div
+    <div
       data-tauri-drag-region="false"
-      animate={{ width: focused || draft ? 460 : 390 }}
-      transition={{ type: 'spring', stiffness: 440, damping: 34 }}
-      className={`h-8 max-w-full rounded-full pl-3.5 pr-1.5 flex items-center gap-2 border transition-colors duration-120 ${
+      style={{ width: focused || draft ? 460 : 390, contain: 'layout style' }}
+      className={`h-9 max-w-full rounded-full pl-3.5 pr-1 flex items-center gap-2 border transition-[width,border-color,background-color] duration-150 ease-out ${
         focused
           ? 'bg-surface border-[var(--user-accent)] shadow-[0_0_0_2px_color-mix(in_srgb,var(--user-accent)_18%,transparent)]'
           : 'bg-tray border-border-subtle hover:border-border-default'
@@ -194,13 +192,13 @@ export function SearchBar() {
           title={`Rechercher uniquement dans ${folderLabel}`}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => selectScope('folder')}
-          className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
+          className={`h-[26px] flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
             isFolderScope
               ? 'bg-[var(--user-accent)] text-white shadow-xs'
               : 'text-ink-muted hover:text-ink'
           }`}
         >
-          <IconFolder size={11} stroke={1.9} />
+          <IconFolder size={12} stroke={1.9} />
           <span>{folderLabel}</span>
         </button>
         <button
@@ -209,16 +207,16 @@ export function SearchBar() {
           title="Rechercher dans tout le Drive"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => selectScope('all')}
-          className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium transition-colors cursor-pointer ${
+          className={`h-[26px] flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
             !isFolderScope
               ? 'bg-[var(--user-accent)] text-white shadow-xs'
               : 'text-ink-muted hover:text-ink'
           }`}
         >
-          <IconWorld size={11} stroke={1.9} />
+          <IconWorld size={12} stroke={1.9} />
           <span>Drive</span>
         </button>
       </div>
-    </motion.div>
+    </div>
   );
 }

@@ -1,10 +1,18 @@
 import { memo, useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { IconAlertTriangle, IconFile, IconFolderFilled, IconFolderOpen, IconStarFilled } from '@tabler/icons-react';
+import {
+  IconAlertTriangle,
+  IconArrowDown,
+  IconArrowUp,
+  IconFile,
+  IconFolderFilled,
+  IconFolderOpen,
+  IconStarFilled,
+} from '@tabler/icons-react';
 import { classifyPreview, formatBytes, formatDate } from '../lib/format';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
 import type { FileItem } from '../lib/tauri';
-import { useDriveStore } from '../stores/driveStore';
+import { useDriveStore, type SortField } from '../stores/driveStore';
 import { SmoothScroll } from './SmoothScroll';
 
 interface FileListRowProps {
@@ -139,6 +147,7 @@ export const FileList = memo(function FileList({
   loadingMore = false,
 }: FileListProps) {
   const parentRef = useRef<HTMLDivElement>(null);
+  const syncScrollRef = useRef<((top: number) => void) | null>(null);
   const [parentEl, setParentEl] = useState<HTMLDivElement | null>(null);
   const setParentNode = useCallback((node: HTMLDivElement | null) => {
     parentRef.current = node;
@@ -150,11 +159,25 @@ export const FileList = memo(function FileList({
   const excludedIds = useDriveStore((s) => s.excludedIds);
   const revealItemId = useDriveStore((s) => s.revealItemId);
   const loading = useDriveStore((s) => s.loading);
+  const sortBy = useDriveStore((s) => s.sortBy);
+  const sortDir = useDriveStore((s) => s.sortDir);
+  const setSort = useDriveStore((s) => s.setSort);
   const selectOnly = useDriveStore((s) => s.selectOnly);
   const clearRevealItem = useDriveStore((s) => s.clearRevealItem);
   const toggleSelect = useDriveStore((s) => s.toggleSelect);
   const selectRange = useDriveStore((s) => s.selectRange);
   const clearSelection = useDriveStore((s) => s.clearSelection);
+
+  const toggleColumnSort = useCallback(
+    (field: SortField) => {
+      if (sortBy === field) {
+        void setSort(field, sortDir === 'asc' ? 'desc' : 'asc');
+      } else {
+        void setSort(field, field === 'name' ? 'asc' : 'desc');
+      }
+    },
+    [setSort, sortBy, sortDir],
+  );
 
   const virtualizer = useVirtualizer({
     count: items.length,
@@ -176,6 +199,7 @@ export const FileList = memo(function FileList({
     raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
         virtualizer.scrollToIndex(idx, { align: 'center', behavior: 'auto' });
+        syncScrollRef.current?.(parentEl.scrollTop);
         clearRevealItem();
       });
     });
@@ -284,49 +308,91 @@ export const FileList = memo(function FileList({
     );
   }
 
+  const renderSortIcon = (field: SortField) => {
+    if (sortBy !== field) return null;
+    return sortDir === 'asc' ? (
+      <IconArrowUp size={12} stroke={2} className="shrink-0 text-[var(--user-accent)]" />
+    ) : (
+      <IconArrowDown size={12} stroke={2} className="shrink-0 text-[var(--user-accent)]" />
+    );
+  };
+
   return (
-    <SmoothScroll scrollRef={parentRef} scrollKey={scrollKey}>
+    <div className="h-full w-full flex flex-col min-h-0">
       <div
-        ref={setParentNode}
-        onScroll={handleScroll}
-        onClick={() => clearSelection()}
-        className="h-full w-full overflow-y-auto pb-24"
+        role="row"
+        className="flex items-center gap-3 px-3 h-8 shrink-0 border-b border-border-subtle text-[11px] font-semibold uppercase tracking-[0.04em] text-ink-muted select-none"
       >
-        <div
-          style={{
-            height: `${virtualizer.getTotalSize()}px`,
-            width: '100%',
-            position: 'relative',
-          }}
+        <button
+          type="button"
+          onClick={() => toggleColumnSort('name')}
+          className="flex-1 flex items-center gap-1 text-left hover:text-ink transition-colors cursor-pointer"
         >
-          {virtualizer.getVirtualItems().map((vRow) => {
-            const item = items[vRow.index];
-            if (!item) return null;
-            return (
-              <FileListRow
-                key={item.id}
-                item={item}
-                inTrash={inTrash}
-                start={vRow.start}
-                selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
-                dragOver={dragOverId === item.id}
-                canDrop={Boolean(onDropMove)}
-                onRowClick={handleRowClick}
-                onRowDoubleClick={handleRowDoubleClick}
-                onRowContextMenu={handleRowContextMenu}
-                onDragOverDir={setDragOverId}
-                onDragLeaveDir={handleDragLeaveDir}
-                onDropOnDir={handleDrop}
-              />
-            );
-          })}
-        </div>
-        {loadingMore && (
-          <div className="flex justify-center py-5">
-            <span className="h-5 w-5 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
-          </div>
-        )}
+          <span>Nom</span>
+          {renderSortIcon('name')}
+        </button>
+        <button
+          type="button"
+          onClick={() => toggleColumnSort('size')}
+          className="w-24 flex items-center justify-end gap-1 hover:text-ink transition-colors cursor-pointer shrink-0"
+        >
+          {renderSortIcon('size')}
+          <span>Taille</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => toggleColumnSort('last_modified_at')}
+          className="w-28 flex items-center justify-end gap-1 hover:text-ink transition-colors cursor-pointer shrink-0"
+        >
+          {renderSortIcon('last_modified_at')}
+          <span>Modifié</span>
+        </button>
       </div>
-    </SmoothScroll>
+      <div className="flex-1 min-h-0">
+        <SmoothScroll scrollRef={parentRef} scrollKey={scrollKey} syncRef={syncScrollRef}>
+          <div
+            ref={setParentNode}
+            onScroll={handleScroll}
+            onClick={() => clearSelection()}
+            className="h-full w-full overflow-y-auto pb-24"
+          >
+            <div
+              style={{
+                height: `${virtualizer.getTotalSize()}px`,
+                width: '100%',
+                position: 'relative',
+              }}
+            >
+              {virtualizer.getVirtualItems().map((vRow) => {
+                const item = items[vRow.index];
+                if (!item) return null;
+                return (
+                  <FileListRow
+                    key={item.id}
+                    item={item}
+                    inTrash={inTrash}
+                    start={vRow.start}
+                    selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
+                    dragOver={dragOverId === item.id}
+                    canDrop={Boolean(onDropMove)}
+                    onRowClick={handleRowClick}
+                    onRowDoubleClick={handleRowDoubleClick}
+                    onRowContextMenu={handleRowContextMenu}
+                    onDragOverDir={setDragOverId}
+                    onDragLeaveDir={handleDragLeaveDir}
+                    onDropOnDir={handleDrop}
+                  />
+                );
+              })}
+            </div>
+            {loadingMore && (
+              <div className="flex justify-center py-5">
+                <span className="h-5 w-5 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
+              </div>
+            )}
+          </div>
+        </SmoothScroll>
+      </div>
+    </div>
   );
 });

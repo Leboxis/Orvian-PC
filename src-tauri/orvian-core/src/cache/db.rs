@@ -1,4 +1,4 @@
-use crate::api::models::{Category, FileCategoryRef, FileItem, PagedFiles};
+use crate::api::models::{Category, FileCategoryRef, FileItem, PagedFiles, StorageAnalytics};
 use crate::error::AppError;
 use redb::{Database, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -532,6 +532,24 @@ impl CacheDb {
 
     pub fn set_cached_special_view(&self, key: &str, page: &PagedFiles) -> Result<(), AppError> {
         self.set_meta(&format!("special_view:{key}"), page)
+    }
+
+    pub fn get_storage_analytics(&self) -> Result<Option<StorageAnalytics>, AppError> {
+        self.get_meta("storage_analytics")
+    }
+
+    pub fn set_storage_analytics(&self, analytics: &StorageAnalytics) -> Result<(), AppError> {
+        self.set_meta("storage_analytics", analytics)
+    }
+
+    pub fn clear_storage_analytics(&self) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
+            meta.remove("storage_analytics").map_err(db_err)?;
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
     }
 }
 

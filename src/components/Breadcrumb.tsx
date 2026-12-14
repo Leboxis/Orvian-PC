@@ -16,6 +16,7 @@ export function Breadcrumb({ items, onNavigate }: BreadcrumbProps) {
   const [open, setOpen] = useState(false);
   const current = items[items.length - 1];
 
+  const canExpand = items.length > 1;
   const shouldEllipsize = items.length > 4;
   const visibleNodes: { node: BreadcrumbNode; index: number; ellipsis?: boolean }[] =
     shouldEllipsize
@@ -46,11 +47,13 @@ export function Breadcrumb({ items, onNavigate }: BreadcrumbProps) {
             {current?.name ?? 'Mon Drive'}
           </span>
         )}
-        <IconChevronRight
-          size={12}
-          stroke={1.75}
-          className={`transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
-        />
+        {canExpand && (
+          <IconChevronRight
+            size={12}
+            stroke={1.75}
+            className={`transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
+          />
+        )}
       </button>
 
       <AnimatePresence initial={false}>

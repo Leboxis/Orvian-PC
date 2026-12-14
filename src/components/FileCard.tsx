@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type MouseEvent } from 'react';
+import { memo, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   IconFile,
   IconFileCode,
@@ -89,13 +89,15 @@ export const FileCard = memo(function FileCard({
   onHoverDir,
   onHoverMedia,
 }: FileCardProps) {
+  const imgRef = useRef<HTMLImageElement>(null);
   const [imgErr, setImgErr] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setImgErr(false);
-    setImgLoaded(false);
+    const el = imgRef.current;
+    setImgLoaded(Boolean(el && el.complete && el.naturalWidth > 0));
   }, [id, hasThumbnail, inTrash]);
 
   const isDir = kind === 'dir';
@@ -206,6 +208,7 @@ export const FileCard = memo(function FileCard({
           />
         ) : shouldAttemptThumb && !imgErr ? (
           <img
+            ref={imgRef}
             src={thumbUrl(id, isImage, inTrash)}
             alt={name}
             loading="lazy"

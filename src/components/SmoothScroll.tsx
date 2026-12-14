@@ -1,4 +1,14 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  type MutableRefObject,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import Lenis from 'lenis';
 
 export interface SmoothScrollContextValue {
@@ -18,6 +28,7 @@ interface SmoothScrollProps {
   scrollRef: RefObject<HTMLDivElement | null>;
   scrollKey?: string;
   enabled?: boolean;
+  syncRef?: MutableRefObject<((top: number) => void) | null>;
 }
 
 const savedScrollByKey = new Map<string, number>();
@@ -36,11 +47,29 @@ function setSavedScroll(key: string, val: number) {
  * Automatically disables itself when the user prefers reduced motion.
  * Persists and restores scroll positions per `scrollKey` (0 for newly visited views).
  */
-export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true }: SmoothScrollProps) {
+export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, syncRef }: SmoothScrollProps) {
   const lenisRef = useRef<Lenis | null>(null);
   const startRafRef = useRef<() => void>(() => {});
   const currentKeyRef = useRef<string | undefined>(scrollKey);
   const restoringRef = useRef(false);
+
+  const syncPosition = useCallback(
+    (top: number) => {
+      const wrapper = scrollRef.current;
+      if (wrapper) wrapper.scrollTop = top;
+      lenisRef.current?.scrollTo(top, { immediate: true, force: true });
+      if (currentKeyRef.current) setSavedScroll(currentKeyRef.current, top);
+    },
+    [scrollRef],
+  );
+
+  useEffect(() => {
+    if (!syncRef) return;
+    syncRef.current = syncPosition;
+    return () => {
+      if (syncRef.current === syncPosition) syncRef.current = null;
+    };
+  }, [syncRef, syncPosition]);
 
   useEffect(() => {
     const wrapper = scrollRef.current;

@@ -116,12 +116,11 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
   };
 
   return (
-    <motion.aside
+    <aside
       data-testid="orvian-sidebar"
       data-collapsed={collapsed ? 'true' : 'false'}
-      animate={{ width: collapsed ? 64 : 232 }}
-      transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-      className="h-full shrink-0 bg-sidebar border-r border-border-subtle flex flex-col justify-between px-2.5 py-3 overflow-hidden"
+      style={{ width: collapsed ? 64 : 232 }}
+      className="h-full shrink-0 bg-sidebar border-r border-border-subtle flex flex-col justify-between px-2.5 py-3 overflow-hidden transition-[width] duration-150 ease-out"
     >
       <div className="flex flex-col gap-4 min-h-0 overflow-y-auto">
         <div
@@ -161,25 +160,25 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
           </button>
         </div>
 
+        <button
+          type="button"
+          onClick={onNewFolder}
+          title={collapsed ? 'Nouveau dossier' : undefined}
+          className={`w-full flex items-center h-9 rounded-[10px] text-[13px] font-medium bg-surface hover:bg-surface-hover border border-border-subtle hover:border-border-default text-ink transition-colors duration-120 active:scale-[0.98] cursor-pointer ${
+            collapsed ? 'justify-center px-0' : 'gap-2 px-2.5'
+          }`}
+        >
+          <IconPlus size={16} stroke={2} className="shrink-0 text-[var(--user-accent)]" />
+          {!collapsed && <span className="truncate">Nouveau dossier</span>}
+        </button>
+
         <nav className="flex flex-col gap-0.5">
           {renderNav('drive', 'Mon Drive', view === 'drive')}
           {renderNav('recents', 'Récents', view === 'recents')}
-        </nav>
-
-        <div className="flex flex-col gap-0.5">
-          <button
-            type="button"
-            onClick={onNewFolder}
-            title={collapsed ? 'Nouveau dossier' : undefined}
-            className={navItemClass(false)}
-          >
-            <IconPlus size={17} stroke={1.75} className="shrink-0" />
-            {!collapsed && <span className="truncate">Nouveau dossier</span>}
-          </button>
           {renderNav('favorites', 'Favoris', view === 'favorites')}
           {renderNav('categories', 'Catégories', view === 'categories')}
           {renderNav('trash', 'Corbeille', view === 'trash')}
-        </div>
+        </nav>
 
         {pinnedSpaces.length > 0 && (
           <div className="flex flex-col gap-1 pt-1">
@@ -341,6 +340,6 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
           )}
         </button>
       </div>
-    </motion.aside>
+    </aside>
   );
 });

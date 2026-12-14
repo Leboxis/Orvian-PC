@@ -93,17 +93,23 @@ export const Topbar = memo(function Topbar() {
         </button>
 
         {view === 'drive' ? (
-          <Breadcrumb
-            items={breadcrumbs}
-            onNavigate={(idx) => void navigateBreadcrumb(idx)}
-          />
+          <>
+            <h1 className="sr-only">{breadcrumbs.at(-1)?.name ?? 'Mon Drive'}</h1>
+            <Breadcrumb
+              items={breadcrumbs}
+              onNavigate={(idx) => void navigateBreadcrumb(idx)}
+            />
+          </>
         ) : view === 'trash' && trashBreadcrumbs.length > 1 ? (
-          <Breadcrumb
-            items={trashBreadcrumbs}
-            onNavigate={(idx) => void navigateTrashBreadcrumb(idx)}
-          />
+          <>
+            <h1 className="sr-only">{trashBreadcrumbs.at(-1)?.name ?? 'Corbeille'}</h1>
+            <Breadcrumb
+              items={trashBreadcrumbs}
+              onNavigate={(idx) => void navigateTrashBreadcrumb(idx)}
+            />
+          </>
         ) : (
-          <span className="font-medium text-ink truncate">{viewLabels[view] ?? 'Orvian'}</span>
+          <h1 className="text-[13px] font-medium text-ink truncate m-0">{viewLabels[view] ?? 'Orvian'}</h1>
         )}
       </div>
 

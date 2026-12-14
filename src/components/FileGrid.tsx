@@ -40,6 +40,7 @@ export const FileGrid = memo(function FileGrid({
   loadingMore = false,
 }: FileGridProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const syncScrollRef = useRef<((top: number) => void) | null>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const setContainerNode = useCallback((node: HTMLDivElement | null) => {
     containerRef.current = node;
@@ -164,7 +165,7 @@ export const FileGrid = memo(function FileGrid({
           ? cardW * 0.625
           : cardW * 0.75;
     const metaH =
-      30 +
+      28 +
       (showSize ? 16 : 0) +
       (showCategories ? 16 : 0);
     return Math.max(150, Math.round(thumbH + metaH + gap));
@@ -180,10 +181,6 @@ export const FileGrid = memo(function FileGrid({
     count: rowCount,
     getScrollElement: () => scrollEl,
     estimateSize: () => estimatedRowHeight,
-    measureElement: (el) => {
-      const h = el.getBoundingClientRect().height;
-      return h > 0 ? h : estimatedRowHeight;
-    },
     overscan: 2,
   });
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
@@ -211,7 +208,11 @@ export const FileGrid = memo(function FileGrid({
         0,
         scrollEl.scrollTop * (prev.cols / cols) * (estimatedRowHeight / prev.rowHeight),
       );
-      scrollEl.scrollTop = nextScrollTop;
+      if (syncScrollRef.current) {
+        syncScrollRef.current(nextScrollTop);
+      } else {
+        scrollEl.scrollTop = nextScrollTop;
+      }
     }
   }, [estimatedRowHeight, cols, containerWidth, scrollEl, scrollKey, virtualizer]);
 
@@ -229,6 +230,7 @@ export const FileGrid = memo(function FileGrid({
     raf1 = requestAnimationFrame(() => {
       raf2 = requestAnimationFrame(() => {
         virtualizer.scrollToIndex(rowIndex, { align: 'center', behavior: 'auto' });
+        syncScrollRef.current?.(scrollEl.scrollTop);
         clearRevealItem();
       });
     });
@@ -327,7 +329,7 @@ export const FileGrid = memo(function FileGrid({
   }
 
   return (
-    <SmoothScroll scrollRef={containerRef} scrollKey={scrollKey}>
+    <SmoothScroll scrollRef={containerRef} scrollKey={scrollKey} syncRef={syncScrollRef}>
       <div
         ref={setContainerNode}
         role="grid"
@@ -349,7 +351,6 @@ export const FileGrid = memo(function FileGrid({
               <div
                 key={vRow.key}
                 data-index={vRow.index}
-                ref={virtualizer.measureElement}
                 role="row"
                 style={{
                   position: 'absolute',
