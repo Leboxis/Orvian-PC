@@ -116,32 +116,42 @@ describe('Critical bug regression proofs', () => {
     expect(resolved.map((i) => i.id)).toEqual([1, 3, 4]);
   });
 
-  it('VideoPlayer auto-hides controls during playback and reveals them on window pointer/mouse move', () => {
+  it('VideoPlayer hides controls and cursor during playback, avoids native video tooltip, and ignores duplicate pointer coordinates', () => {
     vi.useFakeTimers();
     try {
-      render(<VideoPlayer src="http://127.0.0.1:9999/media/1?nonce=x" title="clip.mp4" />);
+      const { container } = render(
+        <VideoPlayer src="http://127.0.0.1:9999/media/1?nonce=x" title="clip.mp4" />,
+      );
+      const playerContainer = screen.getByTestId('video-player-container');
       const bar = screen.getByTestId('video-controls-bar');
+      const video = container.querySelector('video')!;
+      expect(video.getAttribute('title')).toBeNull();
+      expect(video.getAttribute('aria-label')).toBe('clip.mp4');
       expect(bar.className).toContain('opacity-100');
 
+      act(() => {
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: 120, clientY: 120 }));
+      });
       act(() => {
         vi.advanceTimersByTime(2700);
       });
       expect(bar.className).toContain('opacity-0');
+      expect(playerContainer.className).toContain('cursor-none');
+      expect(video.className).toContain('cursor-none');
 
+      // Duplicate coordinates (synthetic mousemove on cursor/pointer-events change) must not re-show chrome
       act(() => {
-        window.dispatchEvent(new Event('pointermove'));
-      });
-      expect(bar.className).toContain('opacity-100');
-
-      act(() => {
-        vi.advanceTimersByTime(2700);
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: 120, clientY: 120 }));
       });
       expect(bar.className).toContain('opacity-0');
 
+      // Real pointer movement reveals controls and restores cursor
       act(() => {
-        window.dispatchEvent(new MouseEvent('mousemove'));
+        window.dispatchEvent(new MouseEvent('mousemove', { clientX: 140, clientY: 125 }));
       });
       expect(bar.className).toContain('opacity-100');
+      expect(playerContainer.className).not.toContain('cursor-none');
+      expect(video.className).toContain('cursor-pointer');
     } finally {
       vi.useRealTimers();
     }

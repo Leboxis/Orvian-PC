@@ -264,10 +264,16 @@ export function VideoPlayer({
   }, []);
 
   const scrubCleanupRef = useRef<(() => void) | null>(null);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     revealControls();
-    const onActivity = () => revealControls();
+    const onActivity = (e: MouseEvent | PointerEvent) => {
+      const prev = lastPointerRef.current;
+      if (prev && prev.x === e.clientX && prev.y === e.clientY) return;
+      lastPointerRef.current = { x: e.clientX, y: e.clientY };
+      revealControls();
+    };
     window.addEventListener('pointermove', onActivity, { passive: true, capture: true });
     window.addEventListener('mousemove', onActivity, { passive: true, capture: true });
     return () => {
@@ -334,14 +340,14 @@ export function VideoPlayer({
   return (
     <div
       ref={containerRef}
-      onPointerMove={revealControls}
-      onMouseMove={revealControls}
-      onMouseEnter={revealControls}
-      className="relative isolate w-full h-full bg-black flex items-center justify-center overflow-hidden select-none"
+      data-testid="video-player-container"
+      className={`relative isolate w-full h-full bg-black flex items-center justify-center overflow-hidden select-none ${
+        showChrome ? '' : 'cursor-none'
+      }`}
     >
       <video
         ref={videoRef}
-        title={title}
+        aria-label={title}
         preload="auto"
         onClick={togglePlay}
         onDoubleClick={() => void toggleFullscreen()}
@@ -381,7 +387,9 @@ export function VideoPlayer({
         }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
-        className="relative z-0 w-full h-full object-contain cursor-pointer"
+        className={`relative z-0 w-full h-full object-contain ${
+          showChrome ? 'cursor-pointer' : 'cursor-none'
+        }`}
       />
 
       {playbackError && (
@@ -420,12 +428,7 @@ export function VideoPlayer({
       {/* Top auto-hiding app-fullscreen header bar */}
       <div
         data-tauri-drag-region
-        onMouseEnter={() => setControlsHovered(true)}
-        onMouseLeave={() => {
-          setControlsHovered(false);
-          revealControls();
-        }}
-        className={`absolute top-0 inset-x-0 z-20 gpu-layer px-5 pt-4 pb-10 bg-gradient-to-b from-black/75 via-black/35 to-transparent flex items-center justify-between gap-4 transition-opacity duration-200 ${
+        className={`absolute top-0 inset-x-0 z-20 px-5 pt-4 pb-10 bg-gradient-to-b from-black/75 via-black/35 to-transparent flex items-center justify-between gap-4 transition-opacity duration-200 ${
           showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
@@ -437,7 +440,12 @@ export function VideoPlayer({
             <CopyButton value={title} variant="glass" />
           </div>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0" data-tauri-drag-region="false">
+        <div
+          className="flex items-center gap-1.5 shrink-0"
+          data-tauri-drag-region="false"
+          onMouseEnter={() => setControlsHovered(true)}
+          onMouseLeave={() => setControlsHovered(false)}
+        >
           {onToggleFavorite && onApplyCategories && (
             <MediaActions
               isFavorite={isFavorite}
@@ -483,7 +491,7 @@ export function VideoPlayer({
             e.stopPropagation();
             onPrev();
           }}
-          className={`absolute left-3 top-1/2 -translate-y-1/2 z-20 gpu-layer w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
+          className={`absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
             showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
@@ -499,7 +507,7 @@ export function VideoPlayer({
             e.stopPropagation();
             onNext();
           }}
-          className={`absolute right-3 top-1/2 -translate-y-1/2 z-20 gpu-layer w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
+          className={`absolute right-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/45 hover:bg-black/70 border border-white/15 backdrop-blur-md text-white flex items-center justify-center transition-[opacity,background-color,transform] duration-200 active:scale-95 cursor-pointer ${
             showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
           }`}
         >
@@ -522,16 +530,15 @@ export function VideoPlayer({
       {/* Untitled UI bottom control bar (`size="lg"`) */}
       <div
         data-testid="video-controls-bar"
-        onMouseEnter={() => setControlsHovered(true)}
-        onMouseLeave={() => {
-          setControlsHovered(false);
-          revealControls();
-        }}
-        className={`absolute bottom-0 inset-x-0 z-20 gpu-layer px-5 pb-4 pt-12 bg-gradient-to-t from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
+        className={`absolute bottom-0 inset-x-0 z-20 px-5 pb-4 pt-12 bg-gradient-to-t from-black/85 via-black/45 to-transparent transition-opacity duration-200 ${
           showChrome ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        <div className="flex items-center gap-3.5 rounded-[12px] bg-white/10 backdrop-blur-md border border-white/15 px-3.5 py-2">
+        <div
+          onMouseEnter={() => setControlsHovered(true)}
+          onMouseLeave={() => setControlsHovered(false)}
+          className="flex items-center gap-3.5 rounded-[12px] bg-white/10 backdrop-blur-md border border-white/15 px-3.5 py-2"
+        >
           <button
             type="button"
             aria-label={playing ? 'Pause' : 'Lecture'}
