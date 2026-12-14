@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::Semaphore;
 
-const MAX_BACKGROUND_PROBES_PER_CALL: usize = 8;
+const MAX_BACKGROUND_PROBES_PER_CALL: usize = 40;
 
 fn inflight_probes() -> &'static Mutex<HashSet<u64>> {
     static SET: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
@@ -15,7 +15,7 @@ fn inflight_probes() -> &'static Mutex<HashSet<u64>> {
 
 fn probe_semaphore() -> &'static std::sync::Arc<Semaphore> {
     static SEM: OnceLock<std::sync::Arc<Semaphore>> = OnceLock::new();
-    SEM.get_or_init(|| std::sync::Arc::new(Semaphore::new(2)))
+    SEM.get_or_init(|| std::sync::Arc::new(Semaphore::new(10)))
 }
 
 #[derive(Clone, serde::Serialize)]

@@ -195,6 +195,12 @@ impl MediaProxy {
         if self.state.client.token().is_none() {
             return None;
         }
+        // Fast path: pure-Rust HTTP Range MP4/MOV moov parser (64KB head / 256KB tail, ~80-150ms, no ffmpeg spawn).
+        if let Some(meta) = self.probe_mp4_meta_fast(file_id).await {
+            return Some(meta);
+        }
+
+        // Fallback for MKV/WebM/AVI or oversized moov atoms: lightweight ffmpeg probe.
         let _permit = self.state.ffmpeg_sem.clone().acquire_owned().await.ok()?;
         let (internal_tok, _token_guard) = self.state.issue_internal_token(file_id);
         let source_url = format!("http://127.0.0.1:{}/internal/raw/{internal_tok}", self.port);
@@ -210,11 +216,19 @@ impl MediaProxy {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .args(["-hide_banner", "-i", &source_url]);
+            .args([
+                "-hide_banner",
+                "-probesize",
+                "65536",
+                "-analyzeduration",
+                "0",
+                "-i",
+                &source_url,
+            ]);
 
         let mut child = cmd.spawn().ok()?;
         let stderr = child.stderr.take()?;
-        let read = tokio::time::timeout(Duration::from_secs(10), async {
+        let read = tokio::time::timeout(Duration::from_secs(8), async {
             let mut buf = Vec::new();
             let mut limited = stderr.take(MAX_PROBE_STDERR_BYTES);
             let _ = limited.read_to_end(&mut buf).await;
@@ -238,6 +252,56 @@ impl MediaProxy {
             width,
             height,
         })
+    }
+
+    async fn fetch_range_chunk(&self, file_id: u64, start: u64, end: u64) -> Option<(Vec<u8>, Option<u64>)> {
+        let path = format!("/2/drive/{DRIVE_ID}/files/{file_id}/download");
+        let req = self
+            .state
+            .client
+            .authed(reqwest::Method::GET, &path)
+            .ok()?
+            .header("Range", format!("bytes={start}-{end}"));
+        let resp = tokio::time::timeout(Duration::from_secs(6), req.send())
+            .await
+            .ok()?
+            .ok()?;
+        if !resp.status().is_success() && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return None;
+        }
+        let total_len = resp
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.rsplit('/').next())
+            .and_then(|n| n.trim().parse::<u64>().ok());
+        let bytes = tokio::time::timeout(Duration::from_secs(6), resp.bytes())
+            .await
+            .ok()?
+            .ok()?;
+        Some((bytes.to_vec(), total_len))
+    }
+
+    async fn probe_mp4_meta_fast(&self, file_id: u64) -> Option<VideoMeta> {
+        let (head, total_len) = self.fetch_range_chunk(file_id, 0, 65_535).await?;
+        // Only treat as ISO-BMFF (MP4/MOV/M4V) if ftyp/moov/mdat/wide/free header is present.
+        if head.len() < 12 {
+            return None;
+        }
+        let tag = &head[4..8];
+        if !matches!(tag, b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free") {
+            return None;
+        }
+        if let Some(meta) = parse_mp4_buffer(&head) {
+            return Some(meta);
+        }
+        let total = total_len?;
+        if total <= 65_536 {
+            return None;
+        }
+        let tail_start = total.saturating_sub(262_144);
+        let (tail, _) = self.fetch_range_chunk(file_id, tail_start, total - 1).await?;
+        parse_mp4_buffer(&tail)
     }
 
     pub fn url_for_file(&self, file_id: u64, mode: &str) -> String {
@@ -447,6 +511,130 @@ async fn handle_transcode(
     )
     .body(Body::from_stream(stream))
     .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
+}
+
+fn read_be_u32(data: &[u8], off: usize) -> Option<u32> {
+    let s = data.get(off..off + 4)?;
+    Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn read_be_u64(data: &[u8], off: usize) -> Option<u64> {
+    let s = data.get(off..off + 8)?;
+    Some(u64::from_be_bytes([
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ]))
+}
+
+fn parse_moov_children(moov: &[u8]) -> Option<VideoMeta> {
+    let mut duration_secs: Option<f64> = None;
+    let mut best_dim: Option<(u32, u32)> = None;
+    let mut pos = 0usize;
+    while pos + 8 <= moov.len() {
+        let size32 = read_be_u32(moov, pos)? as usize;
+        let box_type = &moov[pos + 4..pos + 8];
+        let (hdr, box_end) = if size32 == 1 {
+            let sz64 = read_be_u64(moov, pos + 8)? as usize;
+            if sz64 < 16 {
+                break;
+            }
+            (16usize, pos.saturating_add(sz64).min(moov.len()))
+        } else if size32 == 0 {
+            (8usize, moov.len())
+        } else if size32 < 8 {
+            break;
+        } else {
+            (8usize, pos.saturating_add(size32).min(moov.len()))
+        };
+        let payload = moov.get(pos + hdr..box_end)?;
+        if box_type == b"mvhd" && !payload.is_empty() {
+            let ver = payload[0];
+            if ver == 0 && payload.len() >= 20 {
+                let ts = read_be_u32(payload, 12).unwrap_or(0);
+                let dur = read_be_u32(payload, 16).unwrap_or(0);
+                if ts > 0 && dur > 0 {
+                    duration_secs = Some(dur as f64 / ts as f64);
+                }
+            } else if ver == 1 && payload.len() >= 32 {
+                let ts = read_be_u32(payload, 20).unwrap_or(0);
+                let dur = read_be_u64(payload, 24).unwrap_or(0);
+                if ts > 0 && dur > 0 {
+                    duration_secs = Some(dur as f64 / ts as f64);
+                }
+            }
+        } else if box_type == b"trak" {
+            let mut tpos = 0usize;
+            while tpos + 8 <= payload.len() {
+                let tsz = read_be_u32(payload, tpos).unwrap_or(0) as usize;
+                let ttype = &payload[tpos + 4..tpos + 8];
+                if tsz < 8 {
+                    break;
+                }
+                let tend = tpos.saturating_add(tsz).min(payload.len());
+                if ttype == b"tkhd" {
+                    let tp = &payload[tpos + 8..tend];
+                    if !tp.is_empty() {
+                        let ver = tp[0];
+                        let (w_off, h_off) = if ver == 1 { (88, 92) } else { (76, 80) };
+                        if tp.len() >= h_off + 4 {
+                            let w = read_be_u32(tp, w_off).unwrap_or(0) >> 16;
+                            let h = read_be_u32(tp, h_off).unwrap_or(0) >> 16;
+                            if (64..=16384).contains(&w) && (64..=16384).contains(&h) {
+                                let area = (w as u64) * (h as u64);
+                                let prev_area = best_dim
+                                    .map(|(pw, ph)| (pw as u64) * (ph as u64))
+                                    .unwrap_or(0);
+                                if area > prev_area {
+                                    best_dim = Some((w, h));
+                                }
+                            }
+                        }
+                    }
+                }
+                if tend <= tpos {
+                    break;
+                }
+                tpos = tend;
+            }
+        }
+        if box_end <= pos {
+            break;
+        }
+        pos = box_end;
+    }
+    if duration_secs.is_none() && best_dim.is_none() {
+        return None;
+    }
+    Some(VideoMeta {
+        duration_secs,
+        width: best_dim.map(|(w, _)| w),
+        height: best_dim.map(|(_, h)| h),
+    })
+}
+
+/// Scans an MP4/MOV byte slice (head or tail chunk) for a `moov` box and extracts duration + dimensions.
+fn parse_mp4_buffer(buf: &[u8]) -> Option<VideoMeta> {
+    let mut i = 0usize;
+    while i + 8 <= buf.len() {
+        if &buf[i + 4..i + 8] == b"moov" {
+            let size32 = read_be_u32(buf, i).unwrap_or(0) as usize;
+            let (hdr, end) = if size32 == 1 {
+                let sz64 = read_be_u64(buf, i + 8).unwrap_or(0) as usize;
+                (16usize, i.saturating_add(sz64).min(buf.len()))
+            } else if size32 >= 8 {
+                (8usize, i.saturating_add(size32).min(buf.len()))
+            } else {
+                i += 1;
+                continue;
+            };
+            if end > i + hdr {
+                if let Some(meta) = parse_moov_children(&buf[i + hdr..end]) {
+                    return Some(meta);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn parse_ffmpeg_resolution(stderr: &str) -> Option<(u32, u32)> {

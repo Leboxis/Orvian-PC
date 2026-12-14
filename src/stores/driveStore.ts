@@ -28,6 +28,7 @@ import {
 import {
   apiTypesForFilter,
   classifyFileFilterType,
+  classifyVideoQuality,
   FAVORITES_ROOT_CRUMB_ID,
   type ActiveTransfer,
   type ApiErrorToast,
@@ -42,10 +43,12 @@ import {
   type UndoEntry,
   type VideoOrientation,
   type VideoOrientationFilter,
+  type VideoQualityFilter,
 } from './driveTypes';
 
 export {
   classifyFileFilterType,
+  classifyVideoQuality,
   FAVORITES_ROOT_CRUMB_ID,
   type ActiveTransfer,
   type ApiErrorToast,
@@ -59,6 +62,7 @@ export {
   type UndoEntry,
   type VideoOrientation,
   type VideoOrientationFilter,
+  type VideoQualityFilter,
 };
 
 function buildViewIndexParams(s: DriveState): {
@@ -80,7 +84,7 @@ function buildViewIndexParams(s: DriveState): {
   if (s.view === 'categories') {
     if (s.activeCategoryIds.length > 1) {
       const ids = [...s.activeCategoryIds].sort((a, b) => a - b);
-      const types = apiTypesForFilter(s.fileTypeFilter, s.videoOrientationFilter);
+      const types = apiTypesForFilter(s.fileTypeFilter, s.videoOrientationFilter, s.videoQualityFilter);
       const sortedTypes = types ? [...types].sort().join(',') : '';
       return {
         key: `categories-cross:${ids.join('&')}:${sortedTypes}`,
@@ -109,7 +113,7 @@ function buildViewIndexParams(s: DriveState): {
           ? null
           : s.searchScope;
     const dirId = s.searchScope === 'folder' && apiScope == null ? s.searchDirectoryId : null;
-    const types = apiTypesForFilter(s.fileTypeFilter, s.videoOrientationFilter);
+    const types = apiTypesForFilter(s.fileTypeFilter, s.videoOrientationFilter, s.videoQualityFilter);
     const exts = parsed.extensions.length > 0 ? parsed.extensions : null;
     const q = (s.searchApiQuery || parsed.branches[0]?.apiQuery || s.searchQuery).trim();
     const sortedTypes = types ? [...types].sort().join(',') : '';
@@ -142,13 +146,18 @@ function applyClientFilters(list: FileItem[], s: DriveState): FileItem[] {
     s.view !== 'search' && s.localFilter.trim() ? parseSearchQuery(s.localFilter) : null;
   const hasType = s.fileTypeFilter !== 'all';
   const hasOrient = s.videoOrientationFilter !== 'all';
-  if (!parsedLocal && !hasType && !hasOrient) return out;
+  const hasQuality = s.videoQualityFilter !== 'all';
+  if (!parsedLocal && !hasType && !hasOrient && !hasQuality) return out;
   return out.filter((item) => {
     if (parsedLocal && !matchesSearchQuery(item.name, parsedLocal)) return false;
     const itemType = classifyFileFilterType(item);
     if (hasOrient) {
       if (itemType !== 'video') return false;
-      return s.videoOrientations[item.id] === s.videoOrientationFilter;
+      if (s.videoOrientations[item.id] !== s.videoOrientationFilter) return false;
+    }
+    if (hasQuality) {
+      if (itemType !== 'video') return false;
+      if (classifyVideoQuality(s.videoMeta[item.id]) !== s.videoQualityFilter) return false;
     }
     if (hasType && itemType !== s.fileTypeFilter) return false;
     return true;
@@ -159,6 +168,7 @@ function hasActiveClientFilter(s: DriveState): boolean {
   return (
     s.fileTypeFilter !== 'all' ||
     s.videoOrientationFilter !== 'all' ||
+    s.videoQualityFilter !== 'all' ||
     (s.view !== 'search' && s.localFilter.trim().length > 0)
   );
 }
@@ -212,6 +222,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   sortDir: 'desc',
   fileTypeFilter: 'all',
   videoOrientationFilter: 'all',
+  videoQualityFilter: 'all',
   videoOrientations: {},
   videoMeta: {},
   viewMode: 'grid',
@@ -1656,10 +1667,13 @@ export const useDriveStore = create<DriveState>((set, get) => ({
 
   setFileTypeFilter: async (filter) => {
     const prevOrient = get().videoOrientationFilter;
+    const prevQuality = get().videoQualityFilter;
     const nextOrient = filter !== 'all' && filter !== 'video' ? 'all' : prevOrient;
+    const nextQuality = filter !== 'all' && filter !== 'video' ? 'all' : prevQuality;
     set({
       fileTypeFilter: filter,
       videoOrientationFilter: nextOrient,
+      videoQualityFilter: nextQuality,
       filteredTotalCount: null,
       selectAllMode: false,
       excludedIds: new Set(),
@@ -1696,11 +1710,45 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
   },
 
+  setVideoQualityFilter: async (quality) => {
+    set((s) => ({
+      videoQualityFilter: quality,
+      fileTypeFilter:
+        quality !== 'all' && s.fileTypeFilter !== 'all' && s.fileTypeFilter !== 'video'
+          ? 'video'
+          : s.fileTypeFilter,
+      filteredTotalCount: null,
+      selectAllMode: false,
+      excludedIds: new Set(),
+    }));
+    const { view, searchQuery, activeCategoryIds } = get();
+    if (view === 'search' && searchQuery.trim()) {
+      await get().runRemoteSearch(searchQuery);
+    } else if (view === 'categories' && activeCategoryIds.length > 1) {
+      await get().openCrossCategories(activeCategoryIds, true);
+    }
+    if (quality !== 'all') {
+      const videoIds = get()
+        .items.filter((i) => classifyFileFilterType(i) === 'video')
+        .map((i) => i.id);
+      if (videoIds.length > 0) {
+        await get().fetchVideoMetadata(videoIds);
+      }
+    }
+  },
+
   resetFilters: async () => {
-    if (get().fileTypeFilter === 'all' && get().videoOrientationFilter === 'all') return;
+    if (
+      get().fileTypeFilter === 'all' &&
+      get().videoOrientationFilter === 'all' &&
+      get().videoQualityFilter === 'all'
+    ) {
+      return;
+    }
     set({
       fileTypeFilter: 'all',
       videoOrientationFilter: 'all',
+      videoQualityFilter: 'all',
       filteredTotalCount: null,
       selectAllMode: false,
       excludedIds: new Set(),

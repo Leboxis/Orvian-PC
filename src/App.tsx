@@ -36,7 +36,7 @@ import { Topbar } from './components/Topbar';
 import { TransferPill } from './components/TransferPill';
 import { UpdateToast } from './components/UpdateToast';
 import { api, type FileItem, type VideoMeta, type ViewTotalSummary } from './lib/tauri';
-import { classifyFileFilterType, useDriveStore } from './stores/driveStore';
+import { classifyFileFilterType, classifyVideoQuality, useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
 import { useUpdateStore } from './stores/updateStore';
 
@@ -58,6 +58,7 @@ function newTransferId(prefix: string): string {
 }
 
 const EMPTY_ORIENTATIONS: Record<number, 'landscape' | 'portrait' | 'square'> = {};
+const EMPTY_VIDEO_META: Record<number, VideoMeta> = {};
 const FOCUS_AUTH_CHECK_THROTTLE_MS = 2 * 60 * 1000;
 
 export default function App() {
@@ -80,10 +81,15 @@ export default function App() {
   const localFilter = useDriveStore((s) => s.localFilter);
   const fileTypeFilter = useDriveStore((s) => s.fileTypeFilter);
   const videoOrientationFilter = useDriveStore((s) => s.videoOrientationFilter);
+  const videoQualityFilter = useDriveStore((s) => s.videoQualityFilter);
   const videoOrientations = useDriveStore((s) =>
     s.videoOrientationFilter === 'all' ? EMPTY_ORIENTATIONS : s.videoOrientations,
   );
+  const videoMetaForFilter = useDriveStore((s) =>
+    s.videoQualityFilter === 'all' ? EMPTY_VIDEO_META : s.videoMeta,
+  );
   const resolveVisibleVideoOrientations = useDriveStore((s) => s.resolveVisibleVideoOrientations);
+  const fetchVideoMetadata = useDriveStore((s) => s.fetchVideoMetadata);
   const breadcrumbs = useDriveStore((s) => s.breadcrumbs);
   const trashBreadcrumbs = useDriveStore((s) => s.trashBreadcrumbs);
   const error = useDriveStore((s) => s.error);
@@ -244,23 +250,44 @@ export default function App() {
     }
   }, [items, videoOrientationFilter, resolveVisibleVideoOrientations]);
 
+  useEffect(() => {
+    if (videoQualityFilter !== 'all') {
+      const ids = items.filter((i) => classifyFileFilterType(i) === 'video').map((i) => i.id);
+      if (ids.length > 0) void fetchVideoMetadata(ids);
+    }
+  }, [items, videoQualityFilter, fetchVideoMetadata]);
+
   const visibleItems = useMemo(() => {
     const parsedLocal =
       view !== 'search' && localFilter.trim() ? parseSearchQuery(localFilter) : null;
     const hasType = fileTypeFilter !== 'all';
     const hasOrient = videoOrientationFilter !== 'all';
-    if (!parsedLocal && !hasType && !hasOrient) return items;
+    const hasQuality = videoQualityFilter !== 'all';
+    if (!parsedLocal && !hasType && !hasOrient && !hasQuality) return items;
     return items.filter((item) => {
       if (parsedLocal && !matchesSearchQuery(item.name, parsedLocal)) return false;
       const itemType = classifyFileFilterType(item);
       if (hasOrient) {
         if (itemType !== 'video') return false;
-        return videoOrientations[item.id] === videoOrientationFilter;
+        if (videoOrientations[item.id] !== videoOrientationFilter) return false;
+      }
+      if (hasQuality) {
+        if (itemType !== 'video') return false;
+        if (classifyVideoQuality(videoMetaForFilter[item.id]) !== videoQualityFilter) return false;
       }
       if (hasType && itemType !== fileTypeFilter) return false;
       return true;
     });
-  }, [items, view, localFilter, fileTypeFilter, videoOrientationFilter, videoOrientations]);
+  }, [
+    items,
+    view,
+    localFilter,
+    fileTypeFilter,
+    videoOrientationFilter,
+    videoOrientations,
+    videoQualityFilter,
+    videoMetaForFilter,
+  ]);
 
   useEffect(() => {
     void loadPrefs();

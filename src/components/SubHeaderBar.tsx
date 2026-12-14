@@ -22,6 +22,7 @@ import {
   type FileTypeFilter,
   type SortField,
   type VideoOrientationFilter,
+  type VideoQualityFilter,
 } from '../stores/driveStore';
 
 interface SubHeaderBarProps {
@@ -56,6 +57,15 @@ const ORIENTATION_OPTIONS: {
   { value: 'square', title: 'Vidéos carrées', icon: IconSquare },
 ];
 
+const QUALITY_OPTIONS: {
+  value: Exclude<VideoQualityFilter, 'all'>;
+  label: string;
+  title: string;
+}[] = [
+  { value: 'hd', label: 'HD', title: 'Vidéos HD (720p / 1080p)' },
+  { value: '4k', label: '4K', title: 'Vidéos 4K (2160p+)' },
+];
+
 export const SubHeaderBar = memo(function SubHeaderBar({
   onEmptyTrash,
   visibleCount,
@@ -67,8 +77,10 @@ export const SubHeaderBar = memo(function SubHeaderBar({
   const setSort = useDriveStore((s) => s.setSort);
   const fileTypeFilter = useDriveStore((s) => s.fileTypeFilter);
   const videoOrientationFilter = useDriveStore((s) => s.videoOrientationFilter);
+  const videoQualityFilter = useDriveStore((s) => s.videoQualityFilter);
   const setFileTypeFilter = useDriveStore((s) => s.setFileTypeFilter);
   const setVideoOrientationFilter = useDriveStore((s) => s.setVideoOrientationFilter);
+  const setVideoQualityFilter = useDriveStore((s) => s.setVideoQualityFilter);
   const resetFilters = useDriveStore((s) => s.resetFilters);
   const itemsCount = useDriveStore((s) => s.items.length);
   const trashCount = useDriveStore((s) => s.trashCount);
@@ -88,7 +100,8 @@ export const SubHeaderBar = memo(function SubHeaderBar({
   }
 
   const currentLabel = SORT_OPTIONS.find((o) => o.field === sortBy)?.label ?? 'Par défaut';
-  const filterActive = fileTypeFilter !== 'all' || videoOrientationFilter !== 'all';
+  const filterActive =
+    fileTypeFilter !== 'all' || videoOrientationFilter !== 'all' || videoQualityFilter !== 'all';
   const anyClientFilter = filterActive || (view !== 'search' && localFilter.trim().length > 0);
   const ActiveTypeIcon = TYPE_OPTIONS.find((o) => o.value === fileTypeFilter)?.icon ?? IconFilter;
   const ActiveOrientIcon = ORIENTATION_OPTIONS.find(
@@ -167,6 +180,11 @@ export const SubHeaderBar = memo(function SubHeaderBar({
           <IconFilter size={13} stroke={1.75} />
           {fileTypeFilter !== 'all' && <ActiveTypeIcon size={13} stroke={1.75} />}
           {ActiveOrientIcon && <ActiveOrientIcon size={13} stroke={1.75} />}
+          {videoQualityFilter !== 'all' && (
+            <span className="text-[10.5px] font-bold tracking-[0.03em] leading-none">
+              {videoQualityFilter.toUpperCase()}
+            </span>
+          )}
           <IconChevronDown size={13} stroke={1.75} className={filterActive ? 'opacity-75' : 'text-ink-muted'} />
         </Menu.Trigger>
         <Menu.Portal>
@@ -239,6 +257,42 @@ export const SubHeaderBar = memo(function SubHeaderBar({
                       }`}
                     >
                       <Icon size={16} stroke={1.75} />
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="h-px bg-border-subtle" />
+
+              <div className="flex items-center justify-center gap-1" role="group" aria-label="Qualité vidéo">
+                {QUALITY_OPTIONS.map(({ value, label, title }) => {
+                  const active = videoQualityFilter === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-label={title}
+                      aria-pressed={active}
+                      title={title}
+                      onClick={() => void setVideoQualityFilter(active ? 'all' : value)}
+                      style={
+                        active
+                          ? {
+                              backgroundColor:
+                                'color-mix(in srgb, var(--user-accent) 16%, transparent)',
+                              borderColor:
+                                'color-mix(in srgb, var(--user-accent) 45%, transparent)',
+                              color: 'var(--user-accent)',
+                            }
+                          : undefined
+                      }
+                      className={`h-8 px-3 rounded-[8px] border text-[11.5px] font-bold tracking-[0.04em] flex items-center justify-center transition-colors active:scale-[0.94] cursor-pointer ${
+                        active
+                          ? ''
+                          : 'bg-tray border-border-subtle text-ink-secondary hover:text-ink hover:border-border-default'
+                      }`}
+                    >
+                      {label}
                     </button>
                   );
                 })}

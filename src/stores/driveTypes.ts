@@ -31,6 +31,16 @@ export type SortField = 'default' | 'added_at' | 'last_modified_at' | 'name' | '
 export type FileTypeFilter = 'all' | 'video' | 'image' | 'dir' | 'other';
 export type VideoOrientation = 'landscape' | 'portrait' | 'square';
 export type VideoOrientationFilter = 'all' | VideoOrientation;
+export type VideoQualityFilter = 'all' | 'hd' | '4k';
+
+export function classifyVideoQuality(meta?: VideoMeta | null): '4k' | 'hd' | null {
+  if (!meta?.width || !meta?.height) return null;
+  const longSide = Math.max(meta.width, meta.height);
+  const shortSide = Math.min(meta.width, meta.height);
+  if (longSide >= 3840 || shortSide >= 2160) return '4k';
+  if (longSide >= 1280 || shortSide >= 720) return 'hd';
+  return null;
+}
 
 export function classifyFileFilterType(item: FileItem): Exclude<FileTypeFilter, 'all'> {
   if (item.type === 'dir' || item.extension_type === 'dir') return 'dir';
@@ -45,8 +55,9 @@ export function classifyFileFilterType(item: FileItem): Exclude<FileTypeFilter, 
 export function apiTypesForFilter(
   fileType: FileTypeFilter,
   orientation: VideoOrientationFilter,
+  quality: VideoQualityFilter = 'all',
 ): string[] | null {
-  if (orientation !== 'all') return ['video'];
+  if (orientation !== 'all' || quality !== 'all') return ['video'];
   if (fileType === 'video') return ['video'];
   if (fileType === 'image') return ['image'];
   if (fileType === 'dir') return ['dir'];
@@ -116,6 +127,7 @@ export interface DriveState {
   sortDir: 'asc' | 'desc';
   fileTypeFilter: FileTypeFilter;
   videoOrientationFilter: VideoOrientationFilter;
+  videoQualityFilter: VideoQualityFilter;
   videoOrientations: Record<number, VideoOrientation>;
   videoMeta: Record<number, VideoMeta>;
   viewMode: 'grid' | 'list';
@@ -194,6 +206,7 @@ export interface DriveState {
   setSort: (field: SortField, dir?: 'asc' | 'desc') => Promise<void>;
   setFileTypeFilter: (filter: FileTypeFilter) => Promise<void>;
   setVideoOrientationFilter: (orientation: VideoOrientationFilter) => Promise<void>;
+  setVideoQualityFilter: (quality: VideoQualityFilter) => Promise<void>;
   resetFilters: () => Promise<void>;
   recordVideoOrientation: (fileId: number, width: number, height: number) => void;
   resolveVisibleVideoOrientations: () => Promise<void>;

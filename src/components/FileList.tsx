@@ -5,18 +5,59 @@ import {
   IconArrowDown,
   IconArrowUp,
   IconFile,
+  IconFileCode,
+  IconFileMusic,
+  IconFileText,
+  IconFileTypePdf,
   IconFolderFilled,
   IconFolderOpen,
+  IconMovie,
+  IconPhoto,
   IconStarFilled,
 } from '@tabler/icons-react';
-import { classifyPreview, formatBytes, formatDate } from '../lib/format';
+import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
-import type { FileItem } from '../lib/tauri';
-import { useDriveStore, type SortField } from '../stores/driveStore';
+import { thumbUrl, type FileItem, type VideoMeta } from '../lib/tauri';
+import { classifyVideoQuality, useDriveStore, type SortField } from '../stores/driveStore';
 import { SmoothScroll } from './SmoothScroll';
+
+function ListFileIcon({ name, mimeType }: { name: string; mimeType?: string | null }) {
+  const kind = classifyPreview(name, mimeType);
+  switch (kind) {
+    case 'image':
+      return <IconPhoto size={18} stroke={1.75} className="text-pink-400/90 shrink-0" />;
+    case 'pdf':
+      return <IconFileTypePdf size={18} stroke={1.75} className="text-rose-400/90 shrink-0" />;
+    case 'video':
+      return <IconMovie size={18} stroke={1.75} className="text-sky-400/90 shrink-0" />;
+    case 'audio':
+      return <IconFileMusic size={18} stroke={1.75} className="text-violet-400/90 shrink-0" />;
+    case 'text': {
+      const ext = getExtension(name);
+      return ['ts', 'tsx', 'js', 'jsx', 'rs', 'json', 'py', 'html', 'css'].includes(ext) ? (
+        <IconFileCode size={18} stroke={1.75} className="text-emerald-400/90 shrink-0" />
+      ) : (
+        <IconFileText size={18} stroke={1.75} className="text-ink-muted shrink-0" />
+      );
+    }
+    default:
+      return <IconFile size={18} stroke={1.75} className="text-ink-muted shrink-0" />;
+  }
+}
+
+function formatRowDuration(secs?: number | null): string | null {
+  if (secs == null || !Number.isFinite(secs) || secs <= 0) return null;
+  const total = Math.round(secs);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+  return `${m}:${s.toString().padStart(2, '0')}`;
+}
 
 interface FileListRowProps {
   item: FileItem;
+  videoMeta?: VideoMeta;
   inTrash: boolean;
   start: number;
   selected: boolean;
@@ -32,6 +73,7 @@ interface FileListRowProps {
 
 const FileListRow = memo(function FileListRow({
   item,
+  videoMeta,
   inTrash,
   start,
   selected,
@@ -44,8 +86,13 @@ const FileListRow = memo(function FileListRow({
   onDragLeaveDir,
   onDropOnDir,
 }: FileListRowProps) {
+  const [thumbErr, setThumbErr] = useState(false);
   const isDir = item.type === 'dir';
   const previewKind = isDir ? 'other' : classifyPreview(item.name, item.mime_type);
+  const isImage = previewKind === 'image';
+  const showThumb = !isDir && !thumbErr && (item.has_thumbnail || isImage || previewKind === 'video');
+  const quality = previewKind === 'video' ? classifyVideoQuality(videoMeta) : null;
+  const dur = previewKind === 'video' ? formatRowDuration(videoMeta?.duration_secs) : null;
   return (
     <div
       draggable={!inTrash}
@@ -99,15 +146,37 @@ const FileListRow = memo(function FileListRow({
       }`}
     >
       {isDir ? (
-        <IconFolderFilled
-          size={18}
-          style={{ color: item.color || 'var(--user-accent)' }}
-          className="shrink-0"
-        />
+        <span className="w-7 h-7 flex items-center justify-center shrink-0">
+          <IconFolderFilled
+            size={20}
+            style={{ color: item.color || 'var(--user-accent)' }}
+            className="shrink-0"
+          />
+        </span>
+      ) : showThumb ? (
+        <span className="w-7 h-7 rounded-[6px] bg-tray overflow-hidden flex items-center justify-center shrink-0 border border-border-subtle">
+          <img
+            src={thumbUrl(item.id, isImage, inTrash)}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            onError={() => setThumbErr(true)}
+            className="w-full h-full object-cover"
+          />
+        </span>
       ) : (
-        <IconFile size={18} stroke={1.75} className="text-ink-muted shrink-0" />
+        <span className="w-7 h-7 rounded-[6px] bg-tray/60 flex items-center justify-center shrink-0">
+          <ListFileIcon name={item.name} mimeType={item.mime_type} />
+        </span>
       )}
       <span className="flex-1 truncate font-medium">{item.name}</span>
+      {(quality || dur) && (
+        <span className="px-1.5 py-[1px] rounded-[5px] bg-tray border border-border-subtle text-[10px] font-medium tabular-data text-ink-secondary flex items-center gap-1 shrink-0">
+          {quality && <span className="font-bold text-ink">{quality.toUpperCase()}</span>}
+          {quality && dur && <span className="opacity-45">·</span>}
+          {dur && <span>{dur}</span>}
+        </span>
+      )}
       {item.is_favorite && <IconStarFilled size={13} className="text-amber-400 shrink-0" />}
       <span className="w-24 text-right text-[12px] text-ink-secondary tabular-data shrink-0">
         {isDir ? '—' : formatBytes(item.size)}
@@ -159,6 +228,8 @@ export const FileList = memo(function FileList({
   const excludedIds = useDriveStore((s) => s.excludedIds);
   const revealItemId = useDriveStore((s) => s.revealItemId);
   const loading = useDriveStore((s) => s.loading);
+  const videoMeta = useDriveStore((s) => s.videoMeta);
+  const fetchVideoMetadata = useDriveStore((s) => s.fetchVideoMetadata);
   const sortBy = useDriveStore((s) => s.sortBy);
   const sortDir = useDriveStore((s) => s.sortDir);
   const setSort = useDriveStore((s) => s.setSort);
@@ -208,6 +279,24 @@ export const FileList = memo(function FileList({
       cancelAnimationFrame(raf2);
     };
   }, [revealItemId, items, parentEl, loading, virtualizer, selectOnly, clearRevealItem]);
+
+  const virtualRows = virtualizer.getVirtualItems();
+
+  useEffect(() => {
+    if (inTrash || virtualRows.length === 0) return;
+    const videoIds: number[] = [];
+    for (const vRow of virtualRows) {
+      const it = items[vRow.index];
+      if (it && it.type !== 'dir' && (it.extension_type === 'video' || classifyPreview(it.name, it.mime_type) === 'video')) {
+        videoIds.push(it.id);
+      }
+    }
+    if (videoIds.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void fetchVideoMetadata(videoIds);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [virtualRows, items, inTrash, fetchVideoMetadata]);
 
   const handleScroll = useCallback(() => {
     if (!onEndReached || !hasMore || loadingMore) return;
@@ -363,13 +452,14 @@ export const FileList = memo(function FileList({
                 position: 'relative',
               }}
             >
-              {virtualizer.getVirtualItems().map((vRow) => {
+              {virtualRows.map((vRow) => {
                 const item = items[vRow.index];
                 if (!item) return null;
                 return (
                   <FileListRow
                     key={item.id}
                     item={item}
+                    videoMeta={videoMeta[item.id]}
                     inTrash={inTrash}
                     start={vRow.start}
                     selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}

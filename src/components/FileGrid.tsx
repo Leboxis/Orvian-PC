@@ -312,7 +312,7 @@ export const FileGrid = memo(function FileGrid({
     if (videoIds.length === 0) return;
     const timer = window.setTimeout(() => {
       void fetchVideoMetadata(videoIds);
-    }, 250);
+    }, 60);
     return () => window.clearTimeout(timer);
   }, [virtualRows, cols, items, inTrash, fetchVideoMetadata]);
 
