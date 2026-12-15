@@ -514,6 +514,9 @@ export default function App() {
     await initiateUpload(paths, 'up');
   }, [initiateUpload]);
 
+  const visibleItemsRef = useRef(visibleItems);
+  visibleItemsRef.current = visibleItems;
+
   const handleDropMove = useCallback(async (destDirId: number, draggedId: number | null) => {
     const st = useDriveStore.getState();
     const inTrashNow =
@@ -528,7 +531,7 @@ export default function App() {
     const base = !isDraggedSelected
       ? [draggedId]
       : st.selectAllMode
-        ? (await st.resolveSelectedItems(visibleItems)).map((i) => i.id)
+        ? (await st.resolveSelectedItems(visibleItemsRef.current)).map((i) => i.id)
         : Array.from(st.selectedIds);
     const ids = base.filter((id) => id !== destDirId);
     if (ids.length === 0) return;
@@ -554,7 +557,7 @@ export default function App() {
       }
     };
     await runMove();
-  }, [visibleItems]);
+  }, []);
 
   const handleContextMenu = useCallback((item: FileItem, pos: { x: number; y: number }) => {
     setCtxMenu({ item, pos });
@@ -595,8 +598,15 @@ export default function App() {
   // unloaded pages), resolving all matching items from the Rust view index when needed.
   const resolveSelectedTargets = useCallback(
     async <T,>(project: (i: FileItem) => T): Promise<T[]> => {
-      const items = await useDriveStore.getState().resolveSelectedItems(visibleItems);
-      return items.map(project);
+      try {
+        const items = await useDriveStore.getState().resolveSelectedItems(visibleItems);
+        return items.map(project);
+      } catch (err) {
+        useDriveStore.getState().setApiError({
+          message: `Impossible de résoudre la sélection : ${toErrorMessage(err)}`,
+        });
+        return [];
+      }
     },
     [visibleItems],
   );
@@ -606,7 +616,14 @@ export default function App() {
     const run = () => {
       const req = ids.length > 1 ? api.duplicateItems(ids) : api.duplicateItem(ids[0]);
       void req
-        .then(() => useDriveStore.getState().refreshAfterMutation())
+        .then((res) => {
+          if (res && 'failed' in res && res.failed.length > 0) {
+            useDriveStore.getState().setApiError({
+              message: `${res.failed.length} élément(s) n'ont pas pu être dupliqués.`,
+            });
+          }
+          return useDriveStore.getState().refreshAfterMutation();
+        })
         .catch((err) => {
           useDriveStore.getState().setApiError({
             message: `Impossible de dupliquer : ${toErrorMessage(err)}`,
@@ -898,6 +915,14 @@ export default function App() {
             const run = () => {
               void api
                 .setItemsFavorite(ids, favorite)
+                .then((res) => {
+                  if (res?.failed?.length) {
+                    useDriveStore.getState().setApiError({
+                      message: `${res.failed.length} élément(s) n'ont pas pu être mis à jour.`,
+                    });
+                    void useDriveStore.getState().refreshCurrent();
+                  }
+                })
                 .catch((err) => {
                   useDriveStore.getState().setApiError({
                     message: `Impossible de modifier les favoris : ${toErrorMessage(err)}`,
@@ -927,7 +952,15 @@ export default function App() {
               const run = () => {
                 void api
                   .restoreTrashItems(targets)
-                  .then(() => useDriveStore.getState().refreshTrashCount())
+                  .then((res) => {
+                    if (res?.failed?.length) {
+                      useDriveStore.getState().setApiError({
+                        message: `${res.failed.length} élément(s) n'ont pas pu être restaurés.`,
+                      });
+                      void useDriveStore.getState().refreshCurrent();
+                    }
+                    return useDriveStore.getState().refreshTrashCount();
+                  })
                   .catch((err) => {
                     useDriveStore.getState().setApiError({
                       message: `Impossible de restaurer : ${toErrorMessage(err)}`,
@@ -947,14 +980,18 @@ export default function App() {
         }}
       />
 
-      <Suspense fallback={null}>
-        <QuickLookModal items={visibleItems} onDownload={handleQuickLookDownload} />
-      </Suspense>
+      {quickLookId != null && (
+        <Suspense fallback={null}>
+          <QuickLookModal items={visibleItems} onDownload={handleQuickLookDownload} />
+        </Suspense>
+      )}
       <TransferPill />
       <UpdateToast />
-      <Suspense fallback={null}>
-        <PersonalizeDrawer />
-      </Suspense>
+      {personalizeOpen && (
+        <Suspense fallback={null}>
+          <PersonalizeDrawer />
+        </Suspense>
+      )}
       <ConfirmTrashModal
         items={pendingTrash.items}
         permanent={pendingTrash.permanent}
@@ -971,6 +1008,14 @@ export default function App() {
             .then((res) => {
               if (!isPermanent && res?.cancel_ids?.length) {
                 useDriveStore.getState().recordUndo('Mise à la corbeille', res.cancel_ids);
+              }
+              if (res?.failed?.length) {
+                useDriveStore.getState().setApiError({
+                  message: isPermanent
+                    ? `${res.failed.length} élément(s) n'ont pas pu être supprimés définitivement.`
+                    : `${res.failed.length} élément(s) n'ont pas pu être mis à la corbeille.`,
+                });
+                void useDriveStore.getState().refreshCurrent();
               }
               void useDriveStore.getState().refreshTrashCount();
             })
@@ -1277,7 +1322,15 @@ export default function App() {
               const run = () => {
                 void api
                   .restoreTrashItems(targets)
-                  .then(() => useDriveStore.getState().refreshTrashCount())
+                  .then((res) => {
+                    if (res?.failed?.length) {
+                      useDriveStore.getState().setApiError({
+                        message: `${res.failed.length} élément(s) n'ont pas pu être restaurés.`,
+                      });
+                      void useDriveStore.getState().refreshCurrent();
+                    }
+                    return useDriveStore.getState().refreshTrashCount();
+                  })
                   .catch((err) => {
                     useDriveStore.getState().setApiError({
                       message: `Impossible de restaurer : ${toErrorMessage(err)}`,
@@ -1420,6 +1473,9 @@ export default function App() {
               useDriveStore.getState().recordUndo('Déplacement', res.cancel_ids);
             }
             if (res?.failed?.length) {
+              useDriveStore.getState().setApiError({
+                message: `${res.failed.length} élément(s) n'ont pas pu être déplacés.`,
+              });
               await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destDirId });
             }
           } catch (err) {

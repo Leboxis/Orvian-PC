@@ -52,6 +52,18 @@ export function classifyFileFilterType(item: FileItem): Exclude<FileTypeFilter, 
   return 'other';
 }
 
+export function isTrashViewContext(
+  view: NavView,
+  searchScope: SearchScope,
+  searchOrigin: SearchOrigin | null,
+): boolean {
+  return (
+    view === 'trash' ||
+    (view === 'search' &&
+      (searchScope === 'trash' || (searchScope === 'folder' && searchOrigin?.view === 'trash')))
+  );
+}
+
 export function apiTypesForFilter(
   fileType: FileTypeFilter,
   orientation: VideoOrientationFilter,

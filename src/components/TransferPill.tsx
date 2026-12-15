@@ -3,9 +3,11 @@ import { IconCheck, IconX } from '@tabler/icons-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { classifyPreview, formatBytes, getExtension } from '../lib/format';
 import { api, thumbUrl } from '../lib/tauri';
+import { registerSessionResetHook } from '../stores/driveCache';
 import { useDriveStore, type ActiveTransfer } from '../stores/driveStore';
 
 const localThumbCache = new Map<string, string | null>();
+registerSessionResetHook(() => localThumbCache.clear());
 const MAX_LOCAL_THUMB_CACHE = 64;
 function putLocalThumb(key: string, val: string | null) {
   if (localThumbCache.has(key)) localThumbCache.delete(key);

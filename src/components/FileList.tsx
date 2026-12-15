@@ -87,6 +87,9 @@ const FileListRow = memo(function FileListRow({
   onDropOnDir,
 }: FileListRowProps) {
   const [thumbErr, setThumbErr] = useState(false);
+  useEffect(() => {
+    setThumbErr(false);
+  }, [item.id, item.has_thumbnail, inTrash]);
   const isDir = item.type === 'dir';
   const previewKind = isDir ? 'other' : classifyPreview(item.name, item.mime_type);
   const isImage = previewKind === 'image';
@@ -113,12 +116,21 @@ const FileListRow = memo(function FileListRow({
       onDragOver={
         isDir && canDrop && !inTrash
           ? (e) => {
+              if (!e.dataTransfer.types.includes('application/x-orvian-file-id')) return;
               e.preventDefault();
               onDragOverDir(item.id);
             }
           : undefined
       }
-      onDragLeave={isDir && !inTrash ? onDragLeaveDir : undefined}
+      onDragLeave={
+        isDir && !inTrash
+          ? (e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                onDragLeaveDir();
+              }
+            }
+          : undefined
+      }
       onDrop={isDir && !inTrash ? (e) => onDropOnDir(item.id, e) : undefined}
       onClick={(e) => {
         e.stopPropagation();
@@ -170,14 +182,18 @@ const FileListRow = memo(function FileListRow({
         </span>
       )}
       <span className="flex-1 truncate font-medium">{item.name}</span>
-      {(quality || dur) && (
-        <span className="px-1.5 py-[1px] rounded-[5px] bg-tray border border-border-subtle text-[10px] font-medium tabular-data text-ink-secondary flex items-center gap-1 shrink-0">
-          {quality && <span className="font-bold text-ink">{quality.toUpperCase()}</span>}
-          {quality && dur && <span className="opacity-45">·</span>}
-          {dur && <span>{dur}</span>}
-        </span>
-      )}
-      {item.is_favorite && <IconStarFilled size={13} className="text-amber-400 shrink-0" />}
+      <span className="w-4 flex items-center justify-center shrink-0">
+        {item.is_favorite && <IconStarFilled size={13} className="text-amber-400" />}
+      </span>
+      <span className="w-[76px] flex items-center justify-center shrink-0">
+        {(quality || dur) && (
+          <span className="w-full min-w-[76px] px-1.5 py-[1px] rounded-[5px] bg-tray border border-border-subtle text-[10px] font-medium tabular-data text-ink-secondary flex items-center justify-center gap-1 whitespace-nowrap">
+            {quality && <span className="font-bold text-ink">{quality.toUpperCase()}</span>}
+            {quality && dur && <span className="opacity-45">·</span>}
+            {dur && <span>{dur}</span>}
+          </span>
+        )}
+      </span>
       <span className="w-24 text-right text-[12px] text-ink-secondary tabular-data shrink-0">
         {isDir ? '—' : formatBytes(item.size)}
       </span>
@@ -281,12 +297,14 @@ export const FileList = memo(function FileList({
   }, [revealItemId, items, parentEl, loading, virtualizer, selectOnly, clearRevealItem]);
 
   const virtualRows = virtualizer.getVirtualItems();
+  const firstVisibleRow = virtualRows.length > 0 ? virtualRows[0].index : -1;
+  const lastVisibleRow = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].index : -1;
 
   useEffect(() => {
-    if (inTrash || virtualRows.length === 0) return;
+    if (inTrash || firstVisibleRow < 0 || lastVisibleRow < firstVisibleRow) return;
     const videoIds: number[] = [];
-    for (const vRow of virtualRows) {
-      const it = items[vRow.index];
+    for (let rowIdx = firstVisibleRow; rowIdx <= lastVisibleRow; rowIdx++) {
+      const it = items[rowIdx];
       if (it && it.type !== 'dir' && (it.extension_type === 'video' || classifyPreview(it.name, it.mime_type) === 'video')) {
         videoIds.push(it.id);
       }
@@ -296,7 +314,7 @@ export const FileList = memo(function FileList({
       void fetchVideoMetadata(videoIds);
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [virtualRows, items, inTrash, fetchVideoMetadata]);
+  }, [firstVisibleRow, lastVisibleRow, items, inTrash, fetchVideoMetadata]);
 
   const handleScroll = useCallback(() => {
     if (!onEndReached || !hasMore || loadingMore) return;

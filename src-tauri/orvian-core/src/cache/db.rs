@@ -236,7 +236,18 @@ impl CacheDb {
             return Ok(result);
         }
 
-        result.sort_by(|a, b| {
+        let mut keyed: Vec<(String, FileItem)> = result
+            .into_iter()
+            .map(|item| {
+                let lower = if matches!(order_by, "type" | "name") || !matches!(order_by, "size" | "added_at" | "last_modified_at") {
+                    item.name.to_lowercase()
+                } else {
+                    String::new()
+                };
+                (lower, item)
+            })
+            .collect();
+        keyed.sort_by(|(la, a), (lb, b)| {
             let dir_ord = (b.kind == "dir").cmp(&(a.kind == "dir"));
             if dir_ord != std::cmp::Ordering::Equal {
                 return dir_ord;
@@ -252,16 +263,12 @@ impl CacheDb {
                     .last_modified_at
                     .unwrap_or(0)
                     .cmp(&b.last_modified_at.unwrap_or(0)),
-                "type" => a.kind.cmp(&b.kind).then_with(|| {
-                    a.name
-                        .to_lowercase()
-                        .cmp(&b.name.to_lowercase())
-                }),
-                _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                "type" => a.kind.cmp(&b.kind).then_with(|| la.cmp(lb)),
+                _ => la.cmp(lb),
             };
             if desc { ord.reverse() } else { ord }
         });
-        Ok(result)
+        Ok(keyed.into_iter().map(|(_, item)| item).collect())
     }
 
     pub fn remove_files(&self, ids: &[u64]) -> Result<(), AppError> {
@@ -378,6 +385,44 @@ impl CacheDb {
             let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
             let order_key = format!("dir_order:{parent_id}");
             meta.remove(order_key.as_str()).map_err(db_err)?;
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn clear_user_data(&self) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            let file_ids: Vec<u64> = files
+                .iter()
+                .map_err(db_err)?
+                .filter_map(|r| r.ok().map(|(k, _)| k.value()))
+                .collect();
+            for id in file_ids {
+                files.remove(id).map_err(db_err)?;
+            }
+
+            let mut pidx = txn.open_table(PARENT_IDX_TABLE).map_err(db_err)?;
+            let pidx_keys: Vec<(u64, u64)> = pidx
+                .iter()
+                .map_err(db_err)?
+                .filter_map(|r| r.ok().map(|(k, _)| k.value()))
+                .collect();
+            for k in pidx_keys {
+                pidx.remove(k).map_err(db_err)?;
+            }
+
+            let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
+            let meta_keys: Vec<String> = meta
+                .iter()
+                .map_err(db_err)?
+                .filter_map(|r| r.ok().map(|(k, _)| k.value().to_string()))
+                .filter(|k| k != "preferences")
+                .collect();
+            for k in meta_keys {
+                meta.remove(k.as_str()).map_err(db_err)?;
+            }
         }
         txn.commit().map_err(db_err)?;
         Ok(())

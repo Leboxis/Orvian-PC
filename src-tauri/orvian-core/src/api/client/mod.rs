@@ -31,9 +31,9 @@ fn normalize_items(items: &mut [FileItem]) {
 fn pick_random_from(items: Arc<Vec<FileItem>>) -> Option<FileItem> {
     use rand::Rng;
 
-    let media: Vec<FileItem> = items.iter().filter(|f| is_media_file(f)).cloned().collect();
-    let mut pool: Vec<FileItem> = if media.is_empty() {
-        items.iter().filter(|f| f.kind != "dir").cloned().collect()
+    let media: Vec<&FileItem> = items.iter().filter(|f| is_media_file(f)).collect();
+    let pool: Vec<&FileItem> = if media.is_empty() {
+        items.iter().filter(|f| f.kind != "dir").collect()
     } else {
         media
     };
@@ -41,7 +41,7 @@ fn pick_random_from(items: Arc<Vec<FileItem>>) -> Option<FileItem> {
         return None;
     }
     let idx = rand::rng().random_range(0..pool.len());
-    Some(pool.swap_remove(idx))
+    Some(pool[idx].clone())
 }
 
 fn is_media_file(item: &FileItem) -> bool {
@@ -144,14 +144,21 @@ impl ViewIndexQuery {
     }
 }
 
+#[derive(Debug, Clone)]
+enum InflightIndexErr {
+    AuthRequired,
+    Other(String),
+}
+
 type InflightIndexRx =
-    tokio::sync::watch::Receiver<Option<Result<(Arc<Vec<FileItem>>, bool), String>>>;
+    tokio::sync::watch::Receiver<Option<Result<(Arc<Vec<FileItem>>, bool), InflightIndexErr>>>;
 
 pub struct KDriveClient {
     base_url: String,
     http: Client,
     token: RwLock<Option<String>>,
     preferred_page_limit: AtomicU32,
+    view_index_gen: std::sync::atomic::AtomicU64,
     view_index_cache: std::sync::Mutex<HashMap<String, (Instant, bool, Arc<Vec<FileItem>>)>>,
     inflight_view_index: std::sync::Mutex<HashMap<String, InflightIndexRx>>,
 }
@@ -181,6 +188,7 @@ impl KDriveClient {
             http,
             token: RwLock::new(token),
             preferred_page_limit: AtomicU32::new(1000),
+            view_index_gen: std::sync::atomic::AtomicU64::new(0),
             view_index_cache: std::sync::Mutex::new(HashMap::new()),
             inflight_view_index: std::sync::Mutex::new(HashMap::new()),
         })
@@ -1094,6 +1102,7 @@ impl KDriveClient {
     }
 
     pub fn invalidate_shuffle_cache(&self) {
+        self.view_index_gen.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut guard) = self.view_index_cache.lock() {
             guard.clear();
         }
@@ -1254,13 +1263,24 @@ impl KDriveClient {
             }
         }
 
-        let existing_rx = if !force_refresh {
-            self.inflight_view_index
+        let (existing_rx, tx_opt) = {
+            let mut guard = self
+                .inflight_view_index
                 .lock()
-                .ok()
-                .and_then(|g| g.get(&cache_key).cloned())
-        } else {
-            None
+                .unwrap_or_else(|e| e.into_inner());
+            if !force_refresh {
+                if let Some(rx) = guard.get(&cache_key).cloned() {
+                    (Some(rx), None)
+                } else {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    guard.insert(cache_key.clone(), rx);
+                    (None, Some(tx))
+                }
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                guard.insert(cache_key.clone(), rx);
+                (None, Some(tx))
+            }
         };
 
         if let Some(mut rx) = existing_rx {
@@ -1270,7 +1290,10 @@ impl KDriveClient {
                         .map(|(items, complete)| {
                             (items, complete, started.elapsed().as_millis() as u64)
                         })
-                        .map_err(AppError::Network);
+                        .map_err(|e| match e {
+                            InflightIndexErr::AuthRequired => AppError::AuthRequired,
+                            InflightIndexErr::Other(msg) => AppError::Network(msg),
+                        });
                 }
                 if rx.changed().await.is_err() {
                     break;
@@ -1279,13 +1302,50 @@ impl KDriveClient {
             if let Some((items, complete)) = self.get_cached_view_index(&cache_key) {
                 return Ok((items, complete, started.elapsed().as_millis() as u64));
             }
+            // Leader cancelled; recurse once via direct fetch below
+            let (tx, rx_new) = tokio::sync::watch::channel(None);
+            self.inflight_view_index
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(cache_key.clone(), rx_new);
+            return self
+                .run_view_index_leader(q, seed, cache_key, tx, started)
+                .await;
         }
 
-        let (tx, rx) = tokio::sync::watch::channel(None);
-        if let Ok(mut guard) = self.inflight_view_index.lock() {
-            guard.insert(cache_key.clone(), rx);
-        }
+        let tx = tx_opt.expect("leader watch sender present");
+        self.run_view_index_leader(q, seed, cache_key, tx, started)
+            .await
+    }
 
+    async fn run_view_index_leader(
+        &self,
+        q: &ViewIndexQuery,
+        seed: Option<(Vec<FileItem>, Option<String>)>,
+        cache_key: String,
+        tx: tokio::sync::watch::Sender<
+            Option<Result<(Arc<Vec<FileItem>>, bool), InflightIndexErr>>,
+        >,
+        started: Instant,
+    ) -> Result<(Arc<Vec<FileItem>>, bool, u64), AppError> {
+        struct InflightViewGuard<'a> {
+            map: &'a std::sync::Mutex<HashMap<String, InflightIndexRx>>,
+            key: String,
+        }
+        impl Drop for InflightViewGuard<'_> {
+            fn drop(&mut self) {
+                self.map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.key);
+            }
+        }
+        let _guard = InflightViewGuard {
+            map: &self.inflight_view_index,
+            key: cache_key.clone(),
+        };
+
+        let start_gen = self.view_index_gen.load(Ordering::Acquire);
         let initial_limit = self.preferred_page_limit.load(Ordering::Relaxed);
         let fetch_res = match self
             .fetch_view_index_pages(q, seed.clone(), initial_limit)
@@ -1301,32 +1361,38 @@ impl KDriveClient {
             Err(e) => Err(e),
         };
 
-        if let Ok(mut guard) = self.inflight_view_index.lock() {
-            guard.remove(&cache_key);
-        }
+        drop(_guard);
 
         match fetch_res {
             Ok((files, complete)) => {
                 let shared = Arc::new(files);
-                if let Ok(mut guard) = self.view_index_cache.lock() {
-                    let now = Instant::now();
-                    guard.retain(|_, (ts, _, _)| now.duration_since(*ts) < VIEW_INDEX_CACHE_TTL);
-                    if guard.len() >= MAX_VIEW_INDEX_ENTRIES && !guard.contains_key(&cache_key) {
-                        if let Some(oldest_key) = guard
-                            .iter()
-                            .min_by_key(|(_, (ts, _, _))| *ts)
-                            .map(|(k, _)| k.clone())
+                if self.view_index_gen.load(Ordering::Acquire) == start_gen {
+                    if let Ok(mut guard) = self.view_index_cache.lock() {
+                        let now = Instant::now();
+                        guard
+                            .retain(|_, (ts, _, _)| now.duration_since(*ts) < VIEW_INDEX_CACHE_TTL);
+                        if guard.len() >= MAX_VIEW_INDEX_ENTRIES && !guard.contains_key(&cache_key)
                         {
-                            guard.remove(&oldest_key);
+                            if let Some(oldest_key) = guard
+                                .iter()
+                                .min_by_key(|(_, (ts, _, _))| *ts)
+                                .map(|(k, _)| k.clone())
+                            {
+                                guard.remove(&oldest_key);
+                            }
                         }
+                        guard.insert(cache_key, (now, complete, Arc::clone(&shared)));
                     }
-                    guard.insert(cache_key, (now, complete, Arc::clone(&shared)));
                 }
                 let _ = tx.send(Some(Ok((Arc::clone(&shared), complete))));
                 Ok((shared, complete, started.elapsed().as_millis() as u64))
             }
             Err(e) => {
-                let _ = tx.send(Some(Err(e.to_string())));
+                let err_payload = match &e {
+                    AppError::AuthRequired => InflightIndexErr::AuthRequired,
+                    _ => InflightIndexErr::Other(e.to_string()),
+                };
+                let _ = tx.send(Some(Err(err_payload)));
                 Err(e)
             }
         }

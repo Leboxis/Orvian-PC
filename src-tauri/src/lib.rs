@@ -34,12 +34,12 @@ pub fn run() {
                 if let Some(u) = &parsed {
                     for (k, v) in u.query_pairs() {
                         if k == "w" {
-                            if let Ok(n) = v.parse() {
-                                w = n;
+                            if let Ok(n) = v.parse::<u32>() {
+                                w = n.clamp(32, 2048);
                             }
                         } else if k == "h" {
-                            if let Ok(n) = v.parse() {
-                                h = n;
+                            if let Ok(n) = v.parse::<u32>() {
+                                h = n.clamp(32, 2048);
                             }
                         } else if k == "hd" {
                             hd = v == "1" || v == "true";
@@ -55,6 +55,12 @@ pub fn run() {
                     return;
                 };
                 let state = app.state::<AppState>();
+                if state.client.token().is_none() {
+                    if let Ok(resp) = tauri::http::Response::builder().status(401).body(Vec::new()) {
+                        responder.respond(resp);
+                    }
+                    return;
+                }
                 match state.thumbs.get_or_fetch_ex(fid, w, h, hd, trash).await {
                     Ok((bytes, ct)) => {
                         let safe_ct = if ct.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
@@ -93,13 +99,13 @@ pub fn run() {
 
             let db = Arc::new(
                 CacheDb::open(&data_dir.join("orvian.redb"))
-                    .expect("failed to open Orvian local cache"),
+                    .map_err(|e| format!("failed to open Orvian local cache: {e}"))?,
             );
             let prefs = db.get_preferences().unwrap_or_default();
             let token = auth::get_token().ok().flatten();
             let client = Arc::new(
                 KDriveClient::new(INFOMANIAK_API_BASE.to_string(), token)
-                    .expect("failed to build kDrive HTTP client"),
+                    .map_err(|e| format!("failed to build kDrive HTTP client: {e}"))?,
             );
             let thumbs = Arc::new(ThumbCache::new(
                 data_dir.join("thumbs"),
@@ -120,7 +126,7 @@ pub fn run() {
                     client.clone(),
                     upscale_cache_dir,
                 ))
-                .expect("failed to start QuickLook media proxy"),
+                .map_err(|e| format!("failed to start QuickLook media proxy: {e}"))?,
             );
             let transfers = Arc::new(TransferManager::new(client.clone()));
             let local_thumb_sem = Arc::new(tokio::sync::Semaphore::new(3));

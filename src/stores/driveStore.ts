@@ -9,6 +9,7 @@ import {
   api,
   type FileItem,
   type PagedFiles,
+  type VideoMeta,
 } from '../lib/tauri';
 import {
   activeCacheKey,
@@ -21,6 +22,7 @@ import {
   invalidateMemoryKeys,
   memoryViewCache,
   patchMemoryCacheFiles,
+  runSessionResetHooks,
   sortItems,
   specialCacheKey,
   VIEW_CACHE_TTL_MS,
@@ -176,6 +178,8 @@ function hasActiveClientFilter(s: DriveState): boolean {
 let undoToastTimer: number | null = null;
 const pendingOrientations = new Map<number, VideoOrientation>();
 let orientationFlushTimer: number | null = null;
+const pendingVideoMeta = new Map<number, VideoMeta>();
+let videoMetaFlushTimer: number | null = null;
 
 function flushPendingOrientations() {
   orientationFlushTimer = null;
@@ -184,6 +188,16 @@ function flushPendingOrientations() {
   pendingOrientations.clear();
   useDriveStore.setState((s) => ({
     videoOrientations: { ...s.videoOrientations, ...batch },
+  }));
+}
+
+function flushPendingVideoMeta() {
+  videoMetaFlushTimer = null;
+  if (pendingVideoMeta.size === 0) return;
+  const batch = Object.fromEntries(pendingVideoMeta);
+  pendingVideoMeta.clear();
+  useDriveStore.setState((s) => ({
+    videoMeta: { ...s.videoMeta, ...batch },
   }));
 }
 
@@ -258,6 +272,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     inflightPrefetches.clear();
     inflightSpecialPrefetches.clear();
     batchUploadPaths.clear();
+    pendingOrientations.clear();
+    pendingVideoMeta.clear();
+    inFlightVideoOrientations.clear();
+    runSessionResetHooks();
     if (undoToastTimer != null) {
       window.clearTimeout(undoToastTimer);
       undoToastTimer = null;
@@ -265,6 +283,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     if (orientationFlushTimer != null) {
       window.clearTimeout(orientationFlushTimer);
       orientationFlushTimer = null;
+    }
+    if (videoMetaFlushTimer != null) {
+      window.clearTimeout(videoMetaFlushTimer);
+      videoMetaFlushTimer = null;
     }
     try {
       window.localStorage.removeItem(DEFAULT_ROOT_STORAGE_KEY);
@@ -307,6 +329,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       quickLookId: null,
       quickLookAdHoc: null,
       videoOrientations: {},
+      videoMeta: {},
       transfers: {},
       apiError: null,
     });
@@ -316,8 +339,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     set({ authenticated: true, authChecked: true, profile, driveInfo }),
 
   bootstrap: async () => {
+    const startSeq = viewRequestSeq;
     try {
       const status = await api.authStatus();
+      if (startSeq !== viewRequestSeq) return;
       if (!status?.authenticated) {
         set({ authenticated: false, authChecked: true });
         return;
@@ -328,6 +353,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         api.listCategories().catch(() => []),
         api.getTrashCount().catch(() => null),
       ]);
+      if (startSeq !== viewRequestSeq) return;
       set({
         authenticated: true,
         authChecked: true,
@@ -338,6 +364,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       });
       await get().resolveDefaultRoot();
     } catch (err) {
+      if (startSeq !== viewRequestSeq) return;
       const msg = err instanceof Error ? err.message : String(err);
       const isAuthErr = /authentication required|unauthorized|\b401\b/i.test(msg);
       if (isAuthErr) {
@@ -356,6 +383,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   resolveDefaultRoot: async () => {
+    const startSeq = viewRequestSeq;
     const { sortBy, sortDir } = get();
     try {
       const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DEFAULT_ROOT_STORAGE_KEY) : null;
@@ -365,6 +393,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           const cachedRoot = { id: parsed.id, name: parsed.name };
           set({ rootFolder: cachedRoot, breadcrumbs: [cachedRoot] });
           await get().openFolder(cachedRoot.id, cachedRoot.name, false);
+          if (!get().authenticated) return;
           if (!get().error) {
             get().prefetchCommonViews();
             return;
@@ -375,8 +404,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     } catch {
       // ignore storage/parse failures and probe root 1
     }
+    const probeSeq = viewRequestSeq;
     try {
       const rootPage = await api.listFolder(1, sortBy, sortDir, false);
+      if (!get().authenticated || viewRequestSeq !== probeSeq) return;
       const firstDir = (rootPage?.files ?? []).find((f) => f.type === 'dir');
       if (firstDir) {
         const nextRoot = { id: firstDir.id, name: firstDir.name };
@@ -389,16 +420,18 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         }
         set({ rootFolder: nextRoot, breadcrumbs: [nextRoot] });
         await get().openFolder(nextRoot.id, nextRoot.name, false);
+        if (!get().authenticated) return;
         get().prefetchCommonViews();
         return;
       }
     } catch {
       // fallback to virtual root 1
     }
+    if (!get().authenticated || (viewRequestSeq !== probeSeq && viewRequestSeq !== startSeq)) return;
     const fallback = { id: 1, name: 'Mon Drive' };
     set({ rootFolder: fallback, breadcrumbs: [fallback] });
     await get().openFolder(1, 'Mon Drive', false);
-    get().prefetchCommonViews();
+    if (get().authenticated) get().prefetchCommonViews();
   },
 
   prefetchFolder: (dirId) => {
@@ -460,6 +493,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   openStorageView: () => {
+    viewRequestSeq += 1;
+    isPaginated = false;
     set({
       view: 'storage',
       folderOrigin: null,
@@ -764,11 +799,11 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
     const reqSeq = ++viewRequestSeq;
     isPaginated = false;
-    const { fileTypeFilter, videoOrientationFilter, sortBy, sortDir } = get();
-    const cacheKey = `categories-cross:${unique.join('&')}:${sortBy}:${sortDir}:${fileTypeFilter}:${videoOrientationFilter}`;
+    const { fileTypeFilter, videoOrientationFilter, videoQualityFilter, sortBy, sortDir } = get();
+    const cacheKey = `categories-cross:${unique.join('&')}:${sortBy}:${sortDir}:${fileTypeFilter}:${videoOrientationFilter}:${videoQualityFilter}`;
     const cached = !forceRefresh ? memoryViewCache.get(cacheKey) : undefined;
     const isFresh = Boolean(cached && Date.now() - cached.fetchedAt < VIEW_CACHE_TTL_MS);
-    const typesForKey = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
+    const typesForKey = apiTypesForFilter(fileTypeFilter, videoOrientationFilter, videoQualityFilter);
     const indexKey = `categories-cross:${unique.join('&')}:${typesForKey ? [...typesForKey].sort().join(',') : ''}`;
     set({
       view: 'categories',
@@ -792,7 +827,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     });
     if (isFresh) return;
     try {
-      const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
+      const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter, videoQualityFilter);
       const page = await api.listCrossCategoryFiles(unique, null, 1000, types);
       const files = sortItems(page?.files ?? [], sortBy, sortDir);
       const hasMore = Boolean(page?.has_more && page?.cursor);
@@ -1034,8 +1069,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     if (view === 'drive' || loading || loadingMore || !hasMore || !nextCursor) return;
     set({ loadingMore: true });
     try {
-      const { fileTypeFilter, videoOrientationFilter } = get();
-      const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
+      const { fileTypeFilter, videoOrientationFilter, videoQualityFilter } = get();
+      const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter, videoQualityFilter);
       const ob = sortBy !== 'default' ? sortBy : null;
       const od = sortBy !== 'default' ? sortDir : null;
       let page: PagedFiles | null = null;
@@ -1095,12 +1130,15 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         set({ loadingMore: false });
         return;
       }
-      const currentItems = get().items;
+      const currentState = get();
+      const currentItems = currentState.items;
+      const curSortBy = currentState.sortBy;
+      const curSortDir = currentState.sortDir;
       const existingIds = new Set(currentItems.map((i) => i.id));
       let rawFresh = (page.files ?? []).filter((f) => !existingIds.has(f.id));
       if (view === 'search' && searchQuery.trim()) {
         const parsed = parseSearchQuery(searchQuery);
-        const strictMatch = get().searchClientMatch;
+        const strictMatch = currentState.searchClientMatch;
         rawFresh = rawFresh.filter((f) =>
           strictMatch
             ? matchesSearchQuery(f.name, parsed)
@@ -1111,18 +1149,22 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       isPaginated = true;
       const combined = [...currentItems, ...fresh];
       const nextItems =
-        view === 'search' && sortBy === 'default'
+        view === 'search' && curSortBy === 'default'
           ? (() => {
               const parsed = parseSearchQuery(searchQuery);
               return [...combined].sort(
                 (a, b) => scoreSearchResult(b.name, parsed) - scoreSearchResult(a.name, parsed),
               );
             })()
-          : sortItems(combined, sortBy, sortDir);
+          : sortItems(combined, curSortBy, curSortDir);
       const nextHasMore = Boolean(page.has_more && page.cursor && (page.files?.length ?? 0) > 0);
       set((s) => {
         const nextSel = s.selectAllMode
-          ? new Set(nextItems.filter((i) => !s.excludedIds.has(i.id)).map((i) => i.id))
+          ? new Set(
+              applyClientFilters(nextItems, s)
+                .filter((i) => !s.excludedIds.has(i.id))
+                .map((i) => i.id),
+            )
           : s.selectedIds;
         return {
           items: nextItems,
@@ -1240,9 +1282,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       focusedId: null,
     });
     try {
-      const { fileTypeFilter, videoOrientationFilter, sortBy, sortDir } = get();
+      const { fileTypeFilter, videoOrientationFilter, videoQualityFilter, sortBy, sortDir } = get();
       const parsed = parseSearchQuery(trimmed);
-      const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter);
+      const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter, videoQualityFilter);
       const ob = sortBy !== 'default' ? sortBy : null;
       const od = sortBy !== 'default' ? sortDir : null;
       const exts = parsed.extensions.length > 0 ? parsed.extensions : null;
@@ -1704,6 +1746,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       await get().runRemoteSearch(searchQuery);
     } else if (view === 'categories' && activeCategoryIds.length > 1) {
       await get().openCrossCategories(activeCategoryIds, true);
+    } else {
+      void get().recomputeFilteredTotal();
     }
     if (orientation !== 'all') {
       await get().resolveVisibleVideoOrientations();
@@ -1726,6 +1770,8 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       await get().runRemoteSearch(searchQuery);
     } else if (view === 'categories' && activeCategoryIds.length > 1) {
       await get().openCrossCategories(activeCategoryIds, true);
+    } else {
+      void get().recomputeFilteredTotal();
     }
     if (quality !== 'all') {
       const videoIds = get()
@@ -1810,10 +1856,17 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
   },
 
-  applyVideoMeta: (fileId, meta) =>
-    set((s) => ({
-      videoMeta: { ...s.videoMeta, [fileId]: meta },
-    })),
+  applyVideoMeta: (fileId, meta) => {
+    pendingVideoMeta.set(fileId, meta);
+    if (pendingVideoMeta.size >= 24) {
+      if (videoMetaFlushTimer != null) {
+        window.clearTimeout(videoMetaFlushTimer);
+      }
+      flushPendingVideoMeta();
+    } else if (videoMetaFlushTimer == null) {
+      videoMetaFlushTimer = window.setTimeout(flushPendingVideoMeta, 200);
+    }
+  },
 
   fetchVideoMetadata: async (fileIds) => {
     const existing = get().videoMeta;
@@ -1964,9 +2017,13 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     if (!desc) {
       return visibleItems.filter((i) => !s.excludedIds.has(i.id));
     }
+    const reqSeq = viewRequestSeq;
     set({ resolvingSelection: true });
     try {
       const all = await api.getViewAllItems(desc.params);
+      if (reqSeq !== viewRequestSeq) {
+        return [];
+      }
       const latest = get();
       const filtered = applyClientFilters(all, latest);
       const out = filtered.filter((i) => !latest.excludedIds.has(i.id));

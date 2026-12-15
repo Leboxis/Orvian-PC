@@ -186,12 +186,15 @@ export function VideoPlayer({
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
+  const pendingTranscodeSeekRef = useRef(false);
+
   const commitSeek = useCallback(
     (targetSec: number) => {
       const clamped = Math.max(0, Math.min(duration || 0, targetSec));
       const v = videoRef.current;
       if (!v) return;
       if (isTranscodeStream) {
+        pendingTranscodeSeekRef.current = true;
         v.pause();
         const base = activeSrc.replace(/&start=[^&]*/g, '');
         setSeekOffset(clamped);
@@ -228,11 +231,14 @@ export function VideoPlayer({
     }
   }, [revealControls]);
 
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
+
   const skip = useCallback(
     (delta: number) => {
-      commitSeek(currentTime + delta);
+      commitSeek(currentTimeRef.current + delta);
     },
-    [commitSeek, currentTime],
+    [commitSeek],
   );
 
   const cycleSpeed = useCallback(() => {
@@ -330,6 +336,8 @@ export function VideoPlayer({
     }
     if (commit) commitSeek(target);
   };
+  const seekFromPointerRef = useRef(seekFromPointer);
+  seekFromPointerRef.current = seekFromPointer;
 
   const progressPct =
     duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
@@ -367,14 +375,15 @@ export function VideoPlayer({
         }}
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
-          if (!isSeeking) {
+          if (!isSeeking && !pendingTranscodeSeekRef.current) {
             setCurrentTime(seekOffset + v.currentTime);
           }
-          if (v.buffered.length > 0) {
+          if (v.buffered.length > 0 && !pendingTranscodeSeekRef.current) {
             setBufferedEnd(seekOffset + v.buffered.end(v.buffered.length - 1));
           }
         }}
         onLoadedMetadata={(e) => {
+          pendingTranscodeSeekRef.current = false;
           const v = e.currentTarget;
           v.playbackRate = speed;
           v.volume = volume;
@@ -565,11 +574,11 @@ export function VideoPlayer({
               e.preventDefault();
               scrubCleanupRef.current?.();
               setIsSeeking(true);
-              seekFromPointer(e.clientX, false);
-              const move = (ev: PointerEvent) => seekFromPointer(ev.clientX, false);
+              seekFromPointerRef.current(e.clientX, false);
+              const move = (ev: PointerEvent) => seekFromPointerRef.current(ev.clientX, false);
               const finish = (ev: PointerEvent, commit: boolean) => {
                 setIsSeeking(false);
-                if (commit) seekFromPointer(ev.clientX, true);
+                if (commit) seekFromPointerRef.current(ev.clientX, true);
                 cleanup();
               };
               const onUp = (ev: PointerEvent) => finish(ev, true);

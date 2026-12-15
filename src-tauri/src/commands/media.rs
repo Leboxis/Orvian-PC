@@ -85,13 +85,18 @@ pub async fn save_video_metadata(
     width: Option<u32>,
     height: Option<u32>,
 ) -> Result<(), AppError> {
-    if duration_secs.is_none() && width.is_none() {
+    if duration_secs.is_none() && width.is_none() && height.is_none() {
         return Ok(());
     }
+    let existing = state
+        .db
+        .get_video_meta_batch(&[file_id])
+        .ok()
+        .and_then(|mut m| m.remove(&file_id));
     let meta = VideoMeta {
-        duration_secs,
-        width,
-        height,
+        duration_secs: duration_secs.or_else(|| existing.as_ref().and_then(|e| e.duration_secs)),
+        width: width.or_else(|| existing.as_ref().and_then(|e| e.width)),
+        height: height.or_else(|| existing.as_ref().and_then(|e| e.height)),
     };
     state.db.set_video_meta(file_id, &meta)
 }

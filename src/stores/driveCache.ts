@@ -85,6 +85,25 @@ export function invalidateMemoryKeys(predicate: (key: string) => boolean) {
 
 export function patchMemoryCacheFiles(updater: (files: FileItem[]) => FileItem[]) {
   for (const [key, entry] of memoryViewCache.entries()) {
-    memoryViewCache.set(key, { ...entry, files: updater(entry.files) });
+    const next = updater(entry.files);
+    if (next !== entry.files) {
+      memoryViewCache.set(key, { ...entry, files: next });
+    }
+  }
+}
+
+const sessionResetHooks = new Set<() => void>();
+
+export function registerSessionResetHook(fn: () => void) {
+  sessionResetHooks.add(fn);
+}
+
+export function runSessionResetHooks() {
+  for (const fn of sessionResetHooks) {
+    try {
+      fn();
+    } catch {
+      // ignore reset hook errors
+    }
   }
 }

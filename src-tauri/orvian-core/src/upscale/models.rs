@@ -114,8 +114,9 @@ where
         return Err(AppError::Cancelled);
     }
 
-    let part_path = models_dir.join(format!("{}.part", spec.filename));
-    let _ = tokio::fs::remove_file(&part_path).await;
+    static PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = PART_SEQ.fetch_add(1, Ordering::Relaxed);
+    let part_path = models_dir.join(format!("{}.{}.{seq}.part", spec.filename, std::process::id()));
 
     let resp = http
         .get(spec.url)

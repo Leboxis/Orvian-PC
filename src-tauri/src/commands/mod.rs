@@ -84,7 +84,12 @@ pub async fn auth_save_token(
 ) -> Result<(UserProfile, DriveInfo), AppError> {
     let trimmed = token.trim().to_string();
     if trimmed.is_empty() {
-        return Err(AppError::InvalidInput("Le token ne peut pas Ãªtre vide.".into()));
+        return Err(AppError::InvalidInput("Le token ne peut pas être vide.".into()));
+    }
+    if trimmed.bytes().any(|b| b <= 0x1f || b == 0x7f) {
+        return Err(AppError::InvalidInput(
+            "Le token contient des caractères de contrôle invalides.".into(),
+        ));
     }
     let probe = KDriveClient::new(state.client.base_url().to_string(), Some(trimmed.clone()))?;
     let profile = probe.get_profile().await?;
@@ -101,7 +106,9 @@ pub async fn auth_clear_token(state: State<'_, AppState>) -> Result<(), AppError
     auth::delete_token()?;
     state.client.set_token(None);
     invalidate_storage_analytics_cache();
-    let _ = state.db.clear_storage_analytics();
+    let _ = state.db.clear_user_data();
+    let _ = state.thumbs.clear();
+    state.upscaler.clear_cache();
     Ok(())
 }
 
@@ -767,7 +774,7 @@ pub async fn create_category(
 ) -> Result<Category, AppError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err(AppError::InvalidInput("Le nom de la catÃ©gorie est requis.".into()));
+        return Err(AppError::InvalidInput("Le nom de la catégorie est requis.".into()));
     }
     let cat = handle_auth_err(&app, state.client.create_category(trimmed, color.trim()).await)?;
     if let Ok(mut cached) = state.db.get_categories() {
@@ -788,7 +795,7 @@ pub async fn update_category(
 ) -> Result<Category, AppError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
-        return Err(AppError::InvalidInput("Le nom de la catÃ©gorie est requis.".into()));
+        return Err(AppError::InvalidInput("Le nom de la catégorie est requis.".into()));
     }
     let cat = handle_auth_err(
         &app,
@@ -872,14 +879,14 @@ pub async fn save_text_file(
     let bytes = content.as_bytes();
     if (bytes.len() as u64) > TEXT_PREVIEW_MAX_BYTES {
         return Err(AppError::InvalidInput(
-            "Le document texte dÃ©passe la limite de 2 Mo.".into(),
+            "Le document texte dépasse la limite de 2 Mo.".into(),
         ));
     }
     let item = handle_auth_err(&app, state.client.update_text_file(file_id, bytes).await)?;
     if let Some(parent_id) = item.parent_id {
         let _ = state
             .db
-            .upsert_directory_files(parent_id, &[item.clone()], false);
+            .upsert_directory_files(parent_id, std::slice::from_ref(&item), false);
     }
     let _ = state.db.invalidate_special_views();
     Ok(item)
@@ -900,7 +907,7 @@ pub async fn create_folder(
             .create_directory(parent_id, &name, color.as_deref())
             .await,
     )?;
-    let _ = state.db.upsert_directory_files(parent_id, &[item.clone()], false);
+    let _ = state.db.upsert_directory_files(parent_id, std::slice::from_ref(&item), false);
     Ok(item)
 }
 
@@ -1414,6 +1421,38 @@ pub async fn download_items(
     Ok(saved.to_string_lossy().to_string())
 }
 
+fn is_blocked_executable_extension(path: &std::path::Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "exe"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "psm1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "wsh"
+            | "msi"
+            | "msp"
+            | "lnk"
+            | "scr"
+            | "com"
+            | "pif"
+            | "reg"
+            | "hta"
+            | "cpl"
+            | "jar"
+    )
+}
+
 #[tauri::command]
 pub async fn download_and_open(
     app: AppHandle,
@@ -1423,6 +1462,12 @@ pub async fn download_and_open(
     name: String,
     on_event: Channel<TransferEvent>,
 ) -> Result<String, AppError> {
+    if is_blocked_executable_extension(std::path::Path::new(&name)) {
+        return Err(AppError::InvalidInput(
+            "Ouverture directe bloquée pour ce fichier exécutable par sécurité. Utilisez « Télécharger »."
+                .into(),
+        ));
+    }
     let dest = resolve_download_dir(&app, &state);
     let saved = handle_auth_err(
         &app,
@@ -1433,6 +1478,11 @@ pub async fn download_and_open(
             })
             .await,
     )?;
+    if is_blocked_executable_extension(&saved) {
+        return Err(AppError::InvalidInput(
+            "Ouverture directe bloquée pour ce fichier exécutable par sécurité.".into(),
+        ));
+    }
     let path_str = saved.to_string_lossy().to_string();
     let _ = tauri_plugin_opener::OpenerExt::opener(&app).open_path(&path_str, None::<&str>);
     Ok(path_str)
@@ -1517,7 +1567,12 @@ pub async fn get_local_thumbnail(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<Option<String>, AppError> {
-    let p = std::path::PathBuf::from(&path);
+    if path.contains('\0') {
+        return Ok(None);
+    }
+    let Ok(p) = tokio::fs::canonicalize(&path).await else {
+        return Ok(None);
+    };
     let Ok(meta) = tokio::fs::metadata(&p).await else {
         return Ok(None);
     };
@@ -1550,17 +1605,28 @@ pub async fn get_local_thumbnail(
         .map_err(|_| AppError::Cancelled)?;
 
     if is_image {
-        if meta.len() <= 256 * 1024 {
-            if let Ok(bytes) = tokio::fs::read(&p).await {
-                let mime = match ext.as_str() {
-                    "png" => "image/png",
-                    "webp" => "image/webp",
-                    "gif" => "image/gif",
-                    "bmp" => "image/bmp",
-                    "avif" => "image/avif",
-                    _ => "image/jpeg",
-                };
-                return Ok(Some(format!("data:{mime};base64,{}", encode_base64(&bytes))));
+        const MAX_DIRECT_BYTES: u64 = 256 * 1024;
+        if meta.len() <= MAX_DIRECT_BYTES {
+            if let Ok(file) = tokio::fs::File::open(&p).await {
+                use tokio::io::AsyncReadExt;
+                let mut bytes = Vec::with_capacity(meta.len() as usize);
+                if file
+                    .take(MAX_DIRECT_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .await
+                    .is_ok()
+                    && (bytes.len() as u64) <= MAX_DIRECT_BYTES
+                {
+                    let mime = match ext.as_str() {
+                        "png" => "image/png",
+                        "webp" => "image/webp",
+                        "gif" => "image/gif",
+                        "bmp" => "image/bmp",
+                        "avif" => "image/avif",
+                        _ => "image/jpeg",
+                    };
+                    return Ok(Some(format!("data:{mime};base64,{}", encode_base64(&bytes))));
+                }
             }
         }
         if let Some(jpeg) = run_ffmpeg_thumb(&p, None).await {
@@ -1592,6 +1658,14 @@ pub async fn save_preferences(
     state: State<'_, AppState>,
     prefs: UserPreferences,
 ) -> Result<(), AppError> {
+    let trimmed = prefs.download_dir.trim();
+    if !trimmed.is_empty()
+        && (trimmed.contains('\0') || !std::path::Path::new(trimmed).is_absolute())
+    {
+        return Err(AppError::InvalidInput(
+            "Le dossier de téléchargement doit être un chemin absolu valide.".into(),
+        ));
+    }
     state.thumbs.set_max_disk_bytes(
         prefs
             .thumb_cache_mb

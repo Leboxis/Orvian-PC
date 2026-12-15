@@ -125,6 +125,17 @@ impl Upscaler {
         }
     }
 
+    pub fn clear_cache(&self) {
+        self.cancel_active();
+        if let Ok(entries) = std::fs::read_dir(&self.cache_dir) {
+            for e in entries.flatten() {
+                if e.path().is_file() {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+
     fn begin_job(&self) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         if let Ok(mut guard) = self.active_cancel.lock() {
@@ -229,14 +240,15 @@ impl Upscaler {
                 let out_vec = if cached.backend == "CPU" {
                     run_tile(&mut cached.session, input_data)?
                 } else {
-                    match run_tile(&mut cached.session, input_data.clone()) {
+                    match run_tile(&mut cached.session, input_data) {
                         Ok(v) => v,
                         Err(_) => {
                             let cpu = load_cpu_session(&model_path)?;
                             cached.session = cpu.session;
                             cached.backend = cpu.backend;
                             backend = cached.backend.clone();
-                            run_tile(&mut cached.session, input_data)?
+                            let retry_input = extract_tile_nchw_padded(&decoded, tile, pad_w, pad_h);
+                            run_tile(&mut cached.session, retry_input)?
                         }
                     }
                 };
@@ -307,17 +319,13 @@ fn get_or_load_session(
     model_path: &Path,
     supports_directml: bool,
 ) -> Result<Arc<Mutex<CachedSession>>, AppError> {
-    if let Ok(map) = sessions.lock() {
-        if let Some(existing) = map.get(&scale) {
-            return Ok(existing.clone());
-        }
+    let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = map.get(&scale) {
+        return Ok(existing.clone());
     }
-
     let loaded = load_session(model_path, supports_directml)?;
     let arc = Arc::new(Mutex::new(loaded));
-    if let Ok(mut map) = sessions.lock() {
-        map.insert(scale, arc.clone());
-    }
+    map.insert(scale, arc.clone());
     Ok(arc)
 }
 

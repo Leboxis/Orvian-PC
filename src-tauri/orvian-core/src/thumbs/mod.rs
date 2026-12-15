@@ -209,17 +209,20 @@ impl ThumbCache {
 
             if let Some(mut rx) = existing {
                 let _ = rx.wait_for(|done| *done).await;
+                if self.client.token().is_none() {
+                    return Err(AppError::AuthRequired);
+                }
                 if let Some(hit) = self.ram.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
                     return Ok(hit);
                 }
-                if self
-                    .missing
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&key)
-                    .is_some()
                 {
-                    return Err(Self::unavailable());
+                    let mut missing = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(ts) = missing.get(&key).copied() {
+                        if ts.elapsed() < NEGATIVE_TTL {
+                            return Err(Self::unavailable());
+                        }
+                        missing.pop(&key);
+                    }
                 }
                 if let Ok(raw) = tokio::fs::read(&path).await {
                     if !raw.is_empty() {
@@ -232,7 +235,7 @@ impl ThumbCache {
                         return Ok((bytes, ct));
                     }
                 }
-                continue;
+                return Err(Self::unavailable());
             }
             break;
         }
@@ -323,20 +326,33 @@ impl ThumbCache {
             .await
             .unwrap_or_else(|_| (Bytes::new(), "image/jpeg".to_string()));
         if bytes.is_empty() {
+            self.missing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .put(key, std::time::Instant::now());
             return Err(Self::unavailable());
         }
         let _ = tokio::fs::create_dir_all(&self.disk_dir).await;
         let prev_len = tokio::fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
-        if tokio::fs::write(&path, &bytes).await.is_ok() {
-            let new_len = bytes.len() as u64;
-            if new_len >= prev_len {
-                self.disk_bytes.fetch_add(new_len - prev_len, Ordering::Relaxed);
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+        let tmp_path = path.with_extension(format!(
+            "tmp.{}",
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
+            if tokio::fs::rename(&tmp_path, &path).await.is_ok() {
+                let new_len = bytes.len() as u64;
+                if new_len >= prev_len {
+                    self.disk_bytes.fetch_add(new_len - prev_len, Ordering::Relaxed);
+                } else {
+                    let diff = prev_len - new_len;
+                    let cur = self.disk_bytes.load(Ordering::Relaxed);
+                    self.disk_bytes.fetch_sub(diff.min(cur), Ordering::Relaxed);
+                }
+                self.schedule_disk_eviction();
             } else {
-                let diff = prev_len - new_len;
-                let cur = self.disk_bytes.load(Ordering::Relaxed);
-                self.disk_bytes.fetch_sub(diff.min(cur), Ordering::Relaxed);
+                let _ = tokio::fs::remove_file(&tmp_path).await;
             }
-            self.schedule_disk_eviction();
         }
         self.ram
             .lock()

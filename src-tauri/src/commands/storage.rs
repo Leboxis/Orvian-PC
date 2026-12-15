@@ -214,7 +214,7 @@ async fn fetch_fresh_storage_analytics(
         })
         .collect();
 
-    categories.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+    categories.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
 
     let analytics = StorageAnalytics {
         drive_size: drive.size,
@@ -250,8 +250,14 @@ pub async fn get_storage_analytics(
             let client_bg = state.client.clone();
             let db_bg = state.db.clone();
             tokio::spawn(async move {
+                struct RefreshGuard;
+                impl Drop for RefreshGuard {
+                    fn drop(&mut self) {
+                        storage_refresh_inflight().store(false, Ordering::Release);
+                    }
+                }
+                let _guard = RefreshGuard;
                 let res = fetch_fresh_storage_analytics(&app_bg, &client_bg, &db_bg).await;
-                storage_refresh_inflight().store(false, Ordering::Release);
                 if let Ok(fresh) = res {
                     let _ = app_bg.emit("storage-analytics-updated", fresh);
                 }
@@ -321,23 +327,69 @@ pub async fn save_upscaled_local(
     dest_path: String,
 ) -> Result<(), AppError> {
     let trimmed = dest_path.trim();
-    if trimmed.is_empty() {
-        return Err(AppError::InvalidInput("Chemin de destination vide.".into()));
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err(AppError::InvalidInput("Chemin de destination vide ou invalide.".into()));
+    }
+    let dest = PathBuf::from(trimmed);
+    if !dest.is_absolute() {
+        return Err(AppError::InvalidInput("Le chemin de destination doit être absolu.".into()));
+    }
+    let is_png = dest
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    if !is_png {
+        return Err(AppError::InvalidInput("Le fichier de destination doit être un .png.".into()));
+    }
+    let Some(parent) = dest.parent() else {
+        return Err(AppError::InvalidInput("Dossier parent invalide.".into()));
+    };
+    if !tokio::fs::metadata(parent).await.is_ok_and(|m| m.is_dir()) {
+        return Err(AppError::InvalidInput("Le dossier de destination n'existe pas.".into()));
     }
     let src = state.upscaler.resolve_cached_path(&token)?;
-    tokio::fs::copy(&src, PathBuf::from(trimmed)).await?;
+    tokio::fs::copy(&src, dest).await?;
     Ok(())
 }
 
 fn sanitize_upscaled_filename(name: &str) -> Result<String, AppError> {
-    let trimmed = name.trim();
+    let trimmed = name.trim().trim_end_matches('.');
     if trimmed.is_empty()
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
         || trimmed.contains("..")
-        || trimmed.contains('\0')
+        || trimmed.chars().any(|c| {
+            matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0')
+                || (c as u32) < 0x20
+        })
     {
         return Err(AppError::InvalidInput("Nom de fichier invalide.".into()));
+    }
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err(AppError::InvalidInput("Nom de fichier réservé par le système.".into()));
     }
     Ok(trimmed.to_string())
 }
@@ -356,7 +408,9 @@ pub async fn upload_upscaled_kdrive(
     let safe_name = sanitize_upscaled_filename(&filename)?;
     let conflict = state.db.get_preferences()?.conflict_policy;
 
-    let stage_dir = std::env::temp_dir().join(format!("orvian-up-{token}"));
+    static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let stage_dir = std::env::temp_dir().join(format!("orvian-up-{token}-{seq}"));
     tokio::fs::create_dir_all(&stage_dir).await?;
     let staged_file = stage_dir.join(&safe_name);
     tokio::fs::copy(&src, &staged_file).await?;

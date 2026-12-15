@@ -296,7 +296,10 @@ impl TransferManager {
     where
         F: Fn(TransferEvent) + Send + Sync + 'static,
     {
-        let plan = plan_local_tree(&paths)?;
+        let paths_for_plan = paths.clone();
+        let plan = tokio::task::spawn_blocking(move || plan_local_tree(&paths_for_plan))
+            .await
+            .map_err(|e| AppError::Io(format!("Planification d'envoi interrompue: {e}")))??;
         let mut dir_map: HashMap<PathBuf, u64> = HashMap::new();
         dir_map.insert(PathBuf::new(), dest_dir_id);
         let mut planned_files = Vec::new();
@@ -379,7 +382,7 @@ impl TransferManager {
 
                 active_map
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .insert(file_tx_id.clone(), file_cancel.clone());
                 per_file_emitted.store(true, Ordering::Relaxed);
                 (emit.as_ref())(TransferEvent::Started {
@@ -392,7 +395,11 @@ impl TransferManager {
 
                 let file_loaded = Arc::new(AtomicU64::new(0));
                 let upload_outcome: Result<(), AppError> = async {
-                    let last_modified_at = file_last_modified_secs(&abs_path);
+                    let meta_path = abs_path.clone();
+                    let last_modified_at =
+                        tokio::task::spawn_blocking(move || file_last_modified_secs(&meta_path))
+                            .await
+                            .unwrap_or(0);
                     let mut use_session = should_use_session_upload(size);
 
                     if !use_session {

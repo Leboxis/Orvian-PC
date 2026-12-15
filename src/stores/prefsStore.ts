@@ -52,6 +52,20 @@ export function applyThemeAndAccent(prefs: UserPreferences) {
 }
 
 let themeTransitionTimer: number | null = null;
+let systemThemeListenerAttached = false;
+
+function ensureSystemThemeListener() {
+  if (systemThemeListenerAttached || typeof window === 'undefined' || !window.matchMedia) return;
+  const mq = window.matchMedia('(prefers-color-scheme: light)');
+  if (typeof mq.addEventListener !== 'function') return;
+  systemThemeListenerAttached = true;
+  mq.addEventListener('change', () => {
+    const current = usePrefsStore.getState().prefs;
+    if (current.theme === 'system') {
+      applyThemeAndAccent(current);
+    }
+  });
+}
 
 interface PrefsState {
   prefs: UserPreferences;
@@ -93,9 +107,11 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
         ? {
             ...DEFAULT_PREFS,
             ...loadedPrefs,
+            shortcuts: { ...DEFAULT_PREFS.shortcuts, ...(loadedPrefs.shortcuts ?? {}) },
             video_player: { ...DEFAULT_PREFS.video_player, ...loadedPrefs.video_player },
           }
         : DEFAULT_PREFS;
+      ensureSystemThemeListener();
       applyThemeAndAccent(merged);
       set({
         prefs: merged,

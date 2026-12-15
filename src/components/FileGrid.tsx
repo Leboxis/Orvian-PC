@@ -296,12 +296,14 @@ export const FileGrid = memo(function FileGrid({
   }, [hasMore, loadingMore, onEndReached]);
 
   const virtualRows = virtualizer.getVirtualItems();
+  const firstVisibleRow = virtualRows.length > 0 ? virtualRows[0].index : -1;
+  const lastVisibleRow = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].index : -1;
 
   useEffect(() => {
-    if (inTrash || virtualRows.length === 0) return;
+    if (inTrash || firstVisibleRow < 0 || lastVisibleRow < firstVisibleRow) return;
     const videoIds: number[] = [];
-    for (const vRow of virtualRows) {
-      const start = vRow.index * cols;
+    for (let rowIdx = firstVisibleRow; rowIdx <= lastVisibleRow; rowIdx++) {
+      const start = rowIdx * cols;
       for (let idx = start; idx < Math.min(items.length, start + cols); idx++) {
         const it = items[idx];
         if (it && it.type !== 'dir' && (it.extension_type === 'video' || classifyPreview(it.name, it.mime_type) === 'video')) {
@@ -314,7 +316,7 @@ export const FileGrid = memo(function FileGrid({
       void fetchVideoMetadata(videoIds);
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [virtualRows, cols, items, inTrash, fetchVideoMetadata]);
+  }, [firstVisibleRow, lastVisibleRow, cols, items, inTrash, fetchVideoMetadata]);
 
   if (error && items.length === 0) {
     return (

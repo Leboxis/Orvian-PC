@@ -69,6 +69,7 @@ function BulkActionBarContent({
   const filteredTotalCount = useDriveStore((s) => s.filteredTotalCount);
   const fileTypeFilter = useDriveStore((s) => s.fileTypeFilter);
   const videoOrientationFilter = useDriveStore((s) => s.videoOrientationFilter);
+  const videoQualityFilter = useDriveStore((s) => s.videoQualityFilter);
   const localFilter = useDriveStore((s) => s.localFilter);
   const allItems = useDriveStore((s) => s.items);
   const selectedItems = useMemo(
@@ -81,6 +82,7 @@ function BulkActionBarContent({
   const anyClientFilter =
     fileTypeFilter !== 'all' ||
     videoOrientationFilter !== 'all' ||
+    videoQualityFilter !== 'all' ||
     (view !== 'search' && localFilter.trim().length > 0);
   const totalCountEffective =
     view === 'recents'

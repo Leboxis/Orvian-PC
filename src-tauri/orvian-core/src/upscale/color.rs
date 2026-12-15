@@ -8,6 +8,7 @@ use std::io::Cursor;
 pub const TILE_SIZE: u32 = 512;
 pub const OVERLAP: u32 = 24;
 pub const MAX_OUTPUT_DIM: u32 = 16_384;
+pub const MAX_OUTPUT_PIXELS: u64 = 64_000_000;
 
 pub struct DecodedImage {
     pub width: u32,
@@ -38,6 +39,12 @@ pub fn validate_output_dimensions(width: u32, height: u32, scale: u32) -> Result
     if out_w > MAX_OUTPUT_DIM || out_h > MAX_OUTPUT_DIM {
         return Err(AppError::InvalidInput(format!(
             "Image trop grande pour un upscale ×{scale} ({out_w}×{out_h} px, limite {MAX_OUTPUT_DIM} px)."
+        )));
+    }
+    let total_pixels = (out_w as u64).saturating_mul(out_h as u64);
+    if total_pixels > MAX_OUTPUT_PIXELS {
+        return Err(AppError::InvalidInput(format!(
+            "Image trop grande pour un upscale ×{scale} ({out_w}×{out_h} px, limite 64 MP pour protéger la mémoire)."
         )));
     }
     Ok((out_w, out_h))
@@ -425,9 +432,10 @@ mod tests {
     #[test]
     fn rejects_oversized_output_dimensions() {
         assert!(validate_output_dimensions(5000, 5000, 4).is_err());
+        assert!(validate_output_dimensions(4096, 4096, 4).is_err());
         assert_eq!(
-            validate_output_dimensions(4096, 4096, 4).unwrap(),
-            (16_384, 16_384)
+            validate_output_dimensions(2000, 2000, 4).unwrap(),
+            (8_000, 8_000)
         );
     }
 

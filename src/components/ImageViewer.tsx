@@ -368,9 +368,9 @@ export function ImageViewer({
     const jobId = upscaleJobRef.current;
     setExportState('uploading');
     setUpscaleError(null);
+    const filename = buildUpscaledFilename(title, upscaled.scale);
+    const transferId = `upscale-${Date.now()}`;
     try {
-      const filename = buildUpscaledFilename(title, upscaled.scale);
-      const transferId = `upscale-${Date.now()}`;
       const store = useDriveStore.getState();
       store.startOptimisticTransfer(transferId, filename, 'upload');
       await api.uploadUpscaledKdrive(upscaled.token, parentId, filename, transferId, (ev) => {
@@ -385,8 +385,10 @@ export function ImageViewer({
         setExportState((cur) => (cur === 'uploaded' ? 'idle' : cur));
       }, 2600);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      useDriveStore.getState().failTransfer(transferId, msg);
       if (upscaleJobRef.current !== jobId) return;
-      setUpscaleError(err instanceof Error ? err.message : String(err));
+      setUpscaleError(msg);
       setExportState('idle');
     }
   }, [exportState, onUploadedToDrive, parentId, title, upscaled]);

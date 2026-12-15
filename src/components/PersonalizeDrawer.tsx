@@ -54,20 +54,41 @@ function PersonalizeDrawerContent() {
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const prefsDebounceRef = useRef<number | null>(null);
   const spacesDebounceRef = useRef<number | null>(null);
+  const pendingPrefsPatchRef = useRef<Parameters<typeof updatePrefs>[0] | null>(null);
+  const pendingSpacesRef = useRef<typeof pinnedSpaces | null>(null);
 
   useEffect(() => {
     return () => {
-      if (prefsDebounceRef.current != null) window.clearTimeout(prefsDebounceRef.current);
-      if (spacesDebounceRef.current != null) window.clearTimeout(spacesDebounceRef.current);
+      if (prefsDebounceRef.current != null) {
+        window.clearTimeout(prefsDebounceRef.current);
+        prefsDebounceRef.current = null;
+        if (pendingPrefsPatchRef.current) {
+          const patch = pendingPrefsPatchRef.current;
+          pendingPrefsPatchRef.current = null;
+          void usePrefsStore.getState().updatePrefs(patch);
+        }
+      }
+      if (spacesDebounceRef.current != null) {
+        window.clearTimeout(spacesDebounceRef.current);
+        spacesDebounceRef.current = null;
+        if (pendingSpacesRef.current) {
+          const spaces = pendingSpacesRef.current;
+          pendingSpacesRef.current = null;
+          void usePrefsStore.getState().savePinnedSpaces(spaces);
+        }
+      }
     };
   }, []);
 
   const debouncedUpdatePrefs = useCallback(
     (patch: Parameters<typeof updatePrefs>[0]) => {
+      pendingPrefsPatchRef.current = { ...(pendingPrefsPatchRef.current ?? {}), ...patch };
       if (prefsDebounceRef.current != null) window.clearTimeout(prefsDebounceRef.current);
       prefsDebounceRef.current = window.setTimeout(() => {
         prefsDebounceRef.current = null;
-        void updatePrefs(patch);
+        const next = pendingPrefsPatchRef.current;
+        pendingPrefsPatchRef.current = null;
+        if (next) void updatePrefs(next);
       }, 150);
     },
     [updatePrefs],
@@ -76,10 +97,13 @@ function PersonalizeDrawerContent() {
   const debouncedSavePinnedSpaces = useCallback(
     (next: typeof pinnedSpaces) => {
       usePrefsStore.setState({ pinnedSpaces: next });
+      pendingSpacesRef.current = next;
       if (spacesDebounceRef.current != null) window.clearTimeout(spacesDebounceRef.current);
       spacesDebounceRef.current = window.setTimeout(() => {
         spacesDebounceRef.current = null;
-        void savePinnedSpaces(next);
+        const spaces = pendingSpacesRef.current;
+        pendingSpacesRef.current = null;
+        if (spaces) void savePinnedSpaces(spaces);
       }, 150);
     },
     [savePinnedSpaces],

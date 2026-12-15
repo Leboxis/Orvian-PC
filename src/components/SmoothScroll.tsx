@@ -10,6 +10,7 @@ import {
   type RefObject,
 } from 'react';
 import Lenis from 'lenis';
+import { registerSessionResetHook } from '../stores/driveCache';
 
 export interface SmoothScrollContextValue {
   scrollTo: (target: number | string | HTMLElement, opts?: { immediate?: boolean }) => void;
@@ -32,6 +33,7 @@ interface SmoothScrollProps {
 }
 
 const savedScrollByKey = new Map<string, number>();
+registerSessionResetHook(() => savedScrollByKey.clear());
 const MAX_SAVED_SCROLL_KEYS = 64;
 function setSavedScroll(key: string, val: number) {
   if (savedScrollByKey.has(key)) savedScrollByKey.delete(key);

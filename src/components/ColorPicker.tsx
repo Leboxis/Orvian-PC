@@ -132,16 +132,28 @@ export function ColorPicker({ value, onChange }: ColorPickerProps) {
     emitHsv(h, hsv[1], hsv[2]);
   };
 
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
   const startDrag = (onMove: (x: number, y: number) => void) => (e: React.PointerEvent) => {
     e.preventDefault();
+    dragCleanupRef.current?.();
     onMove(e.clientX, e.clientY);
     const move = (ev: PointerEvent) => onMove(ev.clientX, ev.clientY);
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (dragCleanupRef.current === up) dragCleanupRef.current = null;
     };
+    dragCleanupRef.current = up;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
   };
 
   const handleEyeDropper = async () => {

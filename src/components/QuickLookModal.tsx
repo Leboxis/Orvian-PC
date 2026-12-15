@@ -13,6 +13,7 @@ import {
 import { motion } from 'motion/react';
 import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { api, type FileItem, type QuickLookInfo } from '../lib/tauri';
+import { registerSessionResetHook } from '../stores/driveCache';
 import { useDriveStore } from '../stores/driveStore';
 import { CopyButton } from './CopyButton';
 
@@ -24,6 +25,7 @@ const VideoPlayer = lazy(() =>
 );
 
 const quickLookInfoCache = new Map<number, QuickLookInfo>();
+registerSessionResetHook(() => quickLookInfoCache.clear());
 const MAX_QL_CACHE = 32;
 function putQuickLookCache(id: number, info: QuickLookInfo) {
   if (quickLookInfoCache.has(id)) quickLookInfoCache.delete(id);
@@ -285,6 +287,7 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
 
   const handleToggleFavorite = useCallback(() => {
     if (!item) return;
+    const prevItem = item;
     const nextFav = !item.is_favorite;
     const snapshot = { ...item, is_favorite: nextFav };
     useDriveStore.setState((s) =>
@@ -292,6 +295,9 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
     );
     useDriveStore.getState().optimisticFavorite([item.id], nextFav);
     void api.toggleFavorite(item.id, nextFav).catch((err) => {
+      useDriveStore.setState((s) =>
+        s.quickLookAdHoc?.id === prevItem.id ? { quickLookAdHoc: prevItem } : {},
+      );
       useDriveStore.getState().setApiError({
         message: `Impossible de modifier les favoris : ${err instanceof Error ? err.message : String(err)}`,
       });
@@ -308,6 +314,7 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
       const toRemove = assignedCategoryIds.filter((id) => !nextSet.has(id));
       if (toAdd.length === 0 && toRemove.length === 0) return;
 
+      const prevItem = item;
       for (const cid of toAdd) {
         useDriveStore.getState().optimisticCategory([item.id], cid, true);
       }
@@ -331,6 +338,9 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
           ...toRemove.map((cid) => api.setItemCategory(item.id, cid, false)),
         ]);
       } catch (err) {
+        useDriveStore.setState((s) =>
+          s.quickLookAdHoc?.id === prevItem.id ? { quickLookAdHoc: prevItem } : {},
+        );
         useDriveStore.getState().setApiError({
           message: `Impossible d'appliquer les catégories : ${err instanceof Error ? err.message : String(err)}`,
         });

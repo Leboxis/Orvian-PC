@@ -21,6 +21,7 @@ use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
 
 const MAX_FFMPEG_CONCURRENT: usize = 3;
+const MAX_PROBE_CONCURRENT: usize = 2;
 const MAX_PROBE_STDERR_BYTES: u64 = 256 * 1024;
 const INTERNAL_TOKEN_TTL: Duration = Duration::from_secs(7200);
 
@@ -32,6 +33,7 @@ struct ProxyState {
     port: u16,
     internal_tokens: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
     ffmpeg_sem: Arc<Semaphore>,
+    probe_sem: Arc<Semaphore>,
 }
 
 struct InternalTokenGuard {
@@ -177,6 +179,7 @@ impl MediaProxy {
             port,
             internal_tokens: Arc::new(Mutex::new(HashMap::new())),
             ffmpeg_sem: Arc::new(Semaphore::new(MAX_FFMPEG_CONCURRENT)),
+            probe_sem: Arc::new(Semaphore::new(MAX_PROBE_CONCURRENT)),
         };
         let app = Router::new()
             .route("/media/{file_id}", get(handle_media).head(handle_media))
@@ -201,7 +204,7 @@ impl MediaProxy {
         }
 
         // Fallback for MKV/WebM/AVI or oversized moov atoms: lightweight ffmpeg probe.
-        let _permit = self.state.ffmpeg_sem.clone().acquire_owned().await.ok()?;
+        let _permit = self.state.probe_sem.clone().acquire_owned().await.ok()?;
         let (internal_tok, _token_guard) = self.state.issue_internal_token(file_id);
         let source_url = format!("http://127.0.0.1:{}/internal/raw/{internal_tok}", self.port);
         let ffmpeg = resolve_ffmpeg_binary();
@@ -545,7 +548,9 @@ fn parse_moov_children(moov: &[u8]) -> Option<VideoMeta> {
         } else {
             (8usize, pos.saturating_add(size32).min(moov.len()))
         };
-        let payload = moov.get(pos + hdr..box_end)?;
+        let Some(payload) = moov.get(pos + hdr..box_end) else {
+            break;
+        };
         if box_type == b"mvhd" && !payload.is_empty() {
             let ver = payload[0];
             if ver == 0 && payload.len() >= 20 {
@@ -576,8 +581,18 @@ fn parse_moov_children(moov: &[u8]) -> Option<VideoMeta> {
                         let ver = tp[0];
                         let (w_off, h_off) = if ver == 1 { (88, 92) } else { (76, 80) };
                         if tp.len() >= h_off + 4 {
-                            let w = read_be_u32(tp, w_off).unwrap_or(0) >> 16;
-                            let h = read_be_u32(tp, h_off).unwrap_or(0) >> 16;
+                            let mut w = read_be_u32(tp, w_off).unwrap_or(0) >> 16;
+                            let mut h = read_be_u32(tp, h_off).unwrap_or(0) >> 16;
+                            if w_off >= 36 {
+                                let m = w_off - 36;
+                                let a = read_be_u32(tp, m).unwrap_or(0) as i32;
+                                let b = read_be_u32(tp, m + 4).unwrap_or(0) as i32;
+                                let c = read_be_u32(tp, m + 12).unwrap_or(0) as i32;
+                                let d = read_be_u32(tp, m + 16).unwrap_or(0) as i32;
+                                if a == 0 && d == 0 && b != 0 && c != 0 {
+                                    std::mem::swap(&mut w, &mut h);
+                                }
+                            }
                             if (64..=16384).contains(&w) && (64..=16384).contains(&h) {
                                 let area = (w as u64) * (h as u64);
                                 let prev_area = best_dim
@@ -759,6 +774,19 @@ async fn handle_probe(state: &ProxyState, method: &Method, file_id: u64, headers
     }
 }
 
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 async fn handle_media(
     State(state): State<ProxyState>,
     method: Method,
@@ -766,7 +794,11 @@ async fn handle_media(
     Query(query): Query<MediaQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if query.nonce.as_deref() != Some(state.nonce.as_str()) {
+    if !query
+        .nonce
+        .as_deref()
+        .is_some_and(|n| constant_time_eq(n, state.nonce.as_str()))
+    {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
 
@@ -830,8 +862,15 @@ async fn handle_upscaled(
     Query(q): Query<MediaQuery>,
     headers: HeaderMap,
 ) -> Response {
-    if q.nonce.as_deref() != Some(state.nonce.as_str()) {
+    if !q
+        .nonce
+        .as_deref()
+        .is_some_and(|n| constant_time_eq(n, state.nonce.as_str()))
+    {
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    if state.client.token().is_none() {
+        return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
     }
     if crate::upscale::Upscaler::validate_token(&token).is_err() {
         return (StatusCode::BAD_REQUEST, "Invalid token").into_response();
