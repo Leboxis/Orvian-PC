@@ -19,6 +19,7 @@ import {
 } from '@tabler/icons-react';
 import { motion } from 'motion/react';
 import { formatBytes } from '../lib/format';
+import orvianLogo from '../assets/orvian-logo.png';
 import { useDriveStore, type NavView } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
 import { ThemeToggle } from './ThemeToggle';
@@ -132,12 +133,12 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
           }
         >
           <div data-tauri-drag-region className="flex items-center gap-2.5 min-w-0">
-            <div
-              className="w-6 h-6 rounded-[7px] shrink-0 flex items-center justify-center text-white text-[12px] font-bold"
-              style={{ backgroundColor: 'var(--user-accent)' }}
-            >
-              O
-            </div>
+            <img
+              src={orvianLogo}
+              alt="Orvian"
+              draggable={false}
+              className="w-6 h-6 shrink-0 object-contain select-none"
+            />
             {!collapsed && (
               <div className="min-w-0">
                 <div className="text-[14px] font-semibold tracking-[-0.02em] text-ink truncate">

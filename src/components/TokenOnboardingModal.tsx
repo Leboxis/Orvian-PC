@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
-import { IconKey, IconLoader2, IconShieldLock } from '@tabler/icons-react';
+import { IconLoader2, IconShieldLock } from '@tabler/icons-react';
+import orvianLogo from '../assets/orvian-logo.png';
 import { api } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 
@@ -35,12 +36,12 @@ export function TokenOnboardingModal() {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-sm p-4">
       <div className="w-full max-w-md rounded-[16px] bg-surface border border-border-default p-6 shadow-2xl">
         <div className="flex items-center gap-3 mb-4">
-          <div
-            className="w-9 h-9 rounded-[10px] flex items-center justify-center text-white"
-            style={{ backgroundColor: 'var(--user-accent)' }}
-          >
-            <IconKey size={18} stroke={1.75} />
-          </div>
+          <img
+            src={orvianLogo}
+            alt="Orvian"
+            draggable={false}
+            className="w-9 h-9 shrink-0 object-contain select-none"
+          />
           <div>
             <h1 className="text-[16px] font-semibold tracking-[-0.02em] text-ink">
               Connexion à Orvian

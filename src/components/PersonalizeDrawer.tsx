@@ -4,6 +4,7 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { IconFolderFilled, IconRefresh, IconTrash } from '@tabler/icons-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { formatBytes } from '../lib/format';
+import orvianLogo from '../assets/orvian-logo.png';
 import { api } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
@@ -260,9 +261,10 @@ function PersonalizeDrawerContent() {
         },
       ],
       footer: appVersion ? (
-        <p className="pt-1 text-center text-[11.5px] text-ink-muted tabular-data">
-          Orvian v{appVersion}
-        </p>
+        <div className="pt-1 flex items-center justify-center gap-1.5 text-[11.5px] text-ink-muted tabular-data">
+          <img src={orvianLogo} alt="" draggable={false} className="w-3.5 h-3.5 object-contain select-none" />
+          <span>Orvian v{appVersion}</span>
+        </div>
       ) : undefined,
     },
 
