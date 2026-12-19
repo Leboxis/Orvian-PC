@@ -13,6 +13,80 @@ use state::AppState;
 use std::sync::Arc;
 use tauri::Manager;
 
+fn handle_thumb_request(
+    ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
+    req: tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let app = ctx.app_handle().clone();
+    tauri::async_runtime::spawn(async move {
+        let uri = req.uri().to_string();
+        let Some(thumb) = orvian_core::thumbs::parse_thumb_request(&uri) else {
+            if let Ok(resp) = tauri::http::Response::builder().status(400).body(Vec::new()) {
+                responder.respond(resp);
+            }
+            return;
+        };
+        let state = app.state::<AppState>();
+        if state.client.token().is_none() {
+            if let Ok(resp) = tauri::http::Response::builder().status(401).body(Vec::new()) {
+                responder.respond(resp);
+            }
+            return;
+        }
+        let fetched = if thumb.prefetch {
+            state
+                .thumbs
+                .get_or_fetch_ex(
+                    thumb.file_id,
+                    thumb.width,
+                    thumb.height,
+                    thumb.hd_image,
+                    thumb.trash,
+                )
+                .await
+        } else {
+            state
+                .thumbs
+                .get_or_fetch_priority(
+                    thumb.file_id,
+                    thumb.width,
+                    thumb.height,
+                    thumb.hd_image,
+                    thumb.trash,
+                )
+                .await
+        };
+        match fetched {
+            Ok((bytes, ct)) => {
+                let safe_ct = if ct.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+                    ct.as_str()
+                } else {
+                    "application/octet-stream"
+                };
+                #[cfg(debug_assertions)]
+                let cors = "*";
+                #[cfg(not(debug_assertions))]
+                let cors = "http://tauri.localhost";
+                if let Ok(resp) = tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", safe_ct)
+                    .header("Access-Control-Allow-Origin", cors)
+                    .header("Cache-Control", "public, max-age=86400")
+                    .body(bytes.to_vec())
+                {
+                    responder.respond(resp);
+                }
+            }
+            Err(_) => {
+                if let Ok(resp) = tauri::http::Response::builder().status(404).body(Vec::new()) {
+                    responder.respond(resp);
+                }
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -20,75 +94,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .register_asynchronous_uri_scheme_protocol("kdrive-thumb", |ctx, req, responder| {
-            let app = ctx.app_handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let uri = req.uri().to_string();
-                let Some(thumb) = orvian_core::thumbs::parse_thumb_request(&uri) else {
-                    if let Ok(resp) = tauri::http::Response::builder().status(400).body(Vec::new()) {
-                        responder.respond(resp);
-                    }
-                    return;
-                };
-                let state = app.state::<AppState>();
-                if state.client.token().is_none() {
-                    if let Ok(resp) = tauri::http::Response::builder().status(401).body(Vec::new()) {
-                        responder.respond(resp);
-                    }
-                    return;
-                }
-                let fetched = if thumb.priority {
-                    state
-                        .thumbs
-                        .get_or_fetch_priority(
-                            thumb.file_id,
-                            thumb.width,
-                            thumb.height,
-                            thumb.hd_image,
-                            thumb.trash,
-                        )
-                        .await
-                } else {
-                    state
-                        .thumbs
-                        .get_or_fetch_ex(
-                            thumb.file_id,
-                            thumb.width,
-                            thumb.height,
-                            thumb.hd_image,
-                            thumb.trash,
-                        )
-                        .await
-                };
-                match fetched {
-                    Ok((bytes, ct)) => {
-                        let safe_ct = if ct.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-                            ct.as_str()
-                        } else {
-                            "application/octet-stream"
-                        };
-                        #[cfg(debug_assertions)]
-                        let cors = "*";
-                        #[cfg(not(debug_assertions))]
-                        let cors = "http://tauri.localhost";
-                        if let Ok(resp) = tauri::http::Response::builder()
-                            .status(200)
-                            .header("Content-Type", safe_ct)
-                            .header("Access-Control-Allow-Origin", cors)
-                            .header("Cache-Control", "public, max-age=86400")
-                            .body(bytes.to_vec())
-                        {
-                            responder.respond(resp);
-                        }
-                    }
-                    Err(_) => {
-                        if let Ok(resp) = tauri::http::Response::builder().status(404).body(Vec::new()) {
-                            responder.respond(resp);
-                        }
-                    }
-                }
-            });
-        })
+        .register_asynchronous_uri_scheme_protocol("kdrive-thumb", handle_thumb_request)
+        .register_asynchronous_uri_scheme_protocol(
+            "kdrive-thumb-prefetch",
+            handle_thumb_request,
+        )
         .setup(|app| {
             let data_dir = app
                 .path()

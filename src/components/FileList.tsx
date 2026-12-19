@@ -17,6 +17,7 @@ import {
 } from '@tabler/icons-react';
 import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
+import { markThumbLoaded, thumbWasLoaded } from '../lib/thumbState';
 import { thumbUrl, type FileItem, type VideoMeta } from '../lib/tauri';
 import { classifyVideoQuality, useDriveStore, type SortField } from '../stores/driveStore';
 import { SmoothScroll } from './SmoothScroll';
@@ -69,7 +70,6 @@ interface FileListRowProps {
   onDragOverDir: (dirId: number) => void;
   onDragLeaveDir: () => void;
   onDropOnDir: (destId: number, e: DragEvent) => void;
-  thumbReady: boolean;
   priority: boolean;
 }
 
@@ -87,23 +87,27 @@ const FileListRow = memo(function FileListRow({
   onDragOverDir,
   onDragLeaveDir,
   onDropOnDir,
-  thumbReady,
   priority,
 }: FileListRowProps) {
   const [thumbErr, setThumbErr] = useState(false);
-  const [thumbLoaded, setThumbLoaded] = useState(false);
-  useEffect(() => {
-    setThumbErr(false);
-    setThumbLoaded(false);
-  }, [item.id, item.has_thumbnail, inTrash]);
   const isDir = item.type === 'dir';
   const previewKind = isDir ? 'other' : classifyPreview(item.name, item.mime_type);
   const isImage = previewKind === 'image';
+  const thumbKey = thumbUrl(item.id, isImage, inTrash, true);
+  const [thumbVisible, setThumbVisible] = useState(() => thumbWasLoaded(thumbKey));
+  useEffect(() => {
+    setThumbErr(false);
+  }, [item.id, item.has_thumbnail, inTrash]);
+  useEffect(() => {
+    if (thumbVisible) return;
+    const timer = window.setTimeout(() => setThumbVisible(true), 120);
+    return () => window.clearTimeout(timer);
+  }, [thumbVisible, thumbKey]);
   const showThumb =
     !isDir &&
     !thumbErr &&
     (item.has_thumbnail || isImage || previewKind === 'video') &&
-    (thumbReady || thumbLoaded);
+    thumbVisible;
   const quality = previewKind === 'video' ? classifyVideoQuality(videoMeta) : null;
   const dur = previewKind === 'video' ? formatRowDuration(videoMeta?.duration_secs) : null;
   return (
@@ -182,7 +186,7 @@ const FileListRow = memo(function FileListRow({
             alt=""
             loading="lazy"
             decoding="async"
-            onLoad={() => setThumbLoaded(true)}
+            onLoad={() => markThumbLoaded(thumbKey)}
             onError={() => setThumbErr(true)}
             className="w-full h-full object-cover"
           />
@@ -250,21 +254,6 @@ export const FileList = memo(function FileList({
     setParentEl(node);
   }, []);
   const [dragOverId, setDragOverId] = useState<number | null>(null);
-  const [thumbReady, setThumbReady] = useState(true);
-  const thumbReadyRef = useRef(true);
-  const thumbTimerRef = useRef<number | null>(null);
-  const setThumbsReady = useCallback((ready: boolean) => {
-    if (thumbReadyRef.current === ready) return;
-    thumbReadyRef.current = ready;
-    setThumbReady(ready);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (thumbTimerRef.current != null) window.clearTimeout(thumbTimerRef.current);
-    };
-  }, []);
-
   const selectedIds = useDriveStore((s) => s.selectedIds);
   const selectAllMode = useDriveStore((s) => s.selectAllMode);
   const excludedIds = useDriveStore((s) => s.excludedIds);
@@ -347,20 +336,13 @@ export const FileList = memo(function FileList({
   }, [firstVisibleRow, lastVisibleRow, items, inTrash, fetchVideoMetadata]);
 
   const handleScroll = useCallback(() => {
-    // Same policy as the grid: no thumbnail fetches while the list is moving.
-    setThumbsReady(false);
-    if (thumbTimerRef.current != null) window.clearTimeout(thumbTimerRef.current);
-    thumbTimerRef.current = window.setTimeout(() => {
-      thumbTimerRef.current = null;
-      setThumbsReady(true);
-    }, 180);
     if (!onEndReached || !hasMore || loadingMore) return;
     const el = parentRef.current;
     if (!el) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 320) {
       onEndReached();
     }
-  }, [hasMore, loadingMore, onEndReached, setThumbsReady]);
+  }, [hasMore, loadingMore, onEndReached]);
 
   const handleDrop = useCallback(
     (destId: number, e: DragEvent) => {
@@ -520,7 +502,6 @@ export const FileList = memo(function FileList({
                     selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
                     dragOver={dragOverId === item.id}
                     canDrop={Boolean(onDropMove)}
-                    thumbReady={thumbReady}
                     priority={vRow.index >= firstOnScreenRow && vRow.index <= lastOnScreenRow}
                     onRowClick={handleRowClick}
                     onRowDoubleClick={handleRowDoubleClick}

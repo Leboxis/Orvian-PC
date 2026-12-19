@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   IconFile,
   IconFileCode,
@@ -11,6 +11,7 @@ import {
   IconStarFilled,
 } from '@tabler/icons-react';
 import { classifyPreview, formatBytes, getExtension } from '../lib/format';
+import { markThumbLoaded, thumbWasLoaded } from '../lib/thumbState';
 import { thumbUrl, type Category, type VideoMeta } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 
@@ -31,7 +32,6 @@ export interface FileCardProps {
   showSize: boolean;
   showCategories: boolean;
   showExtension: boolean;
-  thumbReady?: boolean;
   priority?: boolean;
   selected: boolean;
   focused: boolean;
@@ -103,8 +103,7 @@ export const FileCard = memo(function FileCard({
   showSize,
   showCategories,
   showExtension,
-  thumbReady = true,
-  priority = false,
+  priority = true,
   selected,
   focused,
   onClick,
@@ -115,20 +114,31 @@ export const FileCard = memo(function FileCard({
   onHoverMedia,
 }: FileCardProps) {
   const imgRef = useRef<HTMLImageElement>(null);
+  const isDir = kind === 'dir';
+  const ext = !isDir ? getExtension(name) : '';
+  const previewKind = !isDir ? classifyPreview(name) : 'other';
+  const isImage = previewKind === 'image';
+  const thumbKey = thumbUrl(id, isImage, inTrash, true);
   const [imgErr, setImgErr] = useState(false);
-  const [imgLoaded, setImgLoaded] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(() => thumbWasLoaded(thumbKey));
+  // Rows that flick past the viewport in a few frames must not enqueue fetches;
+  // rows the user actually looks at start loading after 120ms.
+  const [thumbVisible, setThumbVisible] = useState(() => thumbWasLoaded(thumbKey));
   const [dragOver, setDragOver] = useState(false);
 
   useLayoutEffect(() => {
     setImgErr(false);
     const el = imgRef.current;
-    setImgLoaded(Boolean(el && el.complete && el.naturalWidth > 0));
-  }, [id, hasThumbnail, inTrash]);
+    const alreadyLoaded = thumbWasLoaded(thumbKey) || Boolean(el && el.complete && el.naturalWidth > 0);
+    setImgLoaded(alreadyLoaded);
+    if (alreadyLoaded) setThumbVisible(true);
+  }, [id, hasThumbnail, inTrash, thumbKey]);
 
-  const isDir = kind === 'dir';
-  const ext = !isDir ? getExtension(name) : '';
-  const previewKind = !isDir ? classifyPreview(name) : 'other';
-  const isImage = previewKind === 'image';
+  useEffect(() => {
+    if (thumbVisible) return;
+    const timer = window.setTimeout(() => setThumbVisible(true), 120);
+    return () => window.clearTimeout(timer);
+  }, [thumbVisible, thumbKey]);
   const shouldAttemptThumb =
     !isDir && (hasThumbnail || isImage || previewKind === 'video' || previewKind === 'pdf');
   const resolvedCats: Category[] = [];
@@ -231,7 +241,7 @@ export const FileCard = memo(function FileCard({
             style={{ color: color || 'var(--user-accent)' }}
             className="transition-transform duration-120 group-hover:scale-105"
           />
-        ) : shouldAttemptThumb && !imgErr && (thumbReady || imgLoaded) ? (
+        ) : shouldAttemptThumb && !imgErr && thumbVisible ? (
           <img
             ref={imgRef}
             src={thumbUrl(id, isImage, inTrash, priority)}
@@ -239,6 +249,7 @@ export const FileCard = memo(function FileCard({
             loading="lazy"
             decoding="async"
             onLoad={(e) => {
+              markThumbLoaded(thumbKey);
               setImgLoaded(true);
               if (previewKind === 'video') {
                 const { naturalWidth, naturalHeight } = e.currentTarget;

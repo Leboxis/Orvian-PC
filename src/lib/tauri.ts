@@ -423,14 +423,16 @@ export const api = {
   },
 };
 
-export function thumbUrl(fileId: number, isImage = false, inTrash = false, priority = false): string {
-  // Windows WebView2 intercepts Tauri v2 custom URI schemes via http://<scheme>.localhost/
-  // 400px covers 200px cards on 2x displays without downloading oversized previews.
-  const suffix = priority ? '&prio=1' : '';
+export function thumbUrl(fileId: number, isImage = false, inTrash = false, priority = true): string {
+  // Visible thumbs use the canonical origin so browser cache hits survive navigation.
+  // Overscan rows use a second origin: its own connection pool keeps prefetch
+  // requests from ever queueing ahead of what the user is looking at.
+  const host = priority ? 'kdrive-thumb' : 'kdrive-thumb-prefetch';
+  const suffix = priority ? '' : '&pre=1';
   if (inTrash) {
-    return `http://kdrive-thumb.localhost/${fileId}?w=400&h=400&trash=1${suffix}`;
+    return `http://${host}.localhost/${fileId}?w=400&h=400&trash=1${suffix}`;
   }
   return isImage
-    ? `http://kdrive-thumb.localhost/${fileId}?w=400&h=400&hd=1${suffix}`
-    : `http://kdrive-thumb.localhost/${fileId}?w=400&h=400${suffix}`;
+    ? `http://${host}.localhost/${fileId}?w=400&h=400&hd=1${suffix}`
+    : `http://${host}.localhost/${fileId}?w=400&h=400${suffix}`;
 }

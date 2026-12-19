@@ -30,7 +30,7 @@ const sampleCategories: Category[] = [
 ];
 
 describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
-  it('FileCard uses kdrive-thumb:// binary URL without base64 and displays tabular metadata', () => {
+  it('FileCard uses kdrive-thumb:// binary URL without base64 and displays tabular metadata', async () => {
     render(
       <FileCard
         id={sampleFile.id}
@@ -54,11 +54,82 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
       />,
     );
 
-    const img = screen.getByRole('img', { name: 'Banner.png' });
+    const img = await screen.findByRole('img', { name: 'Banner.png' });
     expect(img.getAttribute('src')).toBe('http://kdrive-thumb.localhost/42?w=400&h=400&hd=1');
     expect(img.getAttribute('src')).not.toContain('data:');
     expect(screen.getByText('Design')).toBeInTheDocument();
     expect(screen.queryByText(/2023/)).not.toBeInTheDocument();
+  });
+
+  it('FileCard sends overscan thumbnails to the isolated prefetch origin', async () => {
+    render(
+      <FileCard
+        id={sampleFile.id}
+        name={sampleFile.name}
+        kind={sampleFile.type}
+        size={sampleFile.size ?? 0}
+        hasThumbnail={sampleFile.has_thumbnail}
+        isFavorite={sampleFile.is_favorite}
+        color={sampleFile.color ?? null}
+        categoryIds={[7]}
+        categories={sampleCategories}
+        aspect="16:10"
+        showSize
+        showCategories
+        showExtension={false}
+        priority={false}
+        selected={false}
+        focused={false}
+        onClick={vi.fn()}
+        onDoubleClick={vi.fn()}
+        onContextMenu={vi.fn()}
+      />,
+    );
+
+    const img = await screen.findByRole('img', { name: 'Banner.png' });
+    expect(img.getAttribute('src')).toBe(
+      'http://kdrive-thumb-prefetch.localhost/42?w=400&h=400&hd=1&pre=1',
+    );
+  });
+
+  it('FileCard defers a never-seen thumbnail by 120ms but shows a known one immediately', () => {
+    vi.useFakeTimers();
+    try {
+      const props = {
+        id: 777,
+        name: 'Banner.png',
+        kind: 'file',
+        size: 204800,
+        hasThumbnail: true,
+        isFavorite: false,
+        color: null,
+        categoryIds: [7],
+        categories: sampleCategories,
+        aspect: '16:10',
+        showSize: true,
+        showCategories: true,
+        showExtension: false,
+        selected: false,
+        focused: false,
+        onClick: vi.fn(),
+        onDoubleClick: vi.fn(),
+        onContextMenu: vi.fn(),
+      };
+      const view = render(<FileCard {...props} />);
+      expect(screen.queryByRole('img', { name: 'Banner.png' })).toBeNull();
+
+      act(() => {
+        vi.advanceTimersByTime(130);
+      });
+      const img = screen.getByRole('img', { name: 'Banner.png' });
+      fireEvent.load(img);
+      view.unmount();
+
+      render(<FileCard {...props} />);
+      expect(screen.getByRole('img', { name: 'Banner.png' })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('ContextMenu exposes basic actions and NEVER renders share link actions', () => {
@@ -236,66 +307,6 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
       expect(useDriveStore.getState().revealItemId).toBeNull();
     } finally {
       rafSpy.mockRestore();
-    }
-  });
-
-  it('FileGrid only mounts thumbnails once scrolling has settled', async () => {
-    const callbacks: ResizeObserverCallback[] = [];
-    const OrigRO = globalThis.ResizeObserver;
-    class MockRO {
-      constructor(cb: ResizeObserverCallback) {
-        callbacks.push(cb);
-      }
-      observe = vi.fn();
-      unobserve = vi.fn();
-      disconnect = vi.fn();
-    }
-    vi.stubGlobal('ResizeObserver', MockRO);
-    const origMatchMedia = window.matchMedia;
-    window.matchMedia = (() => ({
-      matches: false,
-      media: '',
-      onchange: null,
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })) as unknown as typeof window.matchMedia;
-
-    try {
-      render(
-        <FileGrid
-          items={[sampleFile]}
-          categories={sampleCategories}
-          onOpenItem={vi.fn()}
-          onContextMenu={vi.fn()}
-          onDropMove={vi.fn()}
-        />,
-      );
-      const grid = screen.getByRole('grid') as HTMLDivElement;
-      Object.defineProperty(grid, 'clientHeight', { value: 700, configurable: true });
-      Object.defineProperty(grid, 'clientWidth', { value: 960, configurable: true });
-      act(() => {
-        for (const cb of callbacks) {
-          cb(
-            [{ contentRect: { width: 960, height: 700 } } as ResizeObserverEntry],
-            {} as ResizeObserver,
-          );
-        }
-      });
-      expect(document.querySelectorAll('img')).toHaveLength(1);
-
-      fireEvent.scroll(grid);
-      expect(document.querySelectorAll('img')).toHaveLength(0);
-
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 220));
-      });
-      expect(document.querySelectorAll('img')).toHaveLength(1);
-    } finally {
-      window.matchMedia = origMatchMedia;
-      vi.stubGlobal('ResizeObserver', OrigRO);
     }
   });
 

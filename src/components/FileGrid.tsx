@@ -48,21 +48,6 @@ export const FileGrid = memo(function FileGrid({
     setScrollEl(node);
   }, []);
   const [containerWidth, setContainerWidth] = useState(960);
-  const [thumbReady, setThumbReady] = useState(true);
-  const thumbReadyRef = useRef(true);
-  const thumbTimerRef = useRef<number | null>(null);
-  const setThumbsReady = useCallback((ready: boolean) => {
-    if (thumbReadyRef.current === ready) return;
-    thumbReadyRef.current = ready;
-    setThumbReady(ready);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (thumbTimerRef.current != null) window.clearTimeout(thumbTimerRef.current);
-    };
-  }, []);
-
   const selectedIds = useDriveStore((s) => s.selectedIds);
   const selectAllMode = useDriveStore((s) => s.selectAllMode);
   const excludedIds = useDriveStore((s) => s.excludedIds);
@@ -301,21 +286,13 @@ export const FileGrid = memo(function FileGrid({
   );
 
   const handleScroll = useCallback(() => {
-    // Thumbnails only load once scrolling settles: a fast scroll otherwise queues
-    // hundreds of offscreen fetches ahead of the rows the user is looking at.
-    setThumbsReady(false);
-    if (thumbTimerRef.current != null) window.clearTimeout(thumbTimerRef.current);
-    thumbTimerRef.current = window.setTimeout(() => {
-      thumbTimerRef.current = null;
-      setThumbsReady(true);
-    }, 180);
     if (!onEndReached || !hasMore || loadingMore) return;
     const el = containerRef.current;
     if (!el) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 320) {
       onEndReached();
     }
-  }, [hasMore, loadingMore, onEndReached, setThumbsReady]);
+  }, [hasMore, loadingMore, onEndReached]);
 
   const virtualRows = virtualizer.getVirtualItems();
   const firstVisibleRow = virtualRows.length > 0 ? virtualRows[0].index : -1;
@@ -434,7 +411,6 @@ export const FileGrid = memo(function FileGrid({
                     showSize={showSize}
                     showCategories={showCategories}
                     showExtension={showExtension}
-                    thumbReady={thumbReady}
                     priority={vRow.index >= firstOnScreenRow && vRow.index <= lastOnScreenRow}
                     selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
                     focused={focusedId === item.id}
