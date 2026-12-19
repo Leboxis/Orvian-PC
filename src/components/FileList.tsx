@@ -69,6 +69,8 @@ interface FileListRowProps {
   onDragOverDir: (dirId: number) => void;
   onDragLeaveDir: () => void;
   onDropOnDir: (destId: number, e: DragEvent) => void;
+  thumbReady: boolean;
+  priority: boolean;
 }
 
 const FileListRow = memo(function FileListRow({
@@ -85,15 +87,23 @@ const FileListRow = memo(function FileListRow({
   onDragOverDir,
   onDragLeaveDir,
   onDropOnDir,
+  thumbReady,
+  priority,
 }: FileListRowProps) {
   const [thumbErr, setThumbErr] = useState(false);
+  const [thumbLoaded, setThumbLoaded] = useState(false);
   useEffect(() => {
     setThumbErr(false);
+    setThumbLoaded(false);
   }, [item.id, item.has_thumbnail, inTrash]);
   const isDir = item.type === 'dir';
   const previewKind = isDir ? 'other' : classifyPreview(item.name, item.mime_type);
   const isImage = previewKind === 'image';
-  const showThumb = !isDir && !thumbErr && (item.has_thumbnail || isImage || previewKind === 'video');
+  const showThumb =
+    !isDir &&
+    !thumbErr &&
+    (item.has_thumbnail || isImage || previewKind === 'video') &&
+    (thumbReady || thumbLoaded);
   const quality = previewKind === 'video' ? classifyVideoQuality(videoMeta) : null;
   const dur = previewKind === 'video' ? formatRowDuration(videoMeta?.duration_secs) : null;
   return (
@@ -168,10 +178,11 @@ const FileListRow = memo(function FileListRow({
       ) : showThumb ? (
         <span className="w-7 h-7 rounded-[6px] bg-tray overflow-hidden flex items-center justify-center shrink-0 border border-border-subtle">
           <img
-            src={thumbUrl(item.id, isImage, inTrash)}
+            src={thumbUrl(item.id, isImage, inTrash, priority)}
             alt=""
             loading="lazy"
             decoding="async"
+            onLoad={() => setThumbLoaded(true)}
             onError={() => setThumbErr(true)}
             className="w-full h-full object-cover"
           />
@@ -239,6 +250,21 @@ export const FileList = memo(function FileList({
     setParentEl(node);
   }, []);
   const [dragOverId, setDragOverId] = useState<number | null>(null);
+  const [thumbReady, setThumbReady] = useState(true);
+  const thumbReadyRef = useRef(true);
+  const thumbTimerRef = useRef<number | null>(null);
+  const setThumbsReady = useCallback((ready: boolean) => {
+    if (thumbReadyRef.current === ready) return;
+    thumbReadyRef.current = ready;
+    setThumbReady(ready);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (thumbTimerRef.current != null) window.clearTimeout(thumbTimerRef.current);
+    };
+  }, []);
+
   const selectedIds = useDriveStore((s) => s.selectedIds);
   const selectAllMode = useDriveStore((s) => s.selectAllMode);
   const excludedIds = useDriveStore((s) => s.excludedIds);
@@ -299,6 +325,10 @@ export const FileList = memo(function FileList({
   const virtualRows = virtualizer.getVirtualItems();
   const firstVisibleRow = virtualRows.length > 0 ? virtualRows[0].index : -1;
   const lastVisibleRow = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].index : -1;
+  const scrollTop = parentEl?.scrollTop ?? 0;
+  const viewportHeight = parentEl?.clientHeight ?? 0;
+  const firstOnScreenRow = Math.floor(scrollTop / 44);
+  const lastOnScreenRow = Math.ceil((scrollTop + viewportHeight) / 44) - 1;
 
   useEffect(() => {
     if (inTrash || firstVisibleRow < 0 || lastVisibleRow < firstVisibleRow) return;
@@ -317,13 +347,20 @@ export const FileList = memo(function FileList({
   }, [firstVisibleRow, lastVisibleRow, items, inTrash, fetchVideoMetadata]);
 
   const handleScroll = useCallback(() => {
+    // Same policy as the grid: no thumbnail fetches while the list is moving.
+    setThumbsReady(false);
+    if (thumbTimerRef.current != null) window.clearTimeout(thumbTimerRef.current);
+    thumbTimerRef.current = window.setTimeout(() => {
+      thumbTimerRef.current = null;
+      setThumbsReady(true);
+    }, 180);
     if (!onEndReached || !hasMore || loadingMore) return;
     const el = parentRef.current;
     if (!el) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 320) {
       onEndReached();
     }
-  }, [hasMore, loadingMore, onEndReached]);
+  }, [hasMore, loadingMore, onEndReached, setThumbsReady]);
 
   const handleDrop = useCallback(
     (destId: number, e: DragEvent) => {
@@ -483,6 +520,8 @@ export const FileList = memo(function FileList({
                     selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
                     dragOver={dragOverId === item.id}
                     canDrop={Boolean(onDropMove)}
+                    thumbReady={thumbReady}
+                    priority={vRow.index >= firstOnScreenRow && vRow.index <= lastOnScreenRow}
                     onRowClick={handleRowClick}
                     onRowDoubleClick={handleRowDoubleClick}
                     onRowContextMenu={handleRowContextMenu}

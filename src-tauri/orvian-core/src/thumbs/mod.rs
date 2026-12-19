@@ -22,6 +22,52 @@ struct ThumbKey {
     trash: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThumbRequest {
+    pub file_id: u64,
+    pub width: u32,
+    pub height: u32,
+    pub hd_image: bool,
+    pub trash: bool,
+    pub priority: bool,
+}
+
+/// Parses the `kdrive-thumb` protocol URI. `prio=1` marks a row the user is
+/// actually looking at so it skips the prefetch backlog.
+pub fn parse_thumb_request(uri: &str) -> Option<ThumbRequest> {
+    let parsed = url::Url::parse(uri)
+        .or_else(|_| url::Url::parse(&format!("http://kdrive-thumb.localhost{uri}")))
+        .ok()?;
+    let file_id = parsed.path().trim_start_matches('/').parse::<u64>().ok()?;
+    let mut request = ThumbRequest {
+        file_id,
+        width: 400,
+        height: 400,
+        hd_image: false,
+        trash: false,
+        priority: false,
+    };
+    for (key, value) in parsed.query_pairs() {
+        match key.as_ref() {
+            "w" => {
+                if let Ok(n) = value.parse::<u32>() {
+                    request.width = n.clamp(32, 2048);
+                }
+            }
+            "h" => {
+                if let Ok(n) = value.parse::<u32>() {
+                    request.height = n.clamp(32, 2048);
+                }
+            }
+            "hd" => request.hd_image = value == "1" || value == "true",
+            "trash" => request.trash = value == "1" || value == "true",
+            "prio" => request.priority = value == "1" || value == "true",
+            _ => {}
+        }
+    }
+    Some(request)
+}
+
 struct RamCache {
     lru: LruCache<ThumbKey, (Bytes, String)>,
     bytes: usize,
@@ -72,6 +118,7 @@ pub struct ThumbCache {
     inflight: Mutex<HashMap<ThumbKey, watch::Sender<bool>>>,
     missing: Mutex<LruCache<ThumbKey, std::time::Instant>>,
     semaphore: Arc<Semaphore>,
+    priority_semaphore: Arc<Semaphore>,
 }
 
 impl ThumbCache {
@@ -94,7 +141,11 @@ impl ThumbCache {
             ram: Mutex::new(RamCache::new()),
             inflight: Mutex::new(HashMap::new()),
             missing: Mutex::new(LruCache::new(NonZeroUsize::new(NEGATIVE_ENTRIES).unwrap())),
+            // 6 for scrolling prefetch + 2 reserved for on-screen rows: a long
+            // scroll can queue hundreds of prefetches, but visible thumbs never
+            // wait behind them.
             semaphore: Arc::new(Semaphore::new(6)),
+            priority_semaphore: Arc::new(Semaphore::new(2)),
         }
     }
 
@@ -153,6 +204,31 @@ impl ThumbCache {
         height: u32,
         hd_image: bool,
         trash: bool,
+    ) -> Result<(Bytes, String), AppError> {
+        self.get_or_fetch_inner(file_id, width, height, hd_image, trash, false)
+            .await
+    }
+
+    pub async fn get_or_fetch_priority(
+        &self,
+        file_id: u64,
+        width: u32,
+        height: u32,
+        hd_image: bool,
+        trash: bool,
+    ) -> Result<(Bytes, String), AppError> {
+        self.get_or_fetch_inner(file_id, width, height, hd_image, trash, true)
+            .await
+    }
+
+    async fn get_or_fetch_inner(
+        &self,
+        file_id: u64,
+        width: u32,
+        height: u32,
+        hd_image: bool,
+        trash: bool,
+        priority: bool,
     ) -> Result<(Bytes, String), AppError> {
         let key = ThumbKey {
             file_id,
@@ -262,8 +338,12 @@ impl ThumbCache {
             key,
         };
 
-        let _permit = self
-            .semaphore
+        let semaphore = if priority {
+            &self.priority_semaphore
+        } else {
+            &self.semaphore
+        };
+        let _permit = semaphore
             .acquire()
             .await
             .map_err(|e| AppError::Network(e.to_string()))?;
@@ -588,8 +668,78 @@ fn evict_disk_entries(dir: &Path, cap: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{method, path};
+    use std::time::{Duration, Instant};
+    use wiremock::matchers::{method, path, path_regex};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn test_parse_thumb_request_priority_and_clamps() {
+        let req = parse_thumb_request("/42?w=5000&h=1&hd=1&trash=1&prio=1").unwrap();
+        assert_eq!(req.file_id, 42);
+        assert_eq!(req.width, 2048);
+        assert_eq!(req.height, 32);
+        assert!(req.hd_image);
+        assert!(req.trash);
+        assert!(req.priority);
+
+        let plain = parse_thumb_request("http://kdrive-thumb.localhost/7?w=400&h=400").unwrap();
+        assert_eq!((plain.file_id, plain.width, plain.height), (7, 400, 400));
+        assert!(!plain.priority);
+
+        assert!(parse_thumb_request("/not-a-number").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_priority_thumb_skips_prefetch_backlog() {
+        let server = MockServer::start().await;
+        let payload = vec![0x89, b'P', b'N', b'G', 9, 9, 9, 9];
+
+        // Six slow prefetch requests occupy the normal lane.
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/2/drive/871043/files/[1-6]/thumbnail$"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(700))
+                    .set_body_bytes(payload.clone()),
+            )
+            .mount(&server)
+            .await;
+
+        // The on-screen row answers immediately.
+        Mock::given(method("GET"))
+            .and(path("/2/drive/871043/files/99/thumbnail"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(payload.clone()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let cache = Arc::new(ThumbCache::new(
+            dir.path().to_path_buf(),
+            1024 * 1024,
+            client,
+        ));
+
+        let mut handles = Vec::new();
+        for id in 1..=6u64 {
+            let c = cache.clone();
+            handles.push(tokio::spawn(async move { c.get_or_fetch(id, 400, 400).await }));
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        let started = Instant::now();
+        let result = cache.get_or_fetch_priority(99, 400, 400, false, false).await;
+        let elapsed = started.elapsed();
+        assert!(result.is_ok());
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "priority thumb waited {elapsed:?} behind the prefetch backlog"
+        );
+
+        for handle in handles {
+            handle.await.unwrap().unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn test_thumb_l1_l2_cache_and_dedup() {

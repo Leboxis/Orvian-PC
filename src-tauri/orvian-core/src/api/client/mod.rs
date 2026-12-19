@@ -20,6 +20,10 @@ use tokio_util::io::ReaderStream;
 const FILE_WITH_FIELDS: &str = "categories,is_favorite,supported_by";
 const FAVORITES_WITH_FIELDS: &str = "categories,supported_by";
 
+/// Thumbnails are disposable: a stalled fetch must not hold a slot for the
+/// client-wide 60 s read timeout while the user is scrolling.
+const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(10);
+
 fn normalize_items(items: &mut [FileItem]) {
     for item in items {
         if !item.has_thumbnail && item.supported_by.iter().any(|s| s == "thumbnail") {
@@ -846,6 +850,7 @@ impl KDriveClient {
                 &format!("/2/drive/{DRIVE_ID}/trash/{file_id}/thumbnail"),
             )?
             .query(&[("width", w.to_string()), ("height", h.to_string())])
+            .timeout(THUMBNAIL_TIMEOUT)
             .send()
             .await?;
         if resp.status().as_u16() == 401 {

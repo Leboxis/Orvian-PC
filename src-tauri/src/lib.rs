@@ -24,31 +24,7 @@ pub fn run() {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn(async move {
                 let uri = req.uri().to_string();
-                let parsed = url::Url::parse(&uri)
-                    .or_else(|_| url::Url::parse(&format!("http://kdrive-thumb.localhost{uri}")))
-                    .ok();
-                let file_id = parsed
-                    .as_ref()
-                    .and_then(|u| u.path().trim_start_matches('/').parse::<u64>().ok());
-                let (mut w, mut h, mut hd, mut trash) = (400u32, 400u32, false, false);
-                if let Some(u) = &parsed {
-                    for (k, v) in u.query_pairs() {
-                        if k == "w" {
-                            if let Ok(n) = v.parse::<u32>() {
-                                w = n.clamp(32, 2048);
-                            }
-                        } else if k == "h" {
-                            if let Ok(n) = v.parse::<u32>() {
-                                h = n.clamp(32, 2048);
-                            }
-                        } else if k == "hd" {
-                            hd = v == "1" || v == "true";
-                        } else if k == "trash" {
-                            trash = v == "1" || v == "true";
-                        }
-                    }
-                }
-                let Some(fid) = file_id else {
+                let Some(thumb) = orvian_core::thumbs::parse_thumb_request(&uri) else {
                     if let Ok(resp) = tauri::http::Response::builder().status(400).body(Vec::new()) {
                         responder.respond(resp);
                     }
@@ -61,7 +37,30 @@ pub fn run() {
                     }
                     return;
                 }
-                match state.thumbs.get_or_fetch_ex(fid, w, h, hd, trash).await {
+                let fetched = if thumb.priority {
+                    state
+                        .thumbs
+                        .get_or_fetch_priority(
+                            thumb.file_id,
+                            thumb.width,
+                            thumb.height,
+                            thumb.hd_image,
+                            thumb.trash,
+                        )
+                        .await
+                } else {
+                    state
+                        .thumbs
+                        .get_or_fetch_ex(
+                            thumb.file_id,
+                            thumb.width,
+                            thumb.height,
+                            thumb.hd_image,
+                            thumb.trash,
+                        )
+                        .await
+                };
+                match fetched {
                     Ok((bytes, ct)) => {
                         let safe_ct = if ct.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
                             ct.as_str()

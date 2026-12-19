@@ -239,6 +239,66 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     }
   });
 
+  it('FileGrid only mounts thumbnails once scrolling has settled', async () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const OrigRO = globalThis.ResizeObserver;
+    class MockRO {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('ResizeObserver', MockRO);
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = (() => ({
+      matches: false,
+      media: '',
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      render(
+        <FileGrid
+          items={[sampleFile]}
+          categories={sampleCategories}
+          onOpenItem={vi.fn()}
+          onContextMenu={vi.fn()}
+          onDropMove={vi.fn()}
+        />,
+      );
+      const grid = screen.getByRole('grid') as HTMLDivElement;
+      Object.defineProperty(grid, 'clientHeight', { value: 700, configurable: true });
+      Object.defineProperty(grid, 'clientWidth', { value: 960, configurable: true });
+      act(() => {
+        for (const cb of callbacks) {
+          cb(
+            [{ contentRect: { width: 960, height: 700 } } as ResizeObserverEntry],
+            {} as ResizeObserver,
+          );
+        }
+      });
+      expect(document.querySelectorAll('img')).toHaveLength(1);
+
+      fireEvent.scroll(grid);
+      expect(document.querySelectorAll('img')).toHaveLength(0);
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 220));
+      });
+      expect(document.querySelectorAll('img')).toHaveLength(1);
+    } finally {
+      window.matchMedia = origMatchMedia;
+      vi.stubGlobal('ResizeObserver', OrigRO);
+    }
+  });
+
   it('FileGrid preserves anchored scroll position across sidebar width toggles and SmoothScroll clamps idle RAF delta', () => {
     const callbacks: ResizeObserverCallback[] = [];
     const OrigRO = globalThis.ResizeObserver;

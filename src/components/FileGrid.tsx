@@ -48,6 +48,20 @@ export const FileGrid = memo(function FileGrid({
     setScrollEl(node);
   }, []);
   const [containerWidth, setContainerWidth] = useState(960);
+  const [thumbReady, setThumbReady] = useState(true);
+  const thumbReadyRef = useRef(true);
+  const thumbTimerRef = useRef<number | null>(null);
+  const setThumbsReady = useCallback((ready: boolean) => {
+    if (thumbReadyRef.current === ready) return;
+    thumbReadyRef.current = ready;
+    setThumbReady(ready);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (thumbTimerRef.current != null) window.clearTimeout(thumbTimerRef.current);
+    };
+  }, []);
 
   const selectedIds = useDriveStore((s) => s.selectedIds);
   const selectAllMode = useDriveStore((s) => s.selectAllMode);
@@ -287,17 +301,29 @@ export const FileGrid = memo(function FileGrid({
   );
 
   const handleScroll = useCallback(() => {
+    // Thumbnails only load once scrolling settles: a fast scroll otherwise queues
+    // hundreds of offscreen fetches ahead of the rows the user is looking at.
+    setThumbsReady(false);
+    if (thumbTimerRef.current != null) window.clearTimeout(thumbTimerRef.current);
+    thumbTimerRef.current = window.setTimeout(() => {
+      thumbTimerRef.current = null;
+      setThumbsReady(true);
+    }, 180);
     if (!onEndReached || !hasMore || loadingMore) return;
     const el = containerRef.current;
     if (!el) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 320) {
       onEndReached();
     }
-  }, [hasMore, loadingMore, onEndReached]);
+  }, [hasMore, loadingMore, onEndReached, setThumbsReady]);
 
   const virtualRows = virtualizer.getVirtualItems();
   const firstVisibleRow = virtualRows.length > 0 ? virtualRows[0].index : -1;
   const lastVisibleRow = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].index : -1;
+  const scrollTop = scrollEl?.scrollTop ?? 0;
+  const viewportHeight = scrollEl?.clientHeight ?? 0;
+  const firstOnScreenRow = Math.floor(scrollTop / estimatedRowHeight);
+  const lastOnScreenRow = Math.ceil((scrollTop + viewportHeight) / estimatedRowHeight) - 1;
 
   useEffect(() => {
     if (inTrash || firstVisibleRow < 0 || lastVisibleRow < firstVisibleRow) return;
@@ -408,6 +434,8 @@ export const FileGrid = memo(function FileGrid({
                     showSize={showSize}
                     showCategories={showCategories}
                     showExtension={showExtension}
+                    thumbReady={thumbReady}
+                    priority={vRow.index >= firstOnScreenRow && vRow.index <= lastOnScreenRow}
                     selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
                     focused={focusedId === item.id}
                     onClick={handleCardClick}

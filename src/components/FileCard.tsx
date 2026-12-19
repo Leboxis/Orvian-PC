@@ -31,6 +31,8 @@ export interface FileCardProps {
   showSize: boolean;
   showCategories: boolean;
   showExtension: boolean;
+  thumbReady?: boolean;
+  priority?: boolean;
   selected: boolean;
   focused: boolean;
   onClick: (id: number, e: MouseEvent) => void;
@@ -101,6 +103,8 @@ export const FileCard = memo(function FileCard({
   showSize,
   showCategories,
   showExtension,
+  thumbReady = true,
+  priority = false,
   selected,
   focused,
   onClick,
@@ -227,10 +231,10 @@ export const FileCard = memo(function FileCard({
             style={{ color: color || 'var(--user-accent)' }}
             className="transition-transform duration-120 group-hover:scale-105"
           />
-        ) : shouldAttemptThumb && !imgErr ? (
+        ) : shouldAttemptThumb && !imgErr && (thumbReady || imgLoaded) ? (
           <img
             ref={imgRef}
-            src={thumbUrl(id, isImage, inTrash)}
+            src={thumbUrl(id, isImage, inTrash, priority)}
             alt={name}
             loading="lazy"
             decoding="async"

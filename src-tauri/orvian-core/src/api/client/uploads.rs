@@ -56,6 +56,7 @@ impl KDriveClient {
                 &format!("/2/drive/{DRIVE_ID}/files/{file_id}/thumbnail"),
             )?
             .query(&[("width", w.to_string()), ("height", h.to_string())])
+            .timeout(THUMBNAIL_TIMEOUT)
             .send()
             .await?;
         if resp.status().as_u16() == 401 {
@@ -98,6 +99,7 @@ impl KDriveClient {
                 ("height", h.to_string()),
                 ("quality", q.to_string()),
             ])
+            .timeout(THUMBNAIL_TIMEOUT)
             .send()
             .await?;
         if resp.status().as_u16() == 401 {

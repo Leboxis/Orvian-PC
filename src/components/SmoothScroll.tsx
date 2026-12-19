@@ -96,6 +96,9 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
 
     const applyTarget = () => {
       wrapper.scrollTop = target;
+      // Lenis still holds the previous view's limit (often 0 for a short folder).
+      // Without a fresh measure, scrollTo would clamp the restored offset to 0.
+      lenisRef.current?.resize();
       lenisRef.current?.scrollTo(target, { immediate: true, force: true });
     };
 
@@ -143,6 +146,7 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
     if (currentKeyRef.current) {
       const target = savedScrollByKey.get(currentKeyRef.current) ?? 0;
       wrapper.scrollTop = target;
+      lenis.resize();
       lenis.scrollTo(target, { immediate: true, force: true });
     }
 
