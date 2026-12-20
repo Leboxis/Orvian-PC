@@ -421,7 +421,7 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
       wakeTick?.(t + 3000);
       const firstFrameDelta = wheelBox.scrollTop - settledTop;
       expect(firstFrameDelta).toBeGreaterThan(0);
-      expect(firstFrameDelta).toBeLessThan(60);
+      expect(firstFrameDelta).toBeLessThan(12);
     } finally {
       window.matchMedia = origMatchMedia;
       rafSpy.mockRestore();

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 
 const { instances } = vi.hoisted(() => ({
@@ -54,9 +54,25 @@ vi.mock('lenis', () => {
   return { default: MockLenis };
 });
 
-import { SmoothScroll } from '../components/SmoothScroll';
+vi.mock('motion/react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('motion/react')>();
+  return {
+    ...actual,
+    useReducedMotion: () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  };
+});
 
-function Harness({ scrollKey, height }: { scrollKey: string; height: number }) {
+import { SmoothScroll, useSmoothScroll } from '../components/SmoothScroll';
+
+function Harness({
+  scrollKey,
+  height,
+  children,
+}: {
+  scrollKey: string;
+  height: number;
+  children?: ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   return (
     <SmoothScroll scrollRef={ref} scrollKey={scrollKey}>
@@ -71,8 +87,18 @@ function Harness({ scrollKey, height }: { scrollKey: string; height: number }) {
       >
         <div style={{ height }} />
       </div>
+      {children}
     </SmoothScroll>
   );
+}
+
+function ApiCapture({
+  api,
+}: {
+  api: { current: ReturnType<typeof useSmoothScroll> | null };
+}) {
+  api.current = useSmoothScroll();
+  return null;
 }
 
 const nextFrame = () =>
@@ -157,5 +183,79 @@ describe('SmoothScroll position restore', () => {
       target: 750,
       opts: { immediate: true, force: true },
     });
+  });
+
+  it('exposes scroll offset, progress and velocity through useSmoothScroll', () => {
+    const api: { current: ReturnType<typeof useSmoothScroll> | null } = { current: null };
+    const key = `metrics-test:${Date.now()}-${Math.random()}`;
+    render(
+      <Harness scrollKey={key} height={4000}>
+        <ApiCapture api={api} />
+      </Harness>,
+    );
+    const scroller = screen.getByTestId('scroller');
+    instances.at(-1)!.resize();
+
+    scroller.scrollTop = 750;
+    fireEvent.scroll(scroller);
+
+    expect(api.current!.scrollY.get()).toBe(750);
+    expect(api.current!.progress.get()).toBeCloseTo(750 / 3500);
+    expect(Number.isFinite(api.current!.velocity.get())).toBe(true);
+  });
+
+  it('wakes the Lenis frame loop after an immediate programmatic scroll', () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      rafQueue.push(callback);
+      return rafQueue.length;
+    });
+    try {
+      const api: { current: ReturnType<typeof useSmoothScroll> | null } = { current: null };
+      const key = `immediate-raf-test:${Date.now()}-${Math.random()}`;
+      render(
+        <Harness scrollKey={key} height={4000}>
+          <ApiCapture api={api} />
+        </Harness>,
+      );
+      rafQueue.length = 0;
+
+      api.current!.scrollTo(600, { immediate: true });
+
+      expect(rafQueue.length).toBeGreaterThan(0);
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+
+  it('uses native instant scrolling when reduced motion is preferred', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({
+        matches: true,
+        media: '(prefers-reduced-motion: reduce)',
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }),
+    );
+    const api: { current: ReturnType<typeof useSmoothScroll> | null } = { current: null };
+    const key = `reduced-motion-test:${Date.now()}-${Math.random()}`;
+    render(
+      <Harness scrollKey={key} height={4000}>
+        <ApiCapture api={api} />
+      </Harness>,
+    );
+    const scroller = screen.getByTestId('scroller');
+    const nativeScrollTo = vi.fn();
+    scroller.scrollTo = nativeScrollTo as unknown as typeof scroller.scrollTo;
+
+    api.current!.scrollTo(240, { immediate: true });
+
+    expect(instances).toHaveLength(0);
+    expect(nativeScrollTo).toHaveBeenCalledWith({ top: 240, behavior: 'auto' });
   });
 });

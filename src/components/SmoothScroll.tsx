@@ -5,23 +5,113 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type MutableRefObject,
   type ReactNode,
   type RefObject,
 } from 'react';
 import Lenis from 'lenis';
+import { type MotionValue, useMotionValue, useReducedMotion } from 'motion/react';
 import { registerSessionResetHook } from '../stores/driveCache';
 
-export interface SmoothScrollContextValue {
-  scrollTo: (target: number | string | HTMLElement, opts?: { immediate?: boolean }) => void;
+export type ScrollTarget = number | string | HTMLElement;
+
+export type ScrollToOptions = {
+  offset?: number;
+  immediate?: boolean;
+  duration?: number;
+};
+
+export interface SmoothScrollApi {
+  lenis: Lenis | null;
+  scrollY: MotionValue<number>;
+  progress: MotionValue<number>;
+  velocity: MotionValue<number>;
+  scrollTo: (target: ScrollTarget, options?: ScrollToOptions) => void;
 }
 
-const SmoothScrollContext = createContext<SmoothScrollContextValue>({
-  scrollTo: () => {},
-});
+export type SmoothScrollContextValue = SmoothScrollApi;
 
-export function useSmoothScroll() {
-  return useContext(SmoothScrollContext);
+const SmoothScrollContext = createContext<SmoothScrollApi | null>(null);
+
+type ScrollSource = Window | HTMLElement;
+
+function readMetrics(target: ScrollSource) {
+  if (target instanceof Window) {
+    const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    return { y: window.scrollY, max };
+  }
+  return {
+    y: target.scrollTop,
+    max: Math.max(0, target.scrollHeight - target.clientHeight),
+  };
+}
+
+function resolveTop(target: ScrollTarget, source: ScrollSource, offset = 0): number {
+  if (typeof target === 'number') return target + offset;
+  if (source instanceof Window) {
+    const el = typeof target === 'string' ? document.querySelector(target) : target;
+    if (!el) return window.scrollY;
+    return el.getBoundingClientRect().top + window.scrollY + offset;
+  }
+  const el = typeof target === 'string' ? source.querySelector(target) : target;
+  if (!(el instanceof HTMLElement)) return source.scrollTop;
+  return el.offsetTop + offset;
+}
+
+function useNativeScrollSync(
+  enabled: boolean,
+  getTarget: () => ScrollSource | null,
+  scrollY: MotionValue<number>,
+  progress: MotionValue<number>,
+  velocity: MotionValue<number>,
+) {
+  useEffect(() => {
+    if (!enabled) return;
+    const target = getTarget();
+    if (!target) return;
+    let lastY = readMetrics(target).y;
+    let lastT = performance.now();
+    const onScroll = () => {
+      const { y, max } = readMetrics(target);
+      const now = performance.now();
+      const dt = now - lastT || 16;
+      scrollY.set(y);
+      progress.set(max > 0 ? y / max : 0);
+      velocity.set(((y - lastY) / dt) * 16);
+      lastY = y;
+      lastT = now;
+    };
+    onScroll();
+    target.addEventListener('scroll', onScroll, { passive: true });
+    return () => target.removeEventListener('scroll', onScroll);
+  }, [enabled, getTarget, scrollY, progress, velocity]);
+}
+
+export function useSmoothScroll(): SmoothScrollApi {
+  const ctx = useContext(SmoothScrollContext);
+  const reduce = useReducedMotion();
+  const scrollY = useMotionValue(0);
+  const progress = useMotionValue(0);
+  const velocity = useMotionValue(0);
+  const windowSource = useCallback((): ScrollSource => window, []);
+  useNativeScrollSync(ctx === null, windowSource, scrollY, progress, velocity);
+
+  const scrollTo = useCallback(
+    (target: ScrollTarget, options?: ScrollToOptions) => {
+      window.scrollTo({
+        top: resolveTop(target, window, options?.offset),
+        behavior: reduce || options?.immediate ? 'auto' : 'smooth',
+      });
+    },
+    [reduce],
+  );
+  const fallback = useMemo<SmoothScrollApi>(
+    () => ({ lenis: null, scrollY, progress, velocity, scrollTo }),
+    [scrollY, progress, velocity, scrollTo],
+  );
+
+  return ctx ?? fallback;
 }
 
 interface SmoothScrollProps {
@@ -50,7 +140,12 @@ function setSavedScroll(key: string, val: number) {
  * Persists and restores scroll positions per `scrollKey` (0 for newly visited views).
  */
 export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, syncRef }: SmoothScrollProps) {
+  const reducedMotion = useReducedMotion();
+  const scrollY = useMotionValue(0);
+  const progress = useMotionValue(0);
+  const velocity = useMotionValue(0);
   const lenisRef = useRef<Lenis | null>(null);
+  const [lenisInstance, setLenisInstance] = useState<Lenis | null>(null);
   const startRafRef = useRef<() => void>(() => {});
   const currentKeyRef = useRef<string | undefined>(scrollKey);
   const restoringRef = useRef(false);
@@ -77,18 +172,29 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
   useEffect(() => {
     const wrapper = scrollRef.current;
     if (!wrapper) return;
+    let lastY = wrapper.scrollTop;
+    let lastT = performance.now();
     const onNativeScroll = () => {
+      const { y, max } = readMetrics(wrapper);
+      const now = performance.now();
+      const dt = now - lastT || 16;
+      scrollY.set(y);
+      progress.set(max > 0 ? y / max : 0);
+      if (!runningRef.current) velocity.set(((y - lastY) / dt) * 16);
+      lastY = y;
+      lastT = now;
       if (restoringRef.current) return;
       if (currentKeyRef.current) {
-        setSavedScroll(currentKeyRef.current, wrapper.scrollTop);
+        setSavedScroll(currentKeyRef.current, y);
       }
       if (!runningRef.current && lenisRef.current) {
-        lenisRef.current.scrollTo(wrapper.scrollTop, { immediate: true, force: true });
+        lenisRef.current.scrollTo(y, { immediate: true, force: true });
       }
     };
+    onNativeScroll();
     wrapper.addEventListener('scroll', onNativeScroll, { passive: true });
     return () => wrapper.removeEventListener('scroll', onNativeScroll);
-  }, [scrollRef]);
+  }, [scrollRef, scrollY, progress, velocity]);
 
   useEffect(() => {
     currentKeyRef.current = scrollKey;
@@ -119,17 +225,15 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
 
   useEffect(() => {
     const wrapper = scrollRef.current;
-    if (!enabled || !wrapper) return;
+    if (!enabled || reducedMotion || !wrapper) return;
     if (typeof window === 'undefined') return;
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
 
     let lenis: Lenis | null = null;
     try {
       lenis = new Lenis({
         wrapper,
         content: (wrapper.firstElementChild as HTMLElement) || wrapper,
-        duration: 0.52,
-        easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
+        lerp: 0.1,
         smoothWheel: true,
         wheelMultiplier: 1.0,
         touchMultiplier: 1.5,
@@ -139,9 +243,13 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
     }
 
     lenisRef.current = lenis;
-    // Only persist scroll offsets: no React state is updated per frame, so scrolling
-    // never re-renders the file grid. Context consumers use `scrollTo` imperatively.
+    setLenisInstance(lenis);
+    // Motion values and saved offsets stay outside React state, so scrolling
+    // never re-renders the file grid.
     lenis.on('scroll', (instance: Lenis) => {
+      scrollY.set(instance.scroll);
+      progress.set(instance.progress);
+      velocity.set(instance.velocity);
       if (!restoringRef.current && currentKeyRef.current) {
         setSavedScroll(currentKeyRef.current, instance.scroll);
       }
@@ -210,15 +318,35 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
       if (rafId) cancelAnimationFrame(rafId);
       lenis?.destroy();
       lenisRef.current = null;
+      setLenisInstance(null);
     };
-  }, [enabled, scrollRef]);
+  }, [enabled, reducedMotion, scrollRef, scrollY, progress, velocity]);
 
-  const scrollTo = useCallback((target: number | string | HTMLElement, opts?: { immediate?: boolean }) => {
-    lenisRef.current?.scrollTo(target, opts);
-    if (!opts?.immediate) startRafRef.current();
-  }, []);
+  const scrollTo = useCallback(
+    (target: ScrollTarget, options?: ScrollToOptions) => {
+      const lenis = lenisRef.current;
+      if (lenis && !reducedMotion) {
+        lenis.scrollTo(target, {
+          offset: options?.offset,
+          duration: options?.duration,
+          immediate: options?.immediate,
+        });
+      } else {
+        const source = scrollRef.current ?? window;
+        source.scrollTo({
+          top: resolveTop(target, source, options?.offset),
+          behavior: reducedMotion || options?.immediate ? 'auto' : 'smooth',
+        });
+      }
+      startRafRef.current();
+    },
+    [reducedMotion, scrollRef],
+  );
 
-  const contextValue = useMemo(() => ({ scrollTo }), [scrollTo]);
+  const contextValue = useMemo<SmoothScrollApi>(
+    () => ({ lenis: lenisInstance, scrollY, progress, velocity, scrollTo }),
+    [lenisInstance, scrollY, progress, velocity, scrollTo],
+  );
 
   return (
     <SmoothScrollContext.Provider value={contextValue}>
