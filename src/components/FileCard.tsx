@@ -40,7 +40,8 @@ export interface FileCardProps {
   onContextMenu: (id: number, e: MouseEvent) => void;
   onDropMove?: (destDirId: number, draggedId: number | null) => void;
   onHoverDir?: (dirId: number) => void;
-  onHoverMedia?: (kind: 'video' | 'image') => void;
+  onHoverMedia?: (kind: 'video' | 'image', id: number) => void;
+  onLeaveMedia?: (kind: 'video' | 'image', id: number) => void;
 }
 
 function FileGlyph({ name }: { name: string }) {
@@ -111,6 +112,7 @@ export const FileCard = memo(function FileCard({
   onDropMove,
   onHoverDir,
   onHoverMedia,
+  onLeaveMedia,
 }: FileCardProps) {
   const imgRef = useRef<HTMLImageElement>(null);
   const isDir = kind === 'dir';
@@ -198,8 +200,13 @@ export const FileCard = memo(function FileCard({
         isDir && onHoverDir
           ? () => onHoverDir(id)
           : previewKind === 'video' || previewKind === 'image'
-            ? () => onHoverMedia?.(previewKind)
+            ? () => onHoverMedia?.(previewKind, id)
             : undefined
+      }
+      onMouseLeave={
+        previewKind === 'video' || previewKind === 'image'
+          ? () => onLeaveMedia?.(previewKind, id)
+          : undefined
       }
       onContextMenu={(e) => {
         e.preventDefault();

@@ -13,6 +13,11 @@ import {
 import { motion } from 'motion/react';
 import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { api, type FileItem, type QuickLookInfo } from '../lib/tauri';
+import {
+  buildSyncQuickLookInfo,
+  learnProxySessionFromInfo,
+  prewarmVideoImmediate,
+} from '../lib/videoPrewarm';
 import { registerSessionResetHook } from '../stores/driveCache';
 import { useDriveStore } from '../stores/driveStore';
 import { CopyButton } from './CopyButton';
@@ -94,7 +99,12 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
   const [savedNotice, setSavedNotice] = useState(false);
 
   const itemId = item?.id ?? null;
-  const info = loadedInfo && loadedInfo.id === itemId ? loadedInfo.info : null;
+  const itemKind = item ? classifyPreview(item.name, item.mime_type) : 'other';
+  const syncInfo =
+    itemId != null && itemKind !== 'text' && reloadTick === 0
+      ? (quickLookInfoCache.get(itemId) ?? buildSyncQuickLookInfo(itemId))
+      : null;
+  const info = loadedInfo && loadedInfo.id === itemId ? loadedInfo.info : syncInfo;
   const hasPrev = currentIdx > 0;
   const hasNext = currentIdx >= 0 && currentIdx < previewable.length - 1;
   const itemName = item?.name ?? '';
@@ -208,15 +218,24 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
       window.clearTimeout(savedNoticeTimerRef.current);
       savedNoticeTimerRef.current = null;
     }
-    setLoading(true);
+    const instantInfo =
+      kind !== 'text' && reloadTick === 0
+        ? (quickLookInfoCache.get(itemId) ?? buildSyncQuickLookInfo(itemId))
+        : null;
+    setLoading(!instantInfo);
     setTextContent(null);
     setTooLarge(false);
-    setLoadedInfo(null);
+    setLoadedInfo(instantInfo ? { id: itemId, info: instantInfo } : null);
     setLoadError(null);
     setIsEditing(false);
     setDraftContent('');
     setSaveError(null);
     setSavedNotice(false);
+
+    if (instantInfo) {
+      putQuickLookCache(itemId, instantInfo);
+      return;
+    }
 
     void (async () => {
       try {
@@ -232,6 +251,7 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
           const cached = reloadTick === 0 ? quickLookInfoCache.get(itemId) : undefined;
           const ql = cached ?? (await api.getQuicklookInfo(itemId));
           if (cancelled) return;
+          learnProxySessionFromInfo(ql);
           putQuickLookCache(itemId, ql);
           setLoadedInfo({ id: itemId, info: ql });
         }
@@ -247,16 +267,35 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
     };
   }, [itemId, itemName, itemMime, reloadTick]);
 
-  // Preload adjacent image siblings (i ± 1) so gallery navigation is instant.
+  // Preload adjacent image and video siblings (i ± 1) so gallery navigation is instant.
   useEffect(() => {
     if (currentIdx < 0) return;
     let cancelled = false;
     const neighbors = [previewable[currentIdx + 1], previewable[currentIdx - 1]].filter(
-      (n): n is FileItem =>
-        Boolean(n) && classifyPreview(n.name, n.mime_type) === 'image',
+      (n): n is FileItem => {
+        if (!n) return false;
+        const k = classifyPreview(n.name, n.mime_type);
+        return k === 'image' || k === 'video';
+      },
     );
     for (const neighbor of neighbors) {
+      const nKind = classifyPreview(neighbor.name, neighbor.mime_type);
       const cached = quickLookInfoCache.get(neighbor.id);
+      if (nKind === 'video') {
+        prewarmVideoImmediate(neighbor.id);
+        if (!cached) {
+          void api
+            .getQuicklookInfo(neighbor.id)
+            .then((ql) => {
+              if (!cancelled) {
+                learnProxySessionFromInfo(ql);
+                putQuickLookCache(neighbor.id, ql);
+              }
+            })
+            .catch(() => {});
+        }
+        continue;
+      }
       if (cached) {
         const img = new Image();
         img.src = cached.preview_url;

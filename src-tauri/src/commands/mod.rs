@@ -947,6 +947,15 @@ pub async fn get_quicklook_info(
 }
 
 #[tauri::command]
+pub async fn prewarm_video(state: State<'_, AppState>, file_id: u64) -> Result<(), AppError> {
+    let proxy = state.proxy.clone();
+    tokio::spawn(async move {
+        proxy.prewarm_video(file_id).await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn read_text_preview(
     app: AppHandle,
     state: State<'_, AppState>,

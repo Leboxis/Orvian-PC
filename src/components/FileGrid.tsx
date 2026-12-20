@@ -3,6 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFolderOpen } from '@tabler/icons-react';
 import { classifyPreview } from '../lib/format';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
+import { cancelVideoPrewarm, scheduleVideoPrewarm } from '../lib/videoPrewarm';
 import type { Category, FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
@@ -80,9 +81,19 @@ export const FileGrid = memo(function FileGrid({
     [prefetchFolder],
   );
 
-  const handleHoverMedia = useCallback((kind: 'video' | 'image') => {
-    if (kind === 'video') preloadVideoPlayer();
-    else preloadImageViewer();
+  const handleHoverMedia = useCallback((kind: 'video' | 'image', id: number) => {
+    if (kind === 'video') {
+      preloadVideoPlayer();
+      scheduleVideoPrewarm(id);
+    } else {
+      preloadImageViewer();
+    }
+  }, []);
+
+  const handleLeaveMedia = useCallback((kind: 'video' | 'image', id: number) => {
+    if (kind === 'video') {
+      cancelVideoPrewarm(id);
+    }
   }, []);
 
   const cardWidth = usePrefsStore((s) => s.prefs.card_width);
@@ -432,6 +443,7 @@ export const FileGrid = memo(function FileGrid({
                     onDropMove={onDropMove}
                     onHoverDir={handleHoverDir}
                     onHoverMedia={handleHoverMedia}
+                    onLeaveMedia={handleLeaveMedia}
                   />
                 ))}
               </div>

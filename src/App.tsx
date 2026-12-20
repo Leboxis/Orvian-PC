@@ -16,6 +16,7 @@ import { FolderColorModal } from './components/FolderColorModal';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { PromptModal } from './components/PromptModal';
 import { matchesSearchQuery, parseSearchQuery } from './lib/searchQuery';
+import { prewarmVideoImmediate, warmProxySessionInfo } from './lib/videoPrewarm';
 import { useAutoLoadFilteredEmpty } from './hooks/useAutoLoadFilteredEmpty';
 
 const PersonalizeDrawer = lazy(() =>
@@ -299,6 +300,19 @@ export default function App() {
     }, 2500);
     return () => window.clearTimeout(timer);
   }, [bootstrap, loadPrefs]);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    warmProxySessionInfo();
+  }, [authenticated]);
+
+  useEffect(() => {
+    if (!authenticated || loading || visibleItems.length === 0) return;
+    const firstVideo = visibleItems.find((i) => classifyFileFilterType(i) === 'video');
+    if (firstVideo) {
+      prewarmVideoImmediate(firstVideo.id);
+    }
+  }, [authenticated, loading, visibleItems]);
 
   useEffect(() => {
     const onGlobalContextMenu = (e: MouseEvent) => {

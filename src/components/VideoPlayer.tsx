@@ -126,20 +126,26 @@ export function VideoPlayer({
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !v.isConnected || !activeSrc) return;
+    v.pause();
     v.src = activeSrc;
     v.muted = mutedRef.current;
     v.volume = volumeRef.current;
     v.playbackRate = speedRef.current;
-    v.load();
     void v.play()?.catch(() => {});
+  }, [activeSrc]);
+
+  // Release the media pipeline only on actual unmount (avoids redundant double v.load() when switching videos).
+  useEffect(() => {
     return () => {
+      const v = videoRef.current;
+      if (!v) return;
       v.muted = true;
       v.volume = 0;
       v.pause();
       v.removeAttribute('src');
       v.load();
     };
-  }, [activeSrc]);
+  }, []);
 
   // Fragmented MP4 produced by ffmpeg has no duration in its header: ask the proxy
   // to probe the source once so seeking works on transcoded containers.

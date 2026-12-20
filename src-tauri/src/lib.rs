@@ -137,6 +137,7 @@ pub fn run() {
                 ))
                 .map_err(|e| format!("failed to start QuickLook media proxy: {e}"))?,
             );
+            proxy.warmup_connections();
             let transfers = Arc::new(TransferManager::new(client.clone()));
             let local_thumb_sem = Arc::new(tokio::sync::Semaphore::new(3));
 
@@ -183,6 +184,7 @@ pub fn run() {
             commands::update_category,
             commands::delete_category,
             commands::get_quicklook_info,
+            commands::prewarm_video,
             commands::read_text_preview,
             commands::save_text_file,
             commands::create_folder,

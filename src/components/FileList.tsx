@@ -17,6 +17,7 @@ import {
 } from '@tabler/icons-react';
 import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
+import { cancelVideoPrewarm, scheduleVideoPrewarm } from '../lib/videoPrewarm';
 import { markThumbLoaded } from '../lib/thumbState';
 import { thumbUrl, type FileItem, type VideoMeta } from '../lib/tauri';
 import { classifyVideoQuality, useDriveStore, type SortField } from '../stores/driveStore';
@@ -107,10 +108,18 @@ const FileListRow = memo(function FileListRow({
       draggable={!inTrash}
       onMouseEnter={
         previewKind === 'video'
-          ? preloadVideoPlayer
+          ? () => {
+              preloadVideoPlayer();
+              scheduleVideoPrewarm(item.id);
+            }
           : previewKind === 'image'
             ? preloadImageViewer
             : undefined
+      }
+      onMouseLeave={
+        previewKind === 'video'
+          ? () => cancelVideoPrewarm(item.id)
+          : undefined
       }
       onDragStart={
         !inTrash
