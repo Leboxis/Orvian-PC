@@ -3,7 +3,13 @@ import { useRef } from 'react';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 
 const { instances } = vi.hoisted(() => ({
-  instances: [] as Array<{ limit: number; wrapper: HTMLElement; resizes: number }>,
+  instances: [] as Array<{
+    limit: number;
+    wrapper: HTMLElement;
+    resizes: number;
+    resize: () => void;
+    scrollToCalls: Array<{ target: number; opts?: { immediate?: boolean; force?: boolean } }>;
+  }>,
 }));
 
 vi.mock('lenis', () => {
@@ -15,6 +21,7 @@ vi.mock('lenis', () => {
     velocity = 0;
     wrapper: HTMLElement;
     resizes = 0;
+    scrollToCalls: Array<{ target: number; opts?: { immediate?: boolean; force?: boolean } }> = [];
 
     constructor(options: { wrapper: HTMLElement }) {
       this.wrapper = options.wrapper;
@@ -33,7 +40,8 @@ vi.mock('lenis', () => {
       this.limit = Math.max(0, this.wrapper.scrollHeight - this.wrapper.clientHeight);
     }
 
-    scrollTo(target: number) {
+    scrollTo(target: number, opts?: { immediate?: boolean; force?: boolean }) {
+      this.scrollToCalls.push({ target, opts });
       // Mirrors Lenis: the target is clamped to the last measured limit.
       const next = Math.max(0, Math.min(target, this.limit));
       this.animatedScroll = next;
@@ -126,5 +134,28 @@ describe('SmoothScroll position restore', () => {
     expect(scroller.scrollTop).toBe(2000);
     // The fix measures the new content before restoring, so the target is not clamped.
     expect(instances.at(-1)?.resizes).toBeGreaterThan(0);
+  });
+
+  it('resyncs Lenis to native scroll position when scrolled while idle', async () => {
+    const suffix = `${Date.now()}-${Math.random()}`;
+    const key = `resync-test:${suffix}`;
+    render(<Harness scrollKey={key} height={4000} />);
+    const scroller = screen.getByTestId('scroller');
+
+    await act(async () => {
+      await nextFrame();
+    });
+
+    const instance = instances.at(-1)!;
+    instance.scrollToCalls.length = 0;
+    instance.resize();
+
+    scroller.scrollTop = 750;
+    fireEvent.scroll(scroller);
+
+    expect(instance.scrollToCalls).toContainEqual({
+      target: 750,
+      opts: { immediate: true, force: true },
+    });
   });
 });

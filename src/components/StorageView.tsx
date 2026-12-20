@@ -113,7 +113,7 @@ function DonutChart({
               opacity={dimmed ? 0.28 : 1}
               onMouseEnter={() => onHover(seg.key)}
               onMouseLeave={() => onHover(null)}
-              className="transition-all duration-150 cursor-pointer"
+              className="transition-[opacity,stroke-width] duration-150 cursor-pointer"
             />
           );
         })}

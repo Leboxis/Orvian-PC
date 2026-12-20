@@ -183,7 +183,7 @@ export const FileGrid = memo(function FileGrid({
     count: rowCount,
     getScrollElement: () => scrollEl,
     estimateSize: () => estimatedRowHeight,
-    overscan: 2,
+    overscan: 3,
   });
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
 
@@ -285,22 +285,16 @@ export const FileGrid = memo(function FileGrid({
     [onContextMenu],
   );
 
-  const handleScroll = useCallback(() => {
-    if (!onEndReached || !hasMore || loadingMore) return;
-    const el = containerRef.current;
-    if (!el) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 320) {
-      onEndReached();
-    }
-  }, [hasMore, loadingMore, onEndReached]);
-
   const virtualRows = virtualizer.getVirtualItems();
   const firstVisibleRow = virtualRows.length > 0 ? virtualRows[0].index : -1;
   const lastVisibleRow = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].index : -1;
-  const scrollTop = scrollEl?.scrollTop ?? 0;
-  const viewportHeight = scrollEl?.clientHeight ?? 0;
-  const firstOnScreenRow = Math.floor(scrollTop / estimatedRowHeight);
-  const lastOnScreenRow = Math.ceil((scrollTop + viewportHeight) / estimatedRowHeight) - 1;
+
+  useEffect(() => {
+    if (!onEndReached || !hasMore || loadingMore || rowCount === 0) return;
+    if (lastVisibleRow >= rowCount - 2) {
+      onEndReached();
+    }
+  }, [lastVisibleRow, rowCount, hasMore, loadingMore, onEndReached]);
 
   useEffect(() => {
     if (inTrash || firstVisibleRow < 0 || lastVisibleRow < firstVisibleRow) return;
@@ -362,7 +356,6 @@ export const FileGrid = memo(function FileGrid({
       <div
         ref={setContainerNode}
         role="grid"
-        onScroll={handleScroll}
         onClick={() => clearSelection()}
         className="h-full w-full overflow-y-auto pr-1 pb-24"
       >
@@ -386,7 +379,8 @@ export const FileGrid = memo(function FileGrid({
                   top: 0,
                   left: 0,
                   width: '100%',
-                  transform: `translateY(${vRow.start}px)`,
+                  transform: `translate3d(0, ${vRow.start}px, 0)`,
+                  contain: 'layout style paint',
                   display: 'grid',
                   gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
                   columnGap: `${gap}px`,
@@ -411,7 +405,7 @@ export const FileGrid = memo(function FileGrid({
                     showSize={showSize}
                     showCategories={showCategories}
                     showExtension={showExtension}
-                    priority={vRow.index >= firstOnScreenRow && vRow.index <= lastOnScreenRow}
+                    priority
                     selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
                     focused={focusedId === item.id}
                     onClick={handleCardClick}

@@ -271,6 +271,9 @@ export function VideoPlayer({
 
   const scrubCleanupRef = useRef<(() => void) | null>(null);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const controlsVisibleRef = useRef(controlsVisible);
+  controlsVisibleRef.current = controlsVisible;
+  const lastActivityRef = useRef(0);
 
   useEffect(() => {
     revealControls();
@@ -278,6 +281,9 @@ export function VideoPlayer({
       const prev = lastPointerRef.current;
       if (prev && prev.x === e.clientX && prev.y === e.clientY) return;
       lastPointerRef.current = { x: e.clientX, y: e.clientY };
+      const now = performance.now();
+      if (controlsVisibleRef.current && now - lastActivityRef.current < 150) return;
+      lastActivityRef.current = now;
       revealControls();
     };
     window.addEventListener('pointermove', onActivity, { passive: true, capture: true });

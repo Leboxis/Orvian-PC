@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { memo, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   IconFile,
   IconFileCode,
@@ -103,7 +103,6 @@ export const FileCard = memo(function FileCard({
   showSize,
   showCategories,
   showExtension,
-  priority = true,
   selected,
   focused,
   onClick,
@@ -118,12 +117,9 @@ export const FileCard = memo(function FileCard({
   const ext = !isDir ? getExtension(name) : '';
   const previewKind = !isDir ? classifyPreview(name) : 'other';
   const isImage = previewKind === 'image';
-  const thumbKey = thumbUrl(id, isImage, inTrash, true);
+  const thumbKey = thumbUrl(id, isImage, inTrash);
   const [imgErr, setImgErr] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(() => thumbWasLoaded(thumbKey));
-  // Rows that flick past the viewport in a few frames must not enqueue fetches;
-  // rows the user actually looks at start loading after 120ms.
-  const [thumbVisible, setThumbVisible] = useState(() => thumbWasLoaded(thumbKey));
   const [dragOver, setDragOver] = useState(false);
 
   useLayoutEffect(() => {
@@ -131,14 +127,7 @@ export const FileCard = memo(function FileCard({
     const el = imgRef.current;
     const alreadyLoaded = thumbWasLoaded(thumbKey) || Boolean(el && el.complete && el.naturalWidth > 0);
     setImgLoaded(alreadyLoaded);
-    if (alreadyLoaded) setThumbVisible(true);
   }, [id, hasThumbnail, inTrash, thumbKey]);
-
-  useEffect(() => {
-    if (thumbVisible) return;
-    const timer = window.setTimeout(() => setThumbVisible(true), 120);
-    return () => window.clearTimeout(timer);
-  }, [thumbVisible, thumbKey]);
   const shouldAttemptThumb =
     !isDir && (hasThumbnail || isImage || previewKind === 'video' || previewKind === 'pdf');
   const resolvedCats: Category[] = [];
@@ -241,10 +230,10 @@ export const FileCard = memo(function FileCard({
             style={{ color: color || 'var(--user-accent)' }}
             className="transition-transform duration-120 group-hover:scale-105"
           />
-        ) : shouldAttemptThumb && !imgErr && thumbVisible ? (
+        ) : shouldAttemptThumb && !imgErr ? (
           <img
             ref={imgRef}
-            src={thumbUrl(id, isImage, inTrash, priority)}
+            src={thumbKey}
             alt={name}
             loading="lazy"
             decoding="async"
@@ -270,8 +259,8 @@ export const FileCard = memo(function FileCard({
         )}
 
         {isFavorite && (
-          <span className="absolute top-2 right-2 flex items-center justify-center text-amber-400 drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)] pointer-events-none">
-            <IconStarFilled size={15} />
+          <span className="absolute top-2 right-2 flex items-center justify-center rounded-full bg-black/55 p-0.5 text-amber-400 pointer-events-none">
+            <IconStarFilled size={14} />
           </span>
         )}
 
@@ -286,7 +275,7 @@ export const FileCard = memo(function FileCard({
           const dur = formatVideoDuration(videoMeta?.duration_secs);
           if (!quality && !dur) return null;
           return (
-            <span className="pointer-events-none absolute bottom-1.5 right-1.5 px-1.5 py-[1px] rounded-[5px] bg-black/72 backdrop-blur-[2px] text-[10px] font-medium tabular-data text-white/95 flex items-center gap-1 leading-tight">
+            <span className="pointer-events-none absolute bottom-1.5 right-1.5 px-1.5 py-[1px] rounded-[5px] bg-black/80 text-[10px] font-medium tabular-data text-white/95 flex items-center gap-1 leading-tight">
               {quality && (
                 <span className="text-[9px] font-bold tracking-[0.03em] text-white/85">
                   {quality}

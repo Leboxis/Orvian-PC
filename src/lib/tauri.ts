@@ -423,16 +423,13 @@ export const api = {
   },
 };
 
-export function thumbUrl(fileId: number, isImage = false, inTrash = false, priority = true): string {
-  // Visible thumbs use the canonical origin so browser cache hits survive navigation.
-  // Overscan rows use a second origin: its own connection pool keeps prefetch
-  // requests from ever queueing ahead of what the user is looking at.
-  const host = priority ? 'kdrive-thumb' : 'kdrive-thumb-prefetch';
-  const suffix = priority ? '' : '&pre=1';
+export function thumbUrl(fileId: number, isImage = false, inTrash = false, _priority = true): string {
+  // Always use the canonical origin so browser cache hits survive scrolling
+  // and navigation without aborting or refetching thumbnails.
   if (inTrash) {
-    return `http://${host}.localhost/${fileId}?w=400&h=400&trash=1${suffix}`;
+    return `http://kdrive-thumb.localhost/${fileId}?w=400&h=400&trash=1`;
   }
   return isImage
-    ? `http://${host}.localhost/${fileId}?w=400&h=400&hd=1${suffix}`
-    : `http://${host}.localhost/${fileId}?w=400&h=400${suffix}`;
+    ? `http://kdrive-thumb.localhost/${fileId}?w=400&h=400&hd=1`
+    : `http://kdrive-thumb.localhost/${fileId}?w=400&h=400`;
 }

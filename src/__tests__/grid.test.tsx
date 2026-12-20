@@ -10,6 +10,7 @@ import { Topbar } from '../components/Topbar';
 import { VideoPlayer } from '../components/VideoPlayer';
 import { Sidebar } from '../components/Sidebar';
 import { useDriveStore } from '../stores/driveStore';
+import { clearLoadedThumbs } from '../lib/thumbState';
 import type { Category, FileItem } from '../lib/tauri';
 
 const sampleFile: FileItem = {
@@ -61,7 +62,7 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     expect(screen.queryByText(/2023/)).not.toBeInTheDocument();
   });
 
-  it('FileCard sends overscan thumbnails to the isolated prefetch origin', async () => {
+  it('FileCard always uses the canonical thumbnail origin regardless of priority', async () => {
     render(
       <FileCard
         id={sampleFile.id}
@@ -87,49 +88,47 @@ describe('Task 7: 120Hz FileCard, Density Slider & ContextMenu', () => {
     );
 
     const img = await screen.findByRole('img', { name: 'Banner.png' });
-    expect(img.getAttribute('src')).toBe(
-      'http://kdrive-thumb-prefetch.localhost/42?w=400&h=400&hd=1&pre=1',
-    );
+    expect(img.getAttribute('src')).toBe('http://kdrive-thumb.localhost/42?w=400&h=400&hd=1');
   });
 
-  it('FileCard defers a never-seen thumbnail by 120ms but shows a known one immediately', () => {
-    vi.useFakeTimers();
-    try {
-      const props = {
-        id: 777,
-        name: 'Banner.png',
-        kind: 'file',
-        size: 204800,
-        hasThumbnail: true,
-        isFavorite: false,
-        color: null,
-        categoryIds: [7],
-        categories: sampleCategories,
-        aspect: '16:10',
-        showSize: true,
-        showCategories: true,
-        showExtension: false,
-        selected: false,
-        focused: false,
-        onClick: vi.fn(),
-        onDoubleClick: vi.fn(),
-        onContextMenu: vi.fn(),
-      };
-      const view = render(<FileCard {...props} />);
-      expect(screen.queryByRole('img', { name: 'Banner.png' })).toBeNull();
+  it('FileCard mounts thumbnail immediately with async decoding, caches loaded state, and resets on clearLoadedThumbs', () => {
+    clearLoadedThumbs();
+    const props = {
+      id: 777,
+      name: 'Banner.png',
+      kind: 'file',
+      size: 204800,
+      hasThumbnail: true,
+      isFavorite: false,
+      color: null,
+      categoryIds: [7],
+      categories: sampleCategories,
+      aspect: '16:10',
+      showSize: true,
+      showCategories: true,
+      showExtension: false,
+      selected: false,
+      focused: false,
+      onClick: vi.fn(),
+      onDoubleClick: vi.fn(),
+      onContextMenu: vi.fn(),
+    };
+    const view1 = render(<FileCard {...props} />);
+    const img1 = screen.getByRole('img', { name: 'Banner.png' });
+    expect(img1.getAttribute('decoding')).toBe('async');
+    expect(img1.className).toContain('opacity-0');
 
-      act(() => {
-        vi.advanceTimersByTime(130);
-      });
-      const img = screen.getByRole('img', { name: 'Banner.png' });
-      fireEvent.load(img);
-      view.unmount();
+    fireEvent.load(img1);
+    expect(img1.className).toContain('opacity-100');
+    view1.unmount();
 
-      render(<FileCard {...props} />);
-      expect(screen.getByRole('img', { name: 'Banner.png' })).toBeInTheDocument();
-    } finally {
-      vi.useRealTimers();
-    }
+    const view2 = render(<FileCard {...props} />);
+    expect(screen.getByRole('img', { name: 'Banner.png' }).className).toContain('opacity-100');
+    view2.unmount();
+
+    clearLoadedThumbs();
+    render(<FileCard {...props} />);
+    expect(screen.getByRole('img', { name: 'Banner.png' }).className).toContain('opacity-0');
   });
 
   it('ContextMenu exposes basic actions and NEVER renders share link actions', () => {

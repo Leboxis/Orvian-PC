@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { api, type CacheStats, type PinnedSpace, type UserPreferences } from '../lib/tauri';
+import { clearLoadedThumbs } from '../lib/thumbState';
 import { useDriveStore } from './driveStore';
 
 export const DEFAULT_PREFS: UserPreferences = {
@@ -180,6 +181,7 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
 
   clearThumbCache: async () => {
     await api.clearThumbCache();
+    clearLoadedThumbs();
     await get().refreshCacheStats();
   },
 }));

@@ -17,7 +17,7 @@ import {
 } from '@tabler/icons-react';
 import { classifyPreview, formatBytes, formatDate, getExtension } from '../lib/format';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
-import { markThumbLoaded, thumbWasLoaded } from '../lib/thumbState';
+import { markThumbLoaded } from '../lib/thumbState';
 import { thumbUrl, type FileItem, type VideoMeta } from '../lib/tauri';
 import { classifyVideoQuality, useDriveStore, type SortField } from '../stores/driveStore';
 import { SmoothScroll } from './SmoothScroll';
@@ -70,7 +70,7 @@ interface FileListRowProps {
   onDragOverDir: (dirId: number) => void;
   onDragLeaveDir: () => void;
   onDropOnDir: (destId: number, e: DragEvent) => void;
-  priority: boolean;
+  priority?: boolean;
 }
 
 const FileListRow = memo(function FileListRow({
@@ -87,27 +87,19 @@ const FileListRow = memo(function FileListRow({
   onDragOverDir,
   onDragLeaveDir,
   onDropOnDir,
-  priority,
 }: FileListRowProps) {
   const [thumbErr, setThumbErr] = useState(false);
   const isDir = item.type === 'dir';
   const previewKind = isDir ? 'other' : classifyPreview(item.name, item.mime_type);
   const isImage = previewKind === 'image';
-  const thumbKey = thumbUrl(item.id, isImage, inTrash, true);
-  const [thumbVisible, setThumbVisible] = useState(() => thumbWasLoaded(thumbKey));
+  const thumbKey = thumbUrl(item.id, isImage, inTrash);
   useEffect(() => {
     setThumbErr(false);
   }, [item.id, item.has_thumbnail, inTrash]);
-  useEffect(() => {
-    if (thumbVisible) return;
-    const timer = window.setTimeout(() => setThumbVisible(true), 120);
-    return () => window.clearTimeout(timer);
-  }, [thumbVisible, thumbKey]);
   const showThumb =
     !isDir &&
     !thumbErr &&
-    (item.has_thumbnail || isImage || previewKind === 'video') &&
-    thumbVisible;
+    (item.has_thumbnail || isImage || previewKind === 'video');
   const quality = previewKind === 'video' ? classifyVideoQuality(videoMeta) : null;
   const dur = previewKind === 'video' ? formatRowDuration(videoMeta?.duration_secs) : null;
   return (
@@ -161,7 +153,8 @@ const FileListRow = memo(function FileListRow({
         left: 0,
         width: '100%',
         height: '44px',
-        transform: `translateY(${start}px)`,
+        transform: `translate3d(0, ${start}px, 0)`,
+        contain: 'layout style paint',
       }}
       className={`flex items-center gap-3 px-3 rounded-[10px] border-b border-border-subtle text-[13.5px] cursor-pointer transition-colors duration-100 ${
         dragOver
@@ -182,7 +175,7 @@ const FileListRow = memo(function FileListRow({
       ) : showThumb ? (
         <span className="w-7 h-7 rounded-[6px] bg-tray overflow-hidden flex items-center justify-center shrink-0 border border-border-subtle">
           <img
-            src={thumbUrl(item.id, isImage, inTrash, priority)}
+            src={thumbKey}
             alt=""
             loading="lazy"
             decoding="async"
@@ -314,10 +307,13 @@ export const FileList = memo(function FileList({
   const virtualRows = virtualizer.getVirtualItems();
   const firstVisibleRow = virtualRows.length > 0 ? virtualRows[0].index : -1;
   const lastVisibleRow = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].index : -1;
-  const scrollTop = parentEl?.scrollTop ?? 0;
-  const viewportHeight = parentEl?.clientHeight ?? 0;
-  const firstOnScreenRow = Math.floor(scrollTop / 44);
-  const lastOnScreenRow = Math.ceil((scrollTop + viewportHeight) / 44) - 1;
+
+  useEffect(() => {
+    if (!onEndReached || !hasMore || loadingMore || items.length === 0) return;
+    if (lastVisibleRow >= items.length - 8) {
+      onEndReached();
+    }
+  }, [lastVisibleRow, items.length, hasMore, loadingMore, onEndReached]);
 
   useEffect(() => {
     if (inTrash || firstVisibleRow < 0 || lastVisibleRow < firstVisibleRow) return;
@@ -334,15 +330,6 @@ export const FileList = memo(function FileList({
     }, 60);
     return () => window.clearTimeout(timer);
   }, [firstVisibleRow, lastVisibleRow, items, inTrash, fetchVideoMetadata]);
-
-  const handleScroll = useCallback(() => {
-    if (!onEndReached || !hasMore || loadingMore) return;
-    const el = parentRef.current;
-    if (!el) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 320) {
-      onEndReached();
-    }
-  }, [hasMore, loadingMore, onEndReached]);
 
   const handleDrop = useCallback(
     (destId: number, e: DragEvent) => {
@@ -478,7 +465,6 @@ export const FileList = memo(function FileList({
         <SmoothScroll scrollRef={parentRef} scrollKey={scrollKey} syncRef={syncScrollRef}>
           <div
             ref={setParentNode}
-            onScroll={handleScroll}
             onClick={() => clearSelection()}
             className="h-full w-full overflow-y-auto pb-24"
           >
@@ -502,7 +488,7 @@ export const FileList = memo(function FileList({
                     selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
                     dragOver={dragOverId === item.id}
                     canDrop={Boolean(onDropMove)}
-                    priority={vRow.index >= firstOnScreenRow && vRow.index <= lastOnScreenRow}
+                    priority
                     onRowClick={handleRowClick}
                     onRowDoubleClick={handleRowDoubleClick}
                     onRowContextMenu={handleRowContextMenu}

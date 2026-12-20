@@ -54,6 +54,7 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
   const startRafRef = useRef<() => void>(() => {});
   const currentKeyRef = useRef<string | undefined>(scrollKey);
   const restoringRef = useRef(false);
+  const runningRef = useRef(false);
 
   const syncPosition = useCallback(
     (top: number) => {
@@ -80,6 +81,9 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
       if (restoringRef.current) return;
       if (currentKeyRef.current) {
         setSavedScroll(currentKeyRef.current, wrapper.scrollTop);
+      }
+      if (!runningRef.current && lenisRef.current) {
+        lenisRef.current.scrollTo(wrapper.scrollTop, { immediate: true, force: true });
       }
     };
     wrapper.addEventListener('scroll', onNativeScroll, { passive: true });
@@ -124,7 +128,7 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
       lenis = new Lenis({
         wrapper,
         content: (wrapper.firstElementChild as HTMLElement) || wrapper,
-        duration: 0.72,
+        duration: 0.52,
         easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)),
         smoothWheel: true,
         wheelMultiplier: 1.0,
@@ -152,7 +156,7 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
 
     let rafId = 0;
     let running = false;
-    let idleFrames = 0;
+    let idleMs = 0;
     let lastFrameTime: number | null = null;
     let wakeTime = 0;
     let virtualTime = 1;
@@ -161,29 +165,31 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
     const tick = (time: number) => {
       const dt =
         lastFrameTime === null
-          ? Math.min(Math.max(time - wakeTime, 8), 20)
+          ? Math.min(Math.max(time - wakeTime, 4), 16.67)
           : Math.min(Math.max(time - lastFrameTime, 0), 50);
       lastFrameTime = time;
       virtualTime += dt;
       lenis?.raf(virtualTime);
       const active = Boolean(lenis && (lenis.isScrolling || Math.abs(lenis.velocity) > 0.01));
       if (active) {
-        idleFrames = 0;
+        idleMs = 0;
         rafId = requestAnimationFrame(tick);
-      } else if (idleFrames < 2) {
-        idleFrames += 1;
+      } else if (idleMs < 150) {
+        idleMs += dt;
         rafId = requestAnimationFrame(tick);
       } else {
         running = false;
+        runningRef.current = false;
         lastFrameTime = null;
         rafId = 0;
       }
     };
 
     const wake = () => {
-      idleFrames = 0;
+      idleMs = 0;
       if (!running) {
         running = true;
+        runningRef.current = true;
         wakeTime = performance.now();
         lastFrameTime = null;
         rafId = requestAnimationFrame(tick);
@@ -197,6 +203,7 @@ export function SmoothScroll({ children, scrollRef, scrollKey, enabled = true, s
 
     return () => {
       startRafRef.current = () => {};
+      runningRef.current = false;
       wrapper.removeEventListener('wheel', wake);
       wrapper.removeEventListener('touchstart', wake);
       wrapper.removeEventListener('touchmove', wake);

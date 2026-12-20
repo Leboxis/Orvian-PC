@@ -775,7 +775,7 @@ export default function App() {
       className="h-screen w-screen bg-backdrop p-0 flex overflow-hidden text-ink"
     >
       <div
-        className={`flex-1 flex min-w-0 bg-canvas overflow-hidden transition-[filter] duration-150 ${
+        className={`flex-1 flex min-w-0 bg-canvas overflow-hidden ${
           dragOverlay.active ? 'blur-[10px]' : ''
         }`}
       >
