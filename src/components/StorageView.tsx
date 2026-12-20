@@ -245,11 +245,11 @@ const StorageOverview = memo(function StorageOverview() {
     };
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getStorageAnalytics();
+      const res = await api.getStorageAnalytics(forceRefresh);
       if (mountedRef.current) setData(res);
     } catch (err) {
       if (mountedRef.current) setError(err instanceof Error ? err.message : String(err));
@@ -288,6 +288,11 @@ const StorageOverview = memo(function StorageOverview() {
       ? Math.min(100, (data.used_size / data.drive_size) * 100)
       : 0;
   const freeBytes = data ? Math.max(0, data.drive_size - data.used_size) : 0;
+  const unaccountedBytes = data ? Math.max(0, data.used_size - data.analyzed_bytes) : 0;
+  const coveragePct =
+    data && data.used_size > 0
+      ? Math.min(100, Math.round((data.analyzed_bytes / data.used_size) * 100))
+      : null;
 
   const nonEmptyCategories = useMemo(
     () => (data ? data.categories.filter((c) => c.top_files.length > 0 || c.total_bytes > 0) : []),
@@ -332,7 +337,7 @@ const StorageOverview = memo(function StorageOverview() {
         <span className="text-[12px] max-w-md text-center">{error}</span>
         <button
           type="button"
-          onClick={() => void load()}
+          onClick={() => void load(true)}
           className="h-8 px-3.5 rounded-[9px] bg-surface border border-border-default text-[12.5px] font-medium text-ink-secondary hover:text-ink cursor-pointer"
         >
           Réessayer
@@ -378,7 +383,7 @@ const StorageOverview = memo(function StorageOverview() {
               </div>
               <button
                 type="button"
-                onClick={() => void load()}
+                onClick={() => void load(true)}
                 disabled={loading}
                 aria-label="Actualiser l'analyse du stockage"
                 className="h-9 px-3 rounded-[10px] bg-tray border border-border-subtle hover:border-border-default text-[12.5px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1.5 transition-colors active:scale-[0.97] cursor-pointer disabled:opacity-50"
@@ -414,6 +419,16 @@ const StorageOverview = memo(function StorageOverview() {
                   />
                 );
               })}
+              {unaccountedBytes > 0 && data.drive_size > 0 && (
+                <div
+                  title={`Reste du stockage (autres fichiers, corbeille, versions) : ${formatBytes(unaccountedBytes)}`}
+                  style={{
+                    width: `${(unaccountedBytes / data.drive_size) * 100}%`,
+                    backgroundColor: 'var(--border-strong)',
+                  }}
+                  className="h-full last:rounded-r-full"
+                />
+              )}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5 text-[11.5px] text-ink-muted">
               <span>
@@ -422,7 +437,8 @@ const StorageOverview = memo(function StorageOverview() {
                   : 'Aucun fichier analysé'}
               </span>
               <span className="tabular-data">
-                Base d'analyse : {data.analyzed_files} fichiers les plus volumineux ({formatBytes(data.analyzed_bytes)})
+                Base d'analyse : {data.analyzed_files.toLocaleString('fr-FR')} fichiers ({formatBytes(data.analyzed_bytes)}
+                {coveragePct != null ? ` · ${coveragePct}% de l'espace utilisé` : ''})
               </span>
             </div>
           </div>

@@ -451,7 +451,8 @@ export const api = {
   savePinnedSpaces: (spaces: PinnedSpace[]) => invoke<void>('save_pinned_spaces', { spaces }),
   getCacheStats: () => invoke<CacheStats>('get_cache_stats'),
   clearThumbCache: () => invoke<number>('clear_thumb_cache'),
-  getStorageAnalytics: () => invoke<StorageAnalytics>('get_storage_analytics'),
+  getStorageAnalytics: (forceRefresh = false) =>
+    invoke<StorageAnalytics>('get_storage_analytics', { forceRefresh }),
   scanDriveCleanup: (
     opts: {
       rootDirId?: number | null;
@@ -467,7 +468,7 @@ export const api = {
       rootDirId: opts.rootDirId ?? null,
       rootName: opts.rootName ?? null,
       includeVisual: opts.includeVisual ?? true,
-      minSimilarityPct: opts.minSimilarityPct ?? 80,
+      minSimilarityPct: opts.minSimilarityPct ?? 97,
       onEvent: channel,
     });
   },

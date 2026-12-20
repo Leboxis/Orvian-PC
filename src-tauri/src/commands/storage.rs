@@ -114,9 +114,9 @@ async fn fetch_fresh_storage_analytics(
         history_res,
     ) = tokio::join!(
         client.get_drive_info(),
-        client.list_largest_files(1000),
-        client.list_largest_by_types(&["video"], 6),
-        client.list_largest_by_types(&["image"], 6),
+        client.list_largest_files(10_000),
+        client.list_largest_by_types(&["video"], 100),
+        client.list_largest_by_types(&["image"], 100),
         client.list_largest_by_types(
             &[
                 "pdf",
@@ -127,10 +127,10 @@ async fn fetch_fresh_storage_analytics(
                 "diagram",
                 "ebook"
             ],
-            6
+            100
         ),
-        client.list_largest_by_types(&["archive"], 6),
-        client.list_largest_by_types(&["audio"], 6),
+        client.list_largest_by_types(&["archive"], 100),
+        client.list_largest_by_types(&["audio"], 100),
         client.get_size_statistics(30),
     );
 
@@ -235,35 +235,39 @@ async fn fetch_fresh_storage_analytics(
 pub async fn get_storage_analytics(
     app: AppHandle,
     state: State<'_, AppState>,
+    force_refresh: Option<bool>,
 ) -> Result<StorageAnalytics, AppError> {
-    if let Ok(guard) = storage_analytics_cache().lock() {
-        if let Some((ts, cached)) = guard.as_ref() {
-            if ts.elapsed() < STORAGE_ANALYTICS_TTL {
-                return Ok(cached.clone());
+    let force = force_refresh.unwrap_or(false);
+    if !force {
+        if let Ok(guard) = storage_analytics_cache().lock() {
+            if let Some((ts, cached)) = guard.as_ref() {
+                if ts.elapsed() < STORAGE_ANALYTICS_TTL {
+                    return Ok(cached.clone());
+                }
             }
         }
-    }
 
-    if let Ok(Some(persisted)) = state.db.get_storage_analytics() {
-        if !storage_refresh_inflight().swap(true, Ordering::AcqRel) {
-            let app_bg = app.clone();
-            let client_bg = state.client.clone();
-            let db_bg = state.db.clone();
-            tokio::spawn(async move {
-                struct RefreshGuard;
-                impl Drop for RefreshGuard {
-                    fn drop(&mut self) {
-                        storage_refresh_inflight().store(false, Ordering::Release);
+        if let Ok(Some(persisted)) = state.db.get_storage_analytics() {
+            if !storage_refresh_inflight().swap(true, Ordering::AcqRel) {
+                let app_bg = app.clone();
+                let client_bg = state.client.clone();
+                let db_bg = state.db.clone();
+                tokio::spawn(async move {
+                    struct RefreshGuard;
+                    impl Drop for RefreshGuard {
+                        fn drop(&mut self) {
+                            storage_refresh_inflight().store(false, Ordering::Release);
+                        }
                     }
-                }
-                let _guard = RefreshGuard;
-                let res = fetch_fresh_storage_analytics(&app_bg, &client_bg, &db_bg).await;
-                if let Ok(fresh) = res {
-                    let _ = app_bg.emit("storage-analytics-updated", fresh);
-                }
-            });
+                    let _guard = RefreshGuard;
+                    let res = fetch_fresh_storage_analytics(&app_bg, &client_bg, &db_bg).await;
+                    if let Ok(fresh) = res {
+                        let _ = app_bg.emit("storage-analytics-updated", fresh);
+                    }
+                });
+            }
+            return Ok(persisted);
         }
-        return Ok(persisted);
     }
 
     fetch_fresh_storage_analytics(&app, &state.client, &state.db).await

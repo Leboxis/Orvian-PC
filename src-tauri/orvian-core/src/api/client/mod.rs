@@ -993,27 +993,59 @@ impl KDriveClient {
         }
     }
 
-    pub async fn list_largest_files(&self, limit: u32) -> Result<Vec<FileItem>, AppError> {
-        let mut active_limit = limit;
+    pub async fn list_largest_files(&self, max_files: u32) -> Result<Vec<FileItem>, AppError> {
+        let target = max_files.max(1) as usize;
+        let mut active_limit = max_files.clamp(1, 1000);
+        let mut cursor: Option<String> = None;
+        let mut collected: Vec<FileItem> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let started = Instant::now();
+        let mut pages = 0u32;
+
         loop {
-            let req = self
+            let mut req = self
                 .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/largest"))?
                 .query(&[
                     ("with", FAVORITES_WITH_FIELDS),
                     ("limit", &active_limit.to_string()),
                 ]);
+            if let Some(c) = cursor.as_deref() {
+                req = req.query(&[("cursor", c)]);
+            }
             match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
-                Ok((mut files, _, _)) => {
+                Ok((mut files, next_cursor, has_more)) => {
+                    pages += 1;
                     files.retain(|f| f.kind != "dir");
                     normalize_items(&mut files);
-                    return Ok(files);
+                    for file in files {
+                        if seen.insert(file.id) {
+                            collected.push(file);
+                            if collected.len() >= target {
+                                break;
+                            }
+                        }
+                    }
+                    if !has_more
+                        || next_cursor.is_none()
+                        || collected.len() >= target
+                        || pages >= 15
+                        || started.elapsed() >= Duration::from_secs(12)
+                    {
+                        return Ok(collected);
+                    }
+                    cursor = next_cursor;
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
                 }) if active_limit > 200 => {
                     active_limit = 200;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if !collected.is_empty() {
+                        return Ok(collected);
+                    }
+                    return Err(e);
+                }
             }
         }
     }
@@ -1023,22 +1055,36 @@ impl KDriveClient {
         types: &[&str],
         limit: u32,
     ) -> Result<Vec<FileItem>, AppError> {
-        let mut req = self
-            .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/search"))?
-            .query(&[
-                ("with", FAVORITES_WITH_FIELDS),
-                ("limit", &limit.to_string()),
-                ("order_by[]", "size"),
-                ("order_for[size]", "desc"),
-            ]);
-        for t in types {
-            req = req.query(&[("types[]", *t)]);
+        let mut active_limit = 200u32;
+        let max_keep = limit.max(60) as usize;
+        loop {
+            let mut req = self
+                .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/search"))?
+                .query(&[
+                    ("with", FAVORITES_WITH_FIELDS),
+                    ("limit", &active_limit.to_string()),
+                    ("order_by[]", "last_modified_at"),
+                    ("order_for[last_modified_at]", "desc"),
+                ]);
+            for t in types {
+                req = req.query(&[("types[]", *t)]);
+            }
+            match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
+                Ok((mut files, _, _)) => {
+                    files.retain(|f| f.kind != "dir");
+                    normalize_items(&mut files);
+                    files.sort_by(|a, b| b.size.unwrap_or(0).cmp(&a.size.unwrap_or(0)));
+                    files.truncate(max_keep);
+                    return Ok(files);
+                }
+                Err(AppError::Api {
+                    status: 400 | 422, ..
+                }) if active_limit > 50 => {
+                    active_limit = 50;
+                }
+                Err(e) => return Err(e),
+            }
         }
-        let (mut files, _, _): (Vec<FileItem>, _, _) =
-            self.parse_envelope(req.send().await?).await?;
-        files.retain(|f| f.kind != "dir");
-        normalize_items(&mut files);
-        Ok(files)
     }
 
     pub async fn get_size_statistics(&self, days: u64) -> Result<Vec<StorageHistoryPoint>, AppError> {

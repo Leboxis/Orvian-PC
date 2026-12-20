@@ -429,10 +429,10 @@ mod tests {
         visual_hashes.insert(1, 0u64);
         visual_hashes.insert(2, 0u64);
         visual_hashes.insert(5, 0b1111_1111_0000_0000u64);
-        visual_hashes.insert(6, 0b1111_1111_0000_1111u64); // 4 bits diff -> 93%
+        visual_hashes.insert(6, 0b1111_1111_0000_0001u64); // 1 bit diff -> 98%
         visual_hashes.insert(9, u64::MAX);
 
-        let groups = build_duplicate_groups(files, &visual_hashes, 80);
+        let groups = build_duplicate_groups(files, &visual_hashes, 97);
         assert_eq!(groups.len(), 3);
 
         // No file appears in more than one group
@@ -447,7 +447,7 @@ mod tests {
         assert_eq!(groups[0].match_kind, "visual");
         assert_eq!(groups[0].items[0].id, 6); // newest kept at index 0
         assert_eq!(groups[0].reclaimable_bytes, 2000);
-        assert!(groups[0].similarity_pct >= 80);
+        assert!(groups[0].similarity_pct >= 97);
 
         assert_eq!(groups[1].match_kind, "hash");
         assert_eq!(groups[1].items[0].id, 2);
