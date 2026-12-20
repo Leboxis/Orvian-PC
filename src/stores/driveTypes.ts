@@ -208,7 +208,7 @@ export interface DriveState {
   updateFileItem: (item: FileItem) => void;
   applyCachedFolder: (
     dirId: number,
-    files: FileItem[],
+    pageOrFiles: PagedFiles | FileItem[],
     expectedSort?: { sortBy: SortField; sortDir: 'asc' | 'desc' },
   ) => void;
   applyCachedSpecialView: (key: string, page: PagedFiles) => void;

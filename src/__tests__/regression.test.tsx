@@ -80,7 +80,7 @@ describe('Critical bug regression proofs', () => {
       { id: 3, name: 'c.jpg', type: 'file', has_thumbnail: true, is_favorite: true, categories: [] },
       { id: 4, name: 'd.pdf', type: 'file', has_thumbnail: false, is_favorite: true, categories: [] },
     ];
-    vi.spyOn(api, 'getViewAllItems').mockResolvedValueOnce(allItems);
+    vi.spyOn(api, 'getViewAllItems').mockResolvedValueOnce({ items: allItems, complete: true });
 
     useDriveStore.setState({
       view: 'favorites',

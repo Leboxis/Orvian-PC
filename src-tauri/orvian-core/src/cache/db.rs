@@ -149,6 +149,16 @@ impl CacheDb {
         items: &[FileItem],
         replace_parent: bool,
     ) -> Result<(), AppError> {
+        self.upsert_directory_files_with_order(parent_id, items, replace_parent, replace_parent)
+    }
+
+    pub fn upsert_directory_files_with_order(
+        &self,
+        parent_id: u64,
+        items: &[FileItem],
+        replace_parent: bool,
+        save_default_order: bool,
+    ) -> Result<(), AppError> {
         let txn = self.db.begin_write().map_err(db_err)?;
         {
             let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
@@ -194,16 +204,80 @@ impl CacheDb {
                 files.insert(cloned.id, json.as_str()).map_err(db_err)?;
                 pidx.insert((parent_id, cloned.id), ()).map_err(db_err)?;
             }
-            if replace_parent {
+            if save_default_order {
                 let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
-                let order_ids: Vec<u64> = items.iter().map(|i| i.id).collect();
-                let order_json = serde_json::to_string(&order_ids).map_err(db_err)?;
                 let key = format!("dir_order:{parent_id}");
+                let order_ids: Vec<u64> = if replace_parent {
+                    items.iter().map(|i| i.id).collect()
+                } else {
+                    let mut existing: Vec<u64> = meta
+                        .get(key.as_str())
+                        .map_err(db_err)?
+                        .and_then(|raw| serde_json::from_str::<Vec<u64>>(raw.value()).ok())
+                        .unwrap_or_default();
+                    let mut seen: HashSet<u64> = existing.iter().copied().collect();
+                    for item in items {
+                        if seen.insert(item.id) {
+                            existing.push(item.id);
+                        }
+                    }
+                    existing
+                };
+                let order_json = serde_json::to_string(&order_ids).map_err(db_err)?;
                 meta.insert(key.as_str(), order_json.as_str()).map_err(db_err)?;
             }
         }
         txn.commit().map_err(db_err)?;
         Ok(())
+    }
+
+    fn dir_cursor_key(parent_id: u64, order_by: &str, order_dir: &str) -> String {
+        let ob = if order_by.is_empty() {
+            "default"
+        } else {
+            order_by
+        };
+        let od = order_dir.to_ascii_lowercase();
+        format!("dir_cursor:{parent_id}:{ob}:{od}")
+    }
+
+    pub fn set_directory_cursor(
+        &self,
+        parent_id: u64,
+        order_by: &str,
+        order_dir: &str,
+        cursor: Option<&str>,
+    ) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
+            let key = Self::dir_cursor_key(parent_id, order_by, order_dir);
+            match cursor {
+                Some(c) if !c.is_empty() => {
+                    meta.insert(key.as_str(), c).map_err(db_err)?;
+                }
+                _ => {
+                    meta.remove(key.as_str()).map_err(db_err)?;
+                }
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_directory_cursor(
+        &self,
+        parent_id: u64,
+        order_by: &str,
+        order_dir: &str,
+    ) -> Result<Option<String>, AppError> {
+        let txn = self.db.begin_read().map_err(db_err)?;
+        let meta = txn.open_table(META_TABLE).map_err(db_err)?;
+        let key = Self::dir_cursor_key(parent_id, order_by, order_dir);
+        Ok(meta
+            .get(key.as_str())
+            .map_err(db_err)?
+            .map(|g| g.value().to_string()))
     }
 
     pub fn get_directory_files(
@@ -273,7 +347,12 @@ impl CacheDb {
                     .last_modified_at
                     .unwrap_or(0)
                     .cmp(&b.last_modified_at.unwrap_or(0)),
-                "type" => a.kind.cmp(&b.kind).then_with(|| la.cmp(lb)),
+                "type" => a
+                    .extension_type
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(b.extension_type.as_deref().unwrap_or(""))
+                    .then_with(|| la.cmp(lb)),
                 _ => la.cmp(lb),
             };
             if desc { ord.reverse() } else { ord }
@@ -395,6 +474,18 @@ impl CacheDb {
             let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
             let order_key = format!("dir_order:{parent_id}");
             meta.remove(order_key.as_str()).map_err(db_err)?;
+            let legacy_cursor_key = format!("dir_cursor:{parent_id}");
+            meta.remove(legacy_cursor_key.as_str()).map_err(db_err)?;
+            let cursor_prefix = format!("dir_cursor:{parent_id}:");
+            let cursor_keys: Vec<String> = meta
+                .iter()
+                .map_err(db_err)?
+                .filter_map(|r| r.ok().map(|(k, _)| k.value().to_string()))
+                .filter(|k| k.starts_with(&cursor_prefix))
+                .collect();
+            for key in cursor_keys {
+                meta.remove(key.as_str()).map_err(db_err)?;
+            }
         }
         txn.commit().map_err(db_err)?;
         Ok(())
@@ -747,5 +838,82 @@ mod tests {
         let loaded = db.get_preferences().unwrap();
         assert!((loaded.video_player.volume - 0.35).abs() < f64::EPSILON);
         assert!(loaded.video_player.muted);
+    }
+
+    #[test]
+    fn test_type_sort_uses_extension_type() {
+        let db = CacheDb::open_in_memory().unwrap();
+        let mut image = sample_file(1, "z.jpg", 10);
+        image.extension_type = Some("image".into());
+        let mut video = sample_file(2, "a.mp4", 10);
+        video.extension_type = Some("video".into());
+        let mut text = sample_file(3, "m.txt", 10);
+        text.extension_type = Some("text".into());
+        db.upsert_directory_files(10, &[image, video, text], true)
+            .unwrap();
+
+        let rows = db.get_directory_files(10, "type", false).unwrap();
+        assert_eq!(rows.iter().map(|f| f.id).collect::<Vec<_>>(), vec![1, 3, 2]);
+    }
+
+    #[test]
+    fn test_custom_sort_upsert_preserves_default_dir_order() {
+        let db = CacheDb::open_in_memory().unwrap();
+        let default_items = vec![
+            sample_file(2, "b.txt", 10),
+            sample_file(1, "a.txt", 10),
+            sample_file(3, "c.txt", 10),
+        ];
+        db.upsert_directory_files_with_order(10, &default_items, true, true)
+            .unwrap();
+
+        let custom_sorted = vec![
+            sample_file(1, "a.txt", 10),
+            sample_file(2, "b.txt", 10),
+            sample_file(3, "c.txt", 10),
+        ];
+        db.upsert_directory_files_with_order(10, &custom_sorted, true, false)
+            .unwrap();
+
+        let rows = db.get_directory_files(10, "default", false).unwrap();
+        assert_eq!(rows.iter().map(|f| f.id).collect::<Vec<_>>(), vec![2, 1, 3]);
+
+        // Appending a subsequent default-sorted page preserves existing order and appends new IDs.
+        db.upsert_directory_files_with_order(
+            10,
+            &[sample_file(3, "c.txt", 10), sample_file(4, "d.txt", 10)],
+            false,
+            true,
+        )
+        .unwrap();
+        let rows = db.get_directory_files(10, "default", false).unwrap();
+        assert_eq!(
+            rows.iter().map(|f| f.id).collect::<Vec<_>>(),
+            vec![2, 1, 3, 4]
+        );
+    }
+
+    #[test]
+    fn test_directory_cursor_roundtrip_and_invalidation() {
+        let db = CacheDb::open_in_memory().unwrap();
+        assert_eq!(db.get_directory_cursor(10, "name", "asc").unwrap(), None);
+
+        db.set_directory_cursor(10, "name", "asc", Some("cursor-name-asc"))
+            .unwrap();
+        db.set_directory_cursor(10, "size", "desc", Some("cursor-size-desc"))
+            .unwrap();
+        assert_eq!(
+            db.get_directory_cursor(10, "name", "asc").unwrap(),
+            Some("cursor-name-asc".to_string())
+        );
+        assert_eq!(
+            db.get_directory_cursor(10, "size", "desc").unwrap(),
+            Some("cursor-size-desc".to_string())
+        );
+        assert_eq!(db.get_directory_cursor(10, "default", "desc").unwrap(), None);
+
+        db.invalidate_directory_files(10).unwrap();
+        assert_eq!(db.get_directory_cursor(10, "name", "asc").unwrap(), None);
+        assert_eq!(db.get_directory_cursor(10, "size", "desc").unwrap(), None);
     }
 }

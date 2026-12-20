@@ -163,6 +163,7 @@ pub fn run() {
             commands::get_profile,
             commands::get_drive_info,
             commands::list_folder,
+            commands::list_folder_page,
             commands::get_cached_folder,
             commands::get_cached_special_view,
             commands::list_special_view,

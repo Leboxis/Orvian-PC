@@ -1284,10 +1284,6 @@ impl KDriveClient {
                 }
                 "search" => {
                     let text = q.query.as_deref().unwrap_or("");
-                    if text.trim().is_empty() && q.extensions.as_ref().map(|e| e.is_empty()).unwrap_or(true) {
-                        complete = true;
-                        break;
-                    }
                     self.search_files(
                         text,
                         q.search_scope.as_deref(),

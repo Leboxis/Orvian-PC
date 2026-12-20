@@ -73,7 +73,7 @@ export function SearchBar() {
               useDriveStore.getState().rootFolder.id) !==
               useDriveStore.getState().rootFolder.id)));
 
-    if (shouldAutoRemote && trimmed.length >= 2) {
+    if (shouldAutoRemote) {
       remoteTimerRef.current = window.setTimeout(() => {
         remoteTimerRef.current = null;
         void runRemoteSearch(trimmed);

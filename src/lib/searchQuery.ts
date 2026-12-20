@@ -1,6 +1,7 @@
 export interface SearchBranch {
   terms: string[];
   phrases: string[];
+  extensions: string[];
   apiQuery: string;
   fallbackToken: string | null;
 }
@@ -106,12 +107,14 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
     const terms: string[] = [];
     const phrases: string[] = [];
     const candidateExts: string[] = [];
+    const branchExtSet = new Set<string>();
 
     for (const t of rawTokens) {
       if (t.kind === 'exclude') {
         excludes.push(t.value);
         hasOperators = true;
       } else if (t.kind === 'ext') {
+        branchExtSet.add(t.value);
         extSet.add(t.value);
         hasOperators = true;
       } else if (t.kind === 'phrase') {
@@ -128,7 +131,10 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
     // combined with at least one other positive term/phrase ("kayla mp4").
     if (candidateExts.length > 0) {
       if (terms.length > 0 || phrases.length > 0) {
-        for (const ext of candidateExts) extSet.add(ext);
+        for (const ext of candidateExts) {
+          branchExtSet.add(ext);
+          extSet.add(ext);
+        }
         hasOperators = true;
       } else {
         terms.push(...candidateExts);
@@ -143,7 +149,13 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
     const fallbackToken =
       positiveParts.length > 1 || phrases.length > 0 ? (fallbackCandidates[0] ?? null) : null;
 
-    branches.push({ terms, phrases, apiQuery, fallbackToken });
+    branches.push({
+      terms,
+      phrases,
+      extensions: Array.from(branchExtSet),
+      apiQuery,
+      fallbackToken,
+    });
   }
 
   return {
@@ -169,12 +181,9 @@ export function matchesSearchQuery(itemName: string, parsed: ParsedSearchQuery):
     if (normName.includes(ex)) return false;
   }
 
-  if (parsed.extensions.length > 0) {
-    const ext = getNormalizedExtension(normName);
-    if (!parsed.extensions.includes(ext)) return false;
-  }
-
+  const ext = getNormalizedExtension(normName);
   return parsed.branches.some((b) => {
+    if (b.extensions.length > 0 && !b.extensions.includes(ext)) return false;
     for (const ph of b.phrases) {
       if (!normName.includes(ph)) return false;
     }
@@ -186,14 +195,15 @@ export function matchesSearchQuery(itemName: string, parsed: ParsedSearchQuery):
 }
 
 export function matchesExcludesAndExtensions(itemName: string, parsed: ParsedSearchQuery): boolean {
-  if (parsed.excludes.length === 0 && parsed.extensions.length === 0) return true;
+  const exts = parsed.branches.length === 1 ? parsed.branches[0].extensions : parsed.extensions;
+  if (parsed.excludes.length === 0 && exts.length === 0) return true;
   const normName = normalizeSearchText(itemName);
   for (const ex of parsed.excludes) {
     if (normName.includes(ex)) return false;
   }
-  if (parsed.extensions.length > 0) {
+  if (exts.length > 0) {
     const ext = getNormalizedExtension(normName);
-    if (!parsed.extensions.includes(ext)) return false;
+    if (!exts.includes(ext)) return false;
   }
   return true;
 }

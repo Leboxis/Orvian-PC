@@ -235,7 +235,9 @@ pub async fn get_cached_folder(
     if files.is_empty() {
         return Ok(None);
     }
-    Ok(Some(PagedFiles::from_page(files, None, false)))
+    let next_cursor = state.db.get_directory_cursor(dir_id, &order_by, &order_dir)?;
+    let has_more = next_cursor.is_some();
+    Ok(Some(PagedFiles::from_page(files, next_cursor, has_more)))
 }
 
 #[tauri::command]
@@ -261,6 +263,7 @@ pub async fn list_folder(
     force_refresh: bool,
 ) -> Result<PagedFiles, AppError> {
     let desc = order_dir.eq_ignore_ascii_case("desc");
+    let is_default_sort = order_by.is_empty() || order_by == "default";
     if !force_refresh {
         let cached = state.db.get_directory_files(dir_id, &order_by, desc)?;
         if !cached.is_empty() {
@@ -272,6 +275,7 @@ pub async fn list_folder(
             let cached_snapshot = cached.clone();
             tokio::spawn(async move {
                 let started = std::time::Instant::now();
+                let save_default_order = ob.is_empty() || ob == "default";
                 match fetch_all_directory_pages(&client, dir_id, &ob, &od).await {
                     Ok(fresh) => {
                         let complete = !fresh.has_more;
@@ -286,11 +290,28 @@ pub async fn list_folder(
                                 elapsed_ms: started.elapsed().as_millis() as u64,
                             },
                         );
-                        let _ = db.upsert_directory_files(dir_id, &fresh.files, complete);
+                        let _ = db.upsert_directory_files_with_order(
+                            dir_id,
+                            &fresh.files,
+                            complete,
+                            save_default_order,
+                        );
+                        if !fresh.has_more {
+                            let _ = db.set_directory_cursor(dir_id, &ob, &od, None);
+                        } else if cached_snapshot.len() <= fresh.files.len() {
+                            let _ = db.set_directory_cursor(
+                                dir_id,
+                                &ob,
+                                &od,
+                                fresh.cursor.as_deref(),
+                            );
+                        }
                         let normalized = db
                             .get_directory_files(dir_id, &ob, desc)
                             .unwrap_or(fresh.files);
-                        if normalized != cached_snapshot {
+                        if normalized.len() >= cached_snapshot.len()
+                            && normalized != cached_snapshot
+                        {
                             let _ = app_bg.emit("folder-updated", dir_id);
                         }
                     }
@@ -300,13 +321,15 @@ pub async fn list_folder(
                     Err(_) => {}
                 }
             });
-            let mut res = PagedFiles::from_page(cached.clone(), None, false);
+            let next_cursor = state.db.get_directory_cursor(dir_id, &order_by, &order_dir)?;
+            let has_more = next_cursor.is_some();
+            let mut res = PagedFiles::from_page(cached.clone(), next_cursor, has_more);
             let key = format!("drive:{dir_id}");
             if let Some((idx_items, complete)) = state.client.get_cached_view_index(&key) {
                 res.total_count = Some(idx_items.len());
                 res.total_complete = Some(complete);
             } else {
-                state.client.seed_view_index(&key, cached, true);
+                state.client.seed_view_index(&key, cached, !has_more);
             }
             return Ok(res);
         }
@@ -319,9 +342,22 @@ pub async fn list_folder(
             .list_directory(dir_id, None, DEFAULT_PAGE_LIMIT, &order_by, &order_dir)
             .await,
     )?;
-    state
-        .db
-        .upsert_directory_files(dir_id, &page1.files, !page1.has_more)?;
+    state.db.upsert_directory_files_with_order(
+        dir_id,
+        &page1.files,
+        !page1.has_more,
+        is_default_sort,
+    )?;
+    state.db.set_directory_cursor(
+        dir_id,
+        &order_by,
+        &order_dir,
+        if page1.has_more {
+            page1.cursor.as_deref()
+        } else {
+            None
+        },
+    )?;
 
     let key = format!("drive:{dir_id}");
     if !page1.has_more {
@@ -338,6 +374,7 @@ pub async fn list_folder(
         let cur = page1.cursor.clone();
         tokio::spawn(async move {
             let started = std::time::Instant::now();
+            let save_default_order = ob.is_empty() || ob == "default";
             if let Ok(full) =
                 fetch_remaining_directory_pages(&client, dir_id, &ob, &od, all, cur, true).await
             {
@@ -352,12 +389,67 @@ pub async fn list_folder(
                         elapsed_ms: started.elapsed().as_millis() as u64,
                     },
                 );
-                let _ = db.upsert_directory_files(dir_id, &full.files, complete);
+                let _ = db.upsert_directory_files_with_order(
+                    dir_id,
+                    &full.files,
+                    complete,
+                    save_default_order,
+                );
+                let _ = db.set_directory_cursor(
+                    dir_id,
+                    &ob,
+                    &od,
+                    if full.has_more {
+                        full.cursor.as_deref()
+                    } else {
+                        None
+                    },
+                );
                 let _ = app_bg.emit("folder-updated", dir_id);
             }
         });
     }
     Ok(page1)
+}
+
+#[tauri::command]
+pub async fn list_folder_page(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    dir_id: u64,
+    cursor: String,
+    order_by: String,
+    order_dir: String,
+    limit: Option<u32>,
+) -> Result<PagedFiles, AppError> {
+    let page = handle_auth_err(
+        &app,
+        state
+            .client
+            .list_directory(
+                dir_id,
+                Some(&cursor),
+                limit.unwrap_or(DEFAULT_PAGE_LIMIT),
+                &order_by,
+                &order_dir,
+            )
+            .await,
+    )?;
+    let is_default_sort = order_by.is_empty() || order_by == "default";
+    let _ = state
+        .db
+        .upsert_directory_files_with_order(dir_id, &page.files, false, is_default_sort);
+    let _ = state.db.set_directory_cursor(
+        dir_id,
+        &order_by,
+        &order_dir,
+        if page.has_more {
+            page.cursor.as_deref()
+        } else {
+            None
+        },
+    );
+    Ok(page)
 }
 
 async fn fetch_special_view_page(
@@ -673,6 +765,12 @@ pub async fn search_files(
     Ok(page)
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ViewAllItemsResult {
+    pub items: Vec<FileItem>,
+    pub complete: bool,
+}
+
 #[tauri::command]
 pub async fn get_view_all_items(
     app: AppHandle,
@@ -686,7 +784,7 @@ pub async fn get_view_all_items(
     types: Option<Vec<String>>,
     extensions: Option<Vec<String>>,
     force_refresh: Option<bool>,
-) -> Result<Vec<FileItem>, AppError> {
+) -> Result<ViewAllItemsResult, AppError> {
     let q = ViewIndexQuery {
         view,
         dir_id,
@@ -697,14 +795,17 @@ pub async fn get_view_all_items(
         types,
         extensions,
     };
-    let (items, _, _) = handle_auth_err(
+    let (items, complete, _) = handle_auth_err(
         &app,
         state
             .client
             .ensure_view_index(&q, None, force_refresh.unwrap_or(false))
             .await,
     )?;
-    Ok((*items).clone())
+    Ok(ViewAllItemsResult {
+        items: (*items).clone(),
+        complete,
+    })
 }
 
 #[tauri::command]

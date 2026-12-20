@@ -38,4 +38,21 @@ describe('searchQuery multi-word & operators', () => {
     const scatteredScore = scoreSearchResult('something kayla other jane.mp4', rankQ);
     expect(exactScore).toBeGreaterThan(scatteredScore);
   });
+
+  it('scopes extensions to each OR branch instead of sharing them globally', () => {
+    const q = parseSearchQuery('foo mp4 | bar jpg');
+    expect(q.branches[0].extensions).toEqual(['mp4']);
+    expect(q.branches[1].extensions).toEqual(['jpg']);
+    expect(matchesSearchQuery('foo.mp4', q)).toBe(true);
+    expect(matchesSearchQuery('bar.jpg', q)).toBe(true);
+    expect(matchesSearchQuery('foo.jpg', q)).toBe(false);
+    expect(matchesSearchQuery('bar.mp4', q)).toBe(false);
+
+    const q2 = parseSearchQuery('foo .mp4 | bar');
+    expect(q2.branches[0].extensions).toEqual(['mp4']);
+    expect(q2.branches[1].extensions).toEqual([]);
+    expect(matchesSearchQuery('foo.mp4', q2)).toBe(true);
+    expect(matchesSearchQuery('foo.jpg', q2)).toBe(false);
+    expect(matchesSearchQuery('bar.jpg', q2)).toBe(true);
+  });
 });

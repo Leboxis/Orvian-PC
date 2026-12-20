@@ -16,6 +16,7 @@ import { FolderColorModal } from './components/FolderColorModal';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { PromptModal } from './components/PromptModal';
 import { matchesSearchQuery, parseSearchQuery } from './lib/searchQuery';
+import { useAutoLoadFilteredEmpty } from './hooks/useAutoLoadFilteredEmpty';
 
 const PersonalizeDrawer = lazy(() =>
   import('./components/PersonalizeDrawer').then((m) => ({ default: m.PersonalizeDrawer })),
@@ -108,6 +109,7 @@ export default function App() {
   const updateCategory = useDriveStore((s) => s.updateCategory);
   const deleteCategory = useDriveStore((s) => s.deleteCategory);
   const hasMore = useDriveStore((s) => s.hasMore);
+  const loading = useDriveStore((s) => s.loading);
   const loadingMore = useDriveStore((s) => s.loadingMore);
   const goUp = useDriveStore((s) => s.goUp);
   const refreshCurrent = useDriveStore((s) => s.refreshCurrent);
@@ -380,7 +382,7 @@ export default function App() {
           .getCachedFolder(curDir, st.sortBy, st.sortDir)
           .then((page) => {
             if (page?.files) {
-              useDriveStore.getState().applyCachedFolder(curDir, page.files, expectedSort);
+              useDriveStore.getState().applyCachedFolder(curDir, page, expectedSort);
             }
           })
           .catch(() => {});
@@ -593,6 +595,49 @@ export default function App() {
   const handleEndReached = useCallback(() => {
     void useDriveStore.getState().loadMore();
   }, []);
+
+  const autoLoadContextKey = useMemo(
+    () =>
+      [
+        view,
+        breadcrumbs.at(-1)?.id ?? rootFolder.id,
+        trashBreadcrumbs.at(-1)?.id ?? 0,
+        activeCategoryId ?? '',
+        activeCategoryIds.join(','),
+        searchQuery,
+        searchScope,
+        searchDirectoryId ?? '',
+        localFilter,
+        fileTypeFilter,
+        videoOrientationFilter,
+        videoQualityFilter,
+      ].join('|'),
+    [
+      view,
+      breadcrumbs,
+      rootFolder.id,
+      trashBreadcrumbs,
+      activeCategoryId,
+      activeCategoryIds,
+      searchQuery,
+      searchScope,
+      searchDirectoryId,
+      localFilter,
+      fileTypeFilter,
+      videoOrientationFilter,
+      videoQualityFilter,
+    ],
+  );
+
+  useAutoLoadFilteredEmpty({
+    contextKey: autoLoadContextKey,
+    visibleCount: visibleItems.length,
+    hasMore,
+    loading,
+    loadingMore,
+    error,
+    onLoadMore: handleEndReached,
+  });
 
   // Bulk actions follow the real selection (including virtual select-all across
   // unloaded pages), resolving all matching items from the Rust view index when needed.
@@ -818,9 +863,9 @@ export default function App() {
                 onOpenItem={handleOpenItem}
                 onContextMenu={handleContextMenu}
                 onDropMove={handleDropMove}
-                onEndReached={view !== 'drive' ? handleEndReached : undefined}
-                hasMore={view !== 'drive' ? hasMore : false}
-                loadingMore={view !== 'drive' ? loadingMore : false}
+                onEndReached={handleEndReached}
+                hasMore={hasMore}
+                loadingMore={loadingMore}
               />
             ) : (
               <FileList
@@ -832,9 +877,9 @@ export default function App() {
                 onOpenItem={handleOpenItem}
                 onContextMenu={handleContextMenu}
                 onDropMove={handleDropMove}
-                onEndReached={view !== 'drive' ? handleEndReached : undefined}
-                hasMore={view !== 'drive' ? hasMore : false}
-                loadingMore={view !== 'drive' ? loadingMore : false}
+                onEndReached={handleEndReached}
+                hasMore={hasMore}
+                loadingMore={loadingMore}
               />
             )}
           </main>

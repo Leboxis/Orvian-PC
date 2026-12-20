@@ -72,6 +72,7 @@ export const SubHeaderBar = memo(function SubHeaderBar({
 }: SubHeaderBarProps) {
   const view = useDriveStore((s) => s.view);
   const activeCategoryId = useDriveStore((s) => s.activeCategoryId);
+  const activeCategoryIds = useDriveStore((s) => s.activeCategoryIds);
   const sortBy = useDriveStore((s) => s.sortBy);
   const sortDir = useDriveStore((s) => s.sortDir);
   const setSort = useDriveStore((s) => s.setSort);
@@ -128,14 +129,33 @@ export const SubHeaderBar = memo(function SubHeaderBar({
       ? `${displayTotal} / ${knownTotal} élément${knownTotal > 1 ? 's' : ''}`
       : `${displayTotal}${isApprox ? '+' : ''} élément${displayTotal > 1 ? 's' : ''}`;
 
+  const isPartialLocalSort =
+    hasMore &&
+    sortBy !== 'default' &&
+    ((view === 'search' && sortBy !== 'last_modified_at') ||
+      (view === 'categories' && activeCategoryIds.length > 1) ||
+      view === 'recents');
+
   return (
     <div className="px-6 pt-3 pb-2 flex items-center gap-2 shrink-0">
       <Menu.Root>
-        <Menu.Trigger className="h-7 px-2.5 rounded-[8px] bg-surface border border-border-subtle hover:border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1.5 transition-colors cursor-pointer">
+        <Menu.Trigger
+          title={
+            isPartialLocalSort
+              ? 'Tri appliqué sur les éléments chargés (liste partielle)'
+              : undefined
+          }
+          className="h-7 px-2.5 rounded-[8px] bg-surface border border-border-subtle hover:border-border-default text-[12px] font-medium text-ink-secondary hover:text-ink flex items-center gap-1.5 transition-colors cursor-pointer"
+        >
           <IconArrowsSort size={13} stroke={1.75} />
           <span>{currentLabel}</span>
           {sortBy !== 'default' && (
             <span className="text-ink-muted">{sortDir === 'desc' ? '↓' : '↑'}</span>
+          )}
+          {isPartialLocalSort && (
+            <span className="text-[10px] font-semibold text-amber-400" aria-label="tri partiel">
+              *
+            </span>
           )}
           <IconChevronDown size={13} stroke={1.75} className="text-ink-muted" />
         </Menu.Trigger>

@@ -290,11 +290,11 @@ export const FileGrid = memo(function FileGrid({
   const lastVisibleRow = virtualRows.length > 0 ? virtualRows[virtualRows.length - 1].index : -1;
 
   useEffect(() => {
-    if (!onEndReached || !hasMore || loadingMore || rowCount === 0) return;
+    if (!onEndReached || !hasMore || loadingMore || error || rowCount === 0) return;
     if (lastVisibleRow >= rowCount - 2) {
       onEndReached();
     }
-  }, [lastVisibleRow, rowCount, hasMore, loadingMore, onEndReached]);
+  }, [lastVisibleRow, rowCount, hasMore, loadingMore, onEndReached, error]);
 
   useEffect(() => {
     if (inTrash || firstVisibleRow < 0 || lastVisibleRow < firstVisibleRow) return;
@@ -339,13 +339,31 @@ export const FileGrid = memo(function FileGrid({
   if (items.length === 0) {
     return (
       <div className="h-full flex flex-col items-center justify-center text-ink-muted gap-2">
-        {loading ? (
-          <span className="h-6 w-6 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
+        {loading || (hasMore && loadingMore) ? (
+          <>
+            <span className="h-6 w-6 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
+            {hasMore && loadingMore && (
+              <span className="text-[12.5px]">Recherche dans les pages suivantes…</span>
+            )}
+          </>
         ) : (
           <>
             <IconFolderOpen size={36} stroke={1.4} />
-            <span className="text-[13.5px]">Aucun élément dans ce dossier</span>
+            <span className="text-[13.5px]">
+              {hasMore
+                ? 'Aucun élément correspondant sur les pages chargées'
+                : 'Aucun élément dans ce dossier'}
+            </span>
           </>
+        )}
+        {!loading && !loadingMore && hasMore && onEndReached && (
+          <button
+            type="button"
+            onClick={onEndReached}
+            className="mt-2 h-8 px-3.5 rounded-[9px] bg-surface border border-border-default text-[12.5px] font-medium text-ink-secondary hover:text-ink hover:border-border-strong cursor-pointer"
+          >
+            Charger plus
+          </button>
         )}
       </div>
     );

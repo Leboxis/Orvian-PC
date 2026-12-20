@@ -245,6 +245,11 @@ export type TransferEvent =
   | { event: 'Failed'; data: { id: string; error: string } }
   | { event: 'Cancelled'; data: { id: string } };
 
+export interface ViewAllItemsResult {
+  items: FileItem[];
+  complete: boolean;
+}
+
 export const api = {
   authStatus: () => invoke<AuthStatus>('auth_status'),
   authSaveToken: (token: string) => invoke<[UserProfile, DriveInfo]>('auth_save_token', { token }),
@@ -253,6 +258,20 @@ export const api = {
   getDriveInfo: () => invoke<DriveInfo>('get_drive_info'),
   listFolder: (dirId: number, orderBy: string, orderDir: string, forceRefresh = false) =>
     invoke<PagedFiles>('list_folder', { dirId, orderBy, orderDir, forceRefresh }),
+  listFolderPage: (
+    dirId: number,
+    cursor: string,
+    orderBy: string,
+    orderDir: string,
+    limit?: number | null,
+  ) =>
+    invoke<PagedFiles>('list_folder_page', {
+      dirId,
+      cursor,
+      orderBy,
+      orderDir,
+      limit: limit ?? null,
+    }),
   getCachedFolder: (dirId: number, orderBy: string, orderDir: string) =>
     invoke<PagedFiles | null>('get_cached_folder', { dirId, orderBy, orderDir }),
   getCachedSpecialView: (view: string, categoryId?: number | null) =>
@@ -354,7 +373,7 @@ export const api = {
     extensions?: string[] | null;
     forceRefresh?: boolean;
   }) =>
-    invoke<FileItem[]>('get_view_all_items', {
+    invoke<ViewAllItemsResult>('get_view_all_items', {
       view: params.view,
       dirId: params.dirId ?? null,
       categoryId: params.categoryId ?? null,
