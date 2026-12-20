@@ -379,6 +379,7 @@ pub struct MediaProxy {
     port: u16,
     nonce: String,
     state: ProxyState,
+    runtime: tokio::runtime::Handle,
 }
 
 impl MediaProxy {
@@ -422,11 +423,17 @@ impl MediaProxy {
             .route("/internal/raw/{token}", get(handle_internal_raw).head(handle_internal_raw))
             .with_state(state.clone());
 
+        let runtime = tokio::runtime::Handle::current();
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
 
-        Ok(Self { port, nonce, state })
+        Ok(Self {
+            port,
+            nonce,
+            state,
+            runtime,
+        })
     }
 
     pub fn warmup_connections(&self) {
@@ -434,7 +441,7 @@ impl MediaProxy {
             return;
         }
         let state = self.state.clone();
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             let Some(tok) = state.client.token() else {
                 return;
             };
@@ -1675,5 +1682,17 @@ mod tests {
         assert_eq!(r2.headers().get("content-range").unwrap(), "bytes 4096-8191/16384");
         assert_eq!(r2.bytes().await.unwrap().as_ref(), &full_data[4096..8192]);
         assert_eq!(seen_ranges.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_warmup_connections_safe_outside_tokio_runtime() {
+        let server = MockServer::start().await;
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
+        let proxy = Arc::new(MediaProxy::start(client, std::env::temp_dir()).await.unwrap());
+        let proxy_thread = proxy.clone();
+        let handle = std::thread::spawn(move || {
+            proxy_thread.warmup_connections();
+        });
+        assert!(handle.join().is_ok());
     }
 }
