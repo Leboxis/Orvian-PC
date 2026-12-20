@@ -45,6 +45,10 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     set({ status: 'checking', error: null });
     try {
       const update = await check();
+      if (get().status !== 'checking') {
+        if (update) void update.close().catch(() => {});
+        return;
+      }
       const prev = pendingUpdate;
       if (update) {
         pendingUpdate = update;
@@ -87,7 +91,14 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
   installAndRestart: async () => {
     const cur = get().status;
-    if (!pendingUpdate || cur === 'downloading' || cur === 'installing') return;
+    if (
+      !pendingUpdate ||
+      cur === 'checking' ||
+      cur === 'downloading' ||
+      cur === 'installing'
+    ) {
+      return;
+    }
     const update = pendingUpdate;
     set({ status: 'downloading', progress: 0, error: null, dismissed: false });
 

@@ -84,7 +84,9 @@ impl HeadCache {
             self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
         }
         self.total_bytes = self.total_bytes.saturating_add(entry.bytes.len());
-        self.map.put(file_id, entry);
+        if let Some((_, evicted)) = self.map.push(file_id, entry) {
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.bytes.len());
+        }
     }
 
     fn is_fresh(&mut self, file_id: u64) -> bool {
@@ -513,8 +515,25 @@ impl MediaProxy {
         let Some(total_size) = total_size else {
             return;
         };
-        let Ok(Ok(body)) = tokio::time::timeout(Duration::from_secs(10), resp.bytes()).await else {
+        if status == reqwest::StatusCode::OK && total_size > HEAD_CACHE_CHUNK_BYTES as u64 {
             return;
+        }
+        let body = match tokio::time::timeout(Duration::from_secs(10), async {
+            let mut stream = resp.bytes_stream();
+            let mut buf = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.ok()?;
+                if buf.len().saturating_add(chunk.len()) > HEAD_CACHE_CHUNK_BYTES {
+                    return None;
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Some(Bytes::from(buf))
+        })
+        .await
+        {
+            Ok(Some(bytes)) => bytes,
+            _ => return,
         };
         if !body.is_empty() && body.len() <= HEAD_CACHE_CHUNK_BYTES {
             self.state
@@ -1213,7 +1232,10 @@ async fn handle_media(
                         .await
                     {
                         if tail_resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
-                            || tail_resp.status() == reqwest::StatusCode::OK
+                            && matches!(
+                                parse_content_range_bounds(tail_resp.headers()),
+                                Some((start, _, _)) if start == cached_len
+                            )
                         {
                             let head_stream = futures_util::stream::once(async move {
                                 Ok::<Bytes, reqwest::Error>(head_slice)
@@ -1694,5 +1716,179 @@ mod tests {
             proxy_thread.warmup_connections();
         });
         assert!(handle.join().is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_proxy_head_cache_does_not_chain_on_200_ok_or_wrong_content_range() {
+        let server = MockServer::start().await;
+        let full_data: Vec<u8> = (0u8..100).collect();
+
+        // File 2041: tail request returns 200 OK with full file from byte 0.
+        let full_2041 = full_data.clone();
+        Mock::given(method("GET"))
+            .and(path("/2/drive/871043/files/2041/download"))
+            .and(header("authorization", "Bearer secret-tok"))
+            .respond_with(move |req: &wiremock::Request| {
+                let range = req.headers.get("range").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if range.starts_with("bytes=0-524287") {
+                    return ResponseTemplate::new(206)
+                        .insert_header("content-type", "video/mp4")
+                        .insert_header("content-range", "bytes 0-39/100")
+                        .insert_header("accept-ranges", "bytes")
+                        .set_body_bytes(full_2041[0..40].to_vec());
+                }
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "video/mp4")
+                    .set_body_bytes(full_2041.clone())
+            })
+            .mount(&server)
+            .await;
+
+        // File 2042: tail request returns 206 with mismatched Content-Range start (0 instead of 40).
+        let full_2042 = full_data.clone();
+        Mock::given(method("GET"))
+            .and(path("/2/drive/871043/files/2042/download"))
+            .and(header("authorization", "Bearer secret-tok"))
+            .respond_with(move |req: &wiremock::Request| {
+                let range = req.headers.get("range").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if range.starts_with("bytes=0-524287") {
+                    return ResponseTemplate::new(206)
+                        .insert_header("content-type", "video/mp4")
+                        .insert_header("content-range", "bytes 0-39/100")
+                        .insert_header("accept-ranges", "bytes")
+                        .set_body_bytes(full_2042[0..40].to_vec());
+                }
+                if range == "bytes=40-99" {
+                    return ResponseTemplate::new(206)
+                        .insert_header("content-type", "video/mp4")
+                        .insert_header("content-range", "bytes 0-99/100")
+                        .insert_header("accept-ranges", "bytes")
+                        .set_body_bytes(full_2042.clone());
+                }
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "video/mp4")
+                    .set_body_bytes(full_2042.clone())
+            })
+            .mount(&server)
+            .await;
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
+        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
+        let http = reqwest::Client::new();
+
+        proxy.prewarm_video(2041).await;
+        let r1 = http
+            .get(proxy.url_for_file(2041, "download"))
+            .header("Range", "bytes=0-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status().as_u16(), 200);
+        let b1 = r1.bytes().await.unwrap();
+        assert_eq!(b1.as_ref(), full_data.as_slice());
+
+        proxy.prewarm_video(2042).await;
+        let r2 = http
+            .get(proxy.url_for_file(2042, "download"))
+            .header("Range", "bytes=0-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r2.status().as_u16(), 200);
+        let b2 = r2.bytes().await.unwrap();
+        assert_eq!(b2.as_ref(), full_data.as_slice());
+    }
+
+    #[test]
+    fn test_head_cache_capacity_eviction_does_not_leak_total_bytes() {
+        let mut cache = HeadCache::new();
+        let entry_size = 200 * 1024;
+        let shared = Bytes::from(vec![0xABu8; entry_size]);
+
+        for file_id in 0..200u64 {
+            cache.insert(
+                file_id,
+                HeadCacheEntry {
+                    bytes: shared.clone(),
+                    total_size: entry_size as u64,
+                    content_type: "video/mp4".to_string(),
+                    created_at: Instant::now(),
+                },
+            );
+        }
+
+        assert_eq!(cache.map.len(), 128);
+        assert_eq!(cache.total_bytes, 128 * entry_size);
+    }
+
+    #[tokio::test]
+    async fn test_prewarm_video_skips_oversized_200_ok_and_bounds_stream() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut req_buf = [0u8; 4096];
+                    let n = socket.read(&mut req_buf).await.unwrap_or(0);
+                    let req_text = String::from_utf8_lossy(&req_buf[..n]);
+                    if req_text.contains("/files/333/download") {
+                        let resp = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 2097152\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.write_all(&vec![1u8; 16 * 1024]).await;
+                        tokio::time::sleep(Duration::from_secs(12)).await;
+                    } else if req_text.contains("/files/334/download") {
+                        let resp = "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes 0-524287/2097152\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let chunk = vec![2u8; 32 * 1024];
+                        let chunk_hdr = format!("{:x}\r\n", chunk.len());
+                        // Send 17 * 32 KiB = 544 KiB (> HEAD_CACHE_CHUNK_BYTES = 512 KiB), then stall.
+                        for _ in 0..17 {
+                            if socket.write_all(chunk_hdr.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            if socket.write_all(&chunk).await.is_err() {
+                                return;
+                            }
+                            if socket.write_all(b"\r\n").await.is_err() {
+                                return;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_secs(12)).await;
+                    }
+                });
+            }
+        });
+
+        let base_url = format!("http://{addr}");
+        let client = Arc::new(KDriveClient::new(base_url, Some("secret-tok".into())).unwrap());
+        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
+
+        let res_200 = tokio::time::timeout(Duration::from_secs(2), proxy.prewarm_video(333)).await;
+        assert!(
+            res_200.is_ok(),
+            "prewarm_video must reject oversized 200 OK immediately without reading body"
+        );
+        assert!(
+            !proxy.state.head_cache.lock().unwrap().is_fresh(333),
+            "oversized 200 OK must not be cached"
+        );
+
+        let res_206 = tokio::time::timeout(Duration::from_secs(2), proxy.prewarm_video(334)).await;
+        assert!(
+            res_206.is_ok(),
+            "prewarm_video must stop reading oversized stream immediately"
+        );
+        assert!(
+            !proxy.state.head_cache.lock().unwrap().is_fresh(334),
+            "oversized 206 stream must not be cached"
+        );
+
+        server_task.abort();
     }
 }

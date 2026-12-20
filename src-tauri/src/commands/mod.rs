@@ -199,7 +199,7 @@ async fn fetch_remaining_directory_pages(
         cursor = page.cursor;
         has_more = page.has_more;
     }
-    Ok(PagedFiles::from_page(all, cursor, has_more))
+    Ok(PagedFiles::from_page(all, cursor, has_more, None))
 }
 
 async fn fetch_all_directory_pages(
@@ -237,7 +237,7 @@ pub async fn get_cached_folder(
     }
     let next_cursor = state.db.get_directory_cursor(dir_id, &order_by, &order_dir)?;
     let has_more = next_cursor.is_some();
-    Ok(Some(PagedFiles::from_page(files, next_cursor, has_more)))
+    Ok(Some(PagedFiles::from_page(files, next_cursor, has_more, None)))
 }
 
 #[tauri::command]
@@ -251,6 +251,14 @@ pub async fn get_cached_special_view(
         (v, _) => v.to_string(),
     };
     state.db.get_cached_special_view(&key)
+}
+
+fn should_emit_folder_updated(
+    cached: &[FileItem],
+    normalized: &[FileItem],
+    complete: bool,
+) -> bool {
+    (complete || normalized.len() >= cached.len()) && normalized != cached
 }
 
 #[tauri::command]
@@ -309,9 +317,7 @@ pub async fn list_folder(
                         let normalized = db
                             .get_directory_files(dir_id, &ob, desc)
                             .unwrap_or(fresh.files);
-                        if normalized.len() >= cached_snapshot.len()
-                            && normalized != cached_snapshot
-                        {
+                        if should_emit_folder_updated(&cached_snapshot, &normalized, complete) {
                             let _ = app_bg.emit("folder-updated", dir_id);
                         }
                     }
@@ -323,7 +329,7 @@ pub async fn list_folder(
             });
             let next_cursor = state.db.get_directory_cursor(dir_id, &order_by, &order_dir)?;
             let has_more = next_cursor.is_some();
-            let mut res = PagedFiles::from_page(cached.clone(), next_cursor, has_more);
+            let mut res = PagedFiles::from_page(cached.clone(), next_cursor, has_more, None);
             let key = format!("drive:{dir_id}");
             if let Some((idx_items, complete)) = state.client.get_cached_view_index(&key) {
                 res.total_count = Some(idx_items.len());
@@ -704,6 +710,11 @@ pub async fn empty_trash(
     Ok(())
 }
 
+fn invalidate_after_cancel(db: &orvian_core::cache::db::CacheDb) {
+    let _ = db.invalidate_all_directories();
+    let _ = db.invalidate_special_views();
+}
+
 #[tauri::command]
 pub async fn cancel_actions(
     app: AppHandle,
@@ -714,7 +725,7 @@ pub async fn cancel_actions(
         return Ok(());
     }
     handle_auth_err(&app, state.client.cancel_actions(&cancel_ids).await)?;
-    let _ = state.db.invalidate_special_views();
+    invalidate_after_cancel(&state.db);
     Ok(())
 }
 
@@ -1567,6 +1578,10 @@ fn is_blocked_executable_extension(path: &std::path::Path) -> bool {
     )
 }
 
+fn map_open_path_result<E: std::fmt::Display>(res: Result<(), E>) -> Result<(), AppError> {
+    res.map_err(|e| AppError::Io(format!("Failed to open downloaded file: {e}")))
+}
+
 #[tauri::command]
 pub async fn download_and_open(
     app: AppHandle,
@@ -1598,7 +1613,9 @@ pub async fn download_and_open(
         ));
     }
     let path_str = saved.to_string_lossy().to_string();
-    let _ = tauri_plugin_opener::OpenerExt::opener(&app).open_path(&path_str, None::<&str>);
+    map_open_path_result(
+        tauri_plugin_opener::OpenerExt::opener(&app).open_path(&path_str, None::<&str>),
+    )?;
     Ok(path_str)
 }
 
@@ -1817,5 +1834,96 @@ pub async fn clear_thumb_cache(state: State<'_, AppState>) -> Result<u64, AppErr
     tokio::task::spawn_blocking(move || thumbs.clear())
         .await
         .map_err(|e| AppError::Io(e.to_string()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orvian_core::cache::db::CacheDb;
+
+    fn sample_file(id: u64, name: &str, parent_id: u64) -> FileItem {
+        FileItem {
+            id,
+            name: name.into(),
+            sorted_name: Some(name.to_lowercase()),
+            path: None,
+            kind: "file".into(),
+            parent_id: Some(parent_id),
+            size: Some(128),
+            added_at: Some(1),
+            created_at: Some(1),
+            last_modified_at: Some(1),
+            has_thumbnail: false,
+            supported_by: vec![],
+            mime_type: None,
+            extension_type: None,
+            is_favorite: false,
+            color: None,
+            categories: vec![],
+            etag: None,
+            hash: None,
+        }
+    }
+
+    #[test]
+    fn test_invalidate_after_cancel_clears_dirs_and_special_views_but_keeps_prefs() {
+        let db = CacheDb::open_in_memory().unwrap();
+        let mut prefs = UserPreferences::default();
+        prefs.card_width = 260;
+        db.save_preferences(&prefs).unwrap();
+        let spaces = vec![PinnedSpace {
+            folder_id: 42,
+            label: "Work".into(),
+            color: "#389BFF".into(),
+            sort_order: 0,
+        }];
+        db.save_pinned_spaces(&spaces).unwrap();
+
+        let items = vec![sample_file(1, "doc.txt", 10)];
+        db.upsert_directory_files(10, &items, true).unwrap();
+        db.set_directory_cursor(10, "name", "asc", Some("cur-10"))
+            .unwrap();
+        let page = PagedFiles::from_page(items, None, false, None);
+        db.set_cached_special_view("favorites", &page).unwrap();
+
+        invalidate_after_cancel(&db);
+
+        assert!(db.get_cached_special_view("favorites").unwrap().is_none());
+        assert!(db.get_directory_files(10, "default", false).unwrap().is_empty());
+        assert_eq!(db.get_directory_cursor(10, "name", "asc").unwrap(), None);
+        assert_eq!(db.get_preferences().unwrap().card_width, 260);
+        assert_eq!(db.get_pinned_spaces().unwrap(), spaces);
+    }
+
+    #[test]
+    fn test_should_emit_folder_updated_when_complete_and_items_removed() {
+        let a = sample_file(1, "a.txt", 10);
+        let b = sample_file(2, "b.txt", 10);
+        let cached = vec![a.clone(), b];
+        let normalized_shrunk = vec![a.clone()];
+
+        // When complete == true and items were deleted/moved out, UI must update.
+        assert!(should_emit_folder_updated(&cached, &normalized_shrunk, true));
+        // When complete == false (partial fetch), don't shrink yet.
+        assert!(!should_emit_folder_updated(&cached, &normalized_shrunk, false));
+        // Unchanged snapshot must not emit.
+        assert!(!should_emit_folder_updated(&cached, &cached, true));
+        // Growth / replacement must emit.
+        let mut modified = cached.clone();
+        modified[0] = sample_file(3, "c.txt", 10);
+        assert!(should_emit_folder_updated(&cached, &modified, false));
+    }
+
+    #[test]
+    fn test_map_open_path_result_propagates_error() {
+        assert!(map_open_path_result::<&str>(Ok(())).is_ok());
+        let err = map_open_path_result(Err("no associated application")).unwrap_err();
+        match err {
+            AppError::Io(msg) => {
+                assert_eq!(msg, "Failed to open downloaded file: no associated application");
+            }
+            other => panic!("expected AppError::Io, got {other:?}"),
+        }
+    }
 }
 

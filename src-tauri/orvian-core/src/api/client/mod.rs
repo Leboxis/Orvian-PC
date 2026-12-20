@@ -59,10 +59,9 @@ fn is_media_file(item: &FileItem) -> bool {
     }
     let ext = item
         .name
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
     matches!(
         ext.as_str(),
         "png"
@@ -157,14 +156,20 @@ enum InflightIndexErr {
 type InflightIndexRx =
     tokio::sync::watch::Receiver<Option<Result<(Arc<Vec<FileItem>>, bool), InflightIndexErr>>>;
 
+struct InflightEntry {
+    id: u64,
+    rx: InflightIndexRx,
+}
+
 pub struct KDriveClient {
     base_url: String,
     http: Client,
     token: RwLock<Option<String>>,
     preferred_page_limit: AtomicU32,
     view_index_gen: std::sync::atomic::AtomicU64,
+    next_inflight_id: std::sync::atomic::AtomicU64,
     view_index_cache: std::sync::Mutex<HashMap<String, (Instant, bool, Arc<Vec<FileItem>>)>>,
-    inflight_view_index: std::sync::Mutex<HashMap<String, InflightIndexRx>>,
+    inflight_view_index: std::sync::Mutex<HashMap<String, InflightEntry>>,
 }
 
 const URL_PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
@@ -193,6 +198,7 @@ impl KDriveClient {
             token: RwLock::new(token),
             preferred_page_limit: AtomicU32::new(1000),
             view_index_gen: std::sync::atomic::AtomicU64::new(0),
+            next_inflight_id: std::sync::atomic::AtomicU64::new(1),
             view_index_cache: std::sync::Mutex::new(HashMap::new()),
             inflight_view_index: std::sync::Mutex::new(HashMap::new()),
         })
@@ -420,7 +426,7 @@ impl KDriveClient {
             match self.parse_envelope::<Vec<FileItem>>(resp).await {
                 Ok((mut files, next_cursor, has_more)) => {
                     normalize_items(&mut files);
-                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more, cursor));
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
@@ -456,7 +462,7 @@ impl KDriveClient {
         let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
             self.parse_envelope(resp).await?;
         normalize_items(&mut files);
-        Ok(PagedFiles::from_page(files, next_cursor, has_more))
+        Ok(PagedFiles::from_page(files, next_cursor, has_more, cursor))
     }
 
     pub async fn list_directory_for_cleanup(
@@ -485,7 +491,7 @@ impl KDriveClient {
         let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
             self.parse_envelope(resp).await?;
         normalize_items(&mut files);
-        Ok(PagedFiles::from_page(files, next_cursor, has_more))
+        Ok(PagedFiles::from_page(files, next_cursor, has_more, cursor))
     }
 
     pub async fn get_file(&self, file_id: u64) -> Result<FileItem, AppError> {
@@ -540,7 +546,7 @@ impl KDriveClient {
                         }
                     }
                     normalize_items(&mut files);
-                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more, cursor));
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
@@ -610,9 +616,6 @@ impl KDriveClient {
                             file.created_at = entry.created_at;
                         }
                         out.push(file);
-                        if out.len() >= capped {
-                            break;
-                        }
                     }
 
                     if out.len() >= capped || !has_more || cur.is_none() {
@@ -621,7 +624,7 @@ impl KDriveClient {
                 }
 
                 normalize_items(&mut out);
-                Ok::<PagedFiles, AppError>(PagedFiles::from_page(out, cur, has_more))
+                Ok::<PagedFiles, AppError>(PagedFiles::from_page(out, cur, has_more, cursor))
             }
             .await;
 
@@ -656,6 +659,7 @@ impl KDriveClient {
                 files,
                 next_cur.map(|c| format!("lm:{c}")),
                 has_more,
+                cursor,
             ))
         }
         .await;
@@ -668,7 +672,7 @@ impl KDriveClient {
                 if failures == attempts {
                     Err(last_err.unwrap_or(e))
                 } else {
-                    Ok(PagedFiles::from_page(Vec::new(), None, false))
+                    Ok(PagedFiles::from_page(Vec::new(), None, false, cursor))
                 }
             }
         }
@@ -690,6 +694,7 @@ impl KDriveClient {
             .send()
             .await?;
         let (cat, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(cat)
     }
 
@@ -715,6 +720,7 @@ impl KDriveClient {
             .send()
             .await?;
         let (cat, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(cat)
     }
 
@@ -727,6 +733,7 @@ impl KDriveClient {
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
@@ -756,7 +763,7 @@ impl KDriveClient {
         types: Option<&[String]>,
     ) -> Result<PagedFiles, AppError> {
         if category_ids.is_empty() {
-            return Ok(PagedFiles::from_page(Vec::new(), None, false));
+            return Ok(PagedFiles::from_page(Vec::new(), None, false, None));
         }
         if category_ids.len() == 1 && types.map(|t| t.is_empty()).unwrap_or(true) {
             return self
@@ -788,7 +795,7 @@ impl KDriveClient {
             match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
                 Ok((mut files, next_cursor, has_more)) => {
                     normalize_items(&mut files);
-                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more, cursor));
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
@@ -801,12 +808,14 @@ impl KDriveClient {
     }
 
     pub async fn empty_trash(&self) -> Result<bool, AppError> {
-        self.invalidate_shuffle_cache();
         let resp = self
             .authed(Method::DELETE, &format!("/2/drive/{DRIVE_ID}/trash"))?
             .send()
             .await?;
         let (ok, _, _) = self.parse_envelope(resp).await?;
+        if ok {
+            self.invalidate_shuffle_cache();
+        }
         Ok(ok)
     }
 
@@ -853,7 +862,7 @@ impl KDriveClient {
             match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
                 Ok((mut files, next_cursor, has_more)) => {
                     normalize_items(&mut files);
-                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more, cursor));
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
@@ -917,6 +926,7 @@ impl KDriveClient {
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
@@ -980,7 +990,7 @@ impl KDriveClient {
             match self.parse_envelope::<Vec<FileItem>>(req.send().await?).await {
                 Ok((mut files, next_cursor, has_more)) => {
                     normalize_items(&mut files);
-                    return Ok(PagedFiles::from_page(files, next_cursor, has_more));
+                    return Ok(PagedFiles::from_page(files, next_cursor, has_more, cursor));
                 }
                 Err(AppError::Api {
                     status: 400 | 422, ..
@@ -1186,6 +1196,9 @@ impl KDriveClient {
         if let Ok(mut guard) = self.view_index_cache.lock() {
             guard.clear();
         }
+        if let Ok(mut guard) = self.inflight_view_index.lock() {
+            guard.clear();
+        }
     }
 
     pub fn seed_view_index(&self, key: &str, files: Vec<FileItem>, complete: bool) {
@@ -1332,34 +1345,46 @@ impl KDriveClient {
     ) -> Result<(Arc<Vec<FileItem>>, bool, u64), AppError> {
         let started = Instant::now();
         let cache_key = q.cache_key();
+        let mut force_next = force_refresh;
 
-        if !force_refresh {
-            if let Some((items, complete)) = self.get_cached_view_index(&cache_key) {
-                return Ok((items, complete, started.elapsed().as_millis() as u64));
-            }
-        }
-
-        let (existing_rx, tx_opt) = {
-            let mut guard = self
-                .inflight_view_index
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if !force_refresh {
-                if let Some(rx) = guard.get(&cache_key).cloned() {
-                    (Some(rx), None)
-                } else {
-                    let (tx, rx) = tokio::sync::watch::channel(None);
-                    guard.insert(cache_key.clone(), rx);
-                    (None, Some(tx))
+        loop {
+            if !force_next {
+                if let Some((items, complete)) = self.get_cached_view_index(&cache_key) {
+                    return Ok((items, complete, started.elapsed().as_millis() as u64));
                 }
-            } else {
-                let (tx, rx) = tokio::sync::watch::channel(None);
-                guard.insert(cache_key.clone(), rx);
-                (None, Some(tx))
             }
-        };
 
-        if let Some(mut rx) = existing_rx {
+            let (existing_rx, leader_opt) = {
+                let mut guard = self
+                    .inflight_view_index
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !force_next {
+                    if let Some(entry) = guard.get(&cache_key) {
+                        (Some(entry.rx.clone()), None)
+                    } else {
+                        let start_gen = self.view_index_gen.load(Ordering::Acquire);
+                        let id = self.next_inflight_id.fetch_add(1, Ordering::Relaxed);
+                        let (tx, rx) = tokio::sync::watch::channel(None);
+                        guard.insert(cache_key.clone(), InflightEntry { id, rx });
+                        (None, Some((id, start_gen, tx)))
+                    }
+                } else {
+                    let start_gen = self.view_index_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                    let id = self.next_inflight_id.fetch_add(1, Ordering::Relaxed);
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    guard.insert(cache_key.clone(), InflightEntry { id, rx });
+                    (None, Some((id, start_gen, tx)))
+                }
+            };
+
+            if let Some((id, start_gen, tx)) = leader_opt {
+                return self
+                    .run_view_index_leader(q, seed, cache_key, id, start_gen, tx, started)
+                    .await;
+            }
+
+            let mut rx = existing_rx.expect("waiter watch receiver present");
             loop {
                 if let Some(res) = rx.borrow().clone() {
                     return res
@@ -1375,53 +1400,43 @@ impl KDriveClient {
                     break;
                 }
             }
-            if let Some((items, complete)) = self.get_cached_view_index(&cache_key) {
-                return Ok((items, complete, started.elapsed().as_millis() as u64));
-            }
-            // Leader cancelled; recurse once via direct fetch below
-            let (tx, rx_new) = tokio::sync::watch::channel(None);
-            self.inflight_view_index
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(cache_key.clone(), rx_new);
-            return self
-                .run_view_index_leader(q, seed, cache_key, tx, started)
-                .await;
+            // Leader was cancelled or invalidated; re-arbitrate leadership under mutex.
+            force_next = false;
         }
-
-        let tx = tx_opt.expect("leader watch sender present");
-        self.run_view_index_leader(q, seed, cache_key, tx, started)
-            .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_view_index_leader(
         &self,
         q: &ViewIndexQuery,
         seed: Option<(Vec<FileItem>, Option<String>)>,
         cache_key: String,
+        leader_id: u64,
+        start_gen: u64,
         tx: tokio::sync::watch::Sender<
             Option<Result<(Arc<Vec<FileItem>>, bool), InflightIndexErr>>,
         >,
         started: Instant,
     ) -> Result<(Arc<Vec<FileItem>>, bool, u64), AppError> {
         struct InflightViewGuard<'a> {
-            map: &'a std::sync::Mutex<HashMap<String, InflightIndexRx>>,
+            map: &'a std::sync::Mutex<HashMap<String, InflightEntry>>,
             key: String,
+            id: u64,
         }
         impl Drop for InflightViewGuard<'_> {
             fn drop(&mut self) {
-                self.map
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&self.key);
+                let mut guard = self.map.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.get(&self.key).is_some_and(|e| e.id == self.id) {
+                    guard.remove(&self.key);
+                }
             }
         }
         let _guard = InflightViewGuard {
             map: &self.inflight_view_index,
             key: cache_key.clone(),
+            id: leader_id,
         };
 
-        let start_gen = self.view_index_gen.load(Ordering::Acquire);
         let initial_limit = self.preferred_page_limit.load(Ordering::Relaxed);
         let fetch_res = match self
             .fetch_view_index_pages(q, seed.clone(), initial_limit)
@@ -1442,8 +1457,8 @@ impl KDriveClient {
         match fetch_res {
             Ok((files, complete)) => {
                 let shared = Arc::new(files);
-                if self.view_index_gen.load(Ordering::Acquire) == start_gen {
-                    if let Ok(mut guard) = self.view_index_cache.lock() {
+                if let Ok(mut guard) = self.view_index_cache.lock() {
+                    if self.view_index_gen.load(Ordering::Acquire) == start_gen {
                         let now = Instant::now();
                         guard
                             .retain(|_, (ts, _, _)| now.duration_since(*ts) < VIEW_INDEX_CACHE_TTL);
@@ -1458,17 +1473,19 @@ impl KDriveClient {
                             }
                         }
                         guard.insert(cache_key, (now, complete, Arc::clone(&shared)));
+                        let _ = tx.send(Some(Ok((Arc::clone(&shared), complete))));
                     }
                 }
-                let _ = tx.send(Some(Ok((Arc::clone(&shared), complete))));
                 Ok((shared, complete, started.elapsed().as_millis() as u64))
             }
             Err(e) => {
-                let err_payload = match &e {
-                    AppError::AuthRequired => InflightIndexErr::AuthRequired,
-                    _ => InflightIndexErr::Other(e.to_string()),
-                };
-                let _ = tx.send(Some(Err(err_payload)));
+                if self.view_index_gen.load(Ordering::Acquire) == start_gen {
+                    let err_payload = match &e {
+                        AppError::AuthRequired => InflightIndexErr::AuthRequired,
+                        _ => InflightIndexErr::Other(e.to_string()),
+                    };
+                    let _ = tx.send(Some(Err(err_payload)));
+                }
                 Err(e)
             }
         }

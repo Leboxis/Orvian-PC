@@ -16,9 +16,11 @@ import {
 import {
   activeCacheKey,
   cacheView,
+  clearMemoryCache,
   DEFAULT_ROOT_STORAGE_KEY,
   FAVORITES_INITIAL_LIMIT,
   FAVORITES_MORE_LIMIT,
+  getCacheGeneration,
   inflightPrefetches,
   inflightSpecialPrefetches,
   invalidateMemoryKeys,
@@ -290,19 +292,20 @@ async function resolveGlobalLocalSort(reqSeq: number): Promise<void> {
     if (!isLocalOnlySort(latest.view, latest.sortBy, latest.activeCategoryIds)) return;
     if (res.key !== null && latest.totalCountKey !== res.key) return;
     if (res.items.length === 0) return;
+    const baseItems = applySearchQueryFilter(res.items, latest);
     const filtered = applyClientFilters(res.items, latest);
     if (!res.complete) {
       useDriveStore.setState({
-        totalCount: res.key === null ? filtered.length : res.items.length,
+        totalCount: res.key === null ? baseItems.length : res.items.length,
         totalCountComplete: false,
         filteredTotalCount: hasActiveClientFilter(latest) ? filtered.length : null,
       });
       return;
     }
-    const sorted = sortItems(filtered, latest.sortBy, latest.sortDir);
+    const sorted = sortItems(baseItems, latest.sortBy, latest.sortDir);
     useDriveStore.setState({
       items: sorted,
-      totalCount: res.key === null ? filtered.length : res.items.length,
+      totalCount: res.key === null ? baseItems.length : res.items.length,
       totalCountComplete: true,
       filteredTotalCount: hasActiveClientFilter(latest) ? filtered.length : null,
       hasMore: false,
@@ -313,15 +316,17 @@ async function resolveGlobalLocalSort(reqSeq: number): Promise<void> {
   }
 }
 
+function applySearchQueryFilter(list: FileItem[], s: DriveState): FileItem[] {
+  if (s.view !== 'search' || !s.searchQuery.trim()) return list;
+  const parsed = parseSearchQuery(s.searchQuery);
+  const strict = needsStrictSearchMatch(parsed, s.searchClientMatch);
+  return list.filter((f) =>
+    strict ? matchesSearchQuery(f.name, parsed) : matchesExcludesAndExtensions(f.name, parsed),
+  );
+}
+
 function applyClientFilters(list: FileItem[], s: DriveState): FileItem[] {
-  let out = list;
-  if (s.view === 'search' && s.searchQuery.trim()) {
-    const parsed = parseSearchQuery(s.searchQuery);
-    const strict = needsStrictSearchMatch(parsed, s.searchClientMatch);
-    out = out.filter((f) =>
-      strict ? matchesSearchQuery(f.name, parsed) : matchesExcludesAndExtensions(f.name, parsed),
-    );
-  }
+  const out = applySearchQueryFilter(list, s);
   const parsedLocal =
     s.view !== 'search' && s.localFilter.trim() ? parseSearchQuery(s.localFilter) : null;
   const hasType = s.fileTypeFilter !== 'all';
@@ -446,9 +451,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     }
     viewRequestSeq += 1;
     isPaginated = false;
-    memoryViewCache.clear();
-    inflightPrefetches.clear();
-    inflightSpecialPrefetches.clear();
+    clearMemoryCache();
     batchUploadPaths.clear();
     pendingOrientations.clear();
     pendingVideoMeta.clear();
@@ -497,13 +500,23 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       totalCountKey: null,
       filteredTotalCount: null,
       error: null,
+      fileTypeFilter: 'all',
+      videoOrientationFilter: 'all',
+      videoQualityFilter: 'all',
       selectedIds: new Set(),
       selectAllMode: false,
       excludedIds: new Set(),
       resolvingSelection: false,
       focusedId: null,
+      revealItemId: null,
       localFilter: '',
       searchQuery: '',
+      searchApiQuery: '',
+      searchClientMatch: false,
+      searchScope: 'all',
+      searchDirectoryId: null,
+      searchDirectoryName: null,
+      searchOrigin: null,
       quickLookId: null,
       quickLookAdHoc: null,
       videoOrientations: {},
@@ -613,13 +626,16 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   prefetchFolder: (dirId) => {
+    if (!get().authenticated) return;
     const { sortBy, sortDir } = get();
     const key = `folder:${dirId}:${sortBy}:${sortDir}`;
     if (memoryViewCache.has(key) || inflightPrefetches.has(key)) return;
+    const cacheGen = getCacheGeneration();
     inflightPrefetches.add(key);
     void api
       .listFolder(dirId, sortBy, sortDir, false)
       .then((page) => {
+        if (!get().authenticated || cacheGen !== getCacheGeneration()) return;
         if (page?.files) {
           cacheView(key, {
             files: page.files,
@@ -637,11 +653,14 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   prefetchCommonViews: () => {
+    if (!get().authenticated) return;
     const prefetchSpecial = (key: string, apiView: string, limit: number | null) => {
       if (memoryViewCache.has(key) || inflightSpecialPrefetches.has(key)) return;
+      const cacheGen = getCacheGeneration();
       const promise = api
         .listSpecialView(apiView, null, null, limit, false)
         .then((page) => {
+          if (!get().authenticated || cacheGen !== getCacheGeneration()) return null;
           if (page?.files) {
             const files = apiView === 'recents' ? page.files.slice(0, 24) : page.files;
             cacheView(key, {
@@ -772,20 +791,23 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       }
       return;
     }
+    const cacheGen = getCacheGeneration();
     try {
       const page = await api.listFolder(dirId, sortBy, sortDir, forceRefresh);
+      if (reqSeq !== viewRequestSeq) return;
       const files = page?.files ?? [];
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const totalCount = page?.total_count ?? (!hasMore ? files.length : null);
       const totalComplete = page?.total_complete ?? !hasMore;
-      cacheView(cacheKey, {
-        files,
-        cursor: page?.cursor ?? null,
-        hasMore,
-        totalCount,
-        totalComplete,
-      });
-      if (reqSeq !== viewRequestSeq) return;
+      if (get().authenticated && cacheGen === getCacheGeneration()) {
+        cacheView(cacheKey, {
+          files,
+          cursor: page?.cursor ?? null,
+          hasMore,
+          totalCount,
+          totalComplete,
+        });
+      }
       const latest = get();
       if (latest.view === 'drive' && latest.breadcrumbs.at(-1)?.id === dirId) {
         set({
@@ -905,6 +927,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       }
       return;
     }
+    const cacheGen = getCacheGeneration();
     try {
       const apiView = view === 'categories' ? 'category' : view;
       const limit =
@@ -921,6 +944,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           sortBy !== 'default' ? sortBy : null,
           sortBy !== 'default' ? sortDir : null,
         ));
+      if (reqSeq !== viewRequestSeq) return;
       const raw = view === 'recents' ? (page?.files ?? []).slice(0, 24) : (page?.files ?? []);
       const files = view === 'recents' ? sortItems(raw, sortBy, sortDir) : raw;
       const hasMore = Boolean(page?.has_more && page?.cursor);
@@ -931,8 +955,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           : (page?.total_count ?? (!hasMore ? files.length : (catHint ?? trashHint)));
       const totalComplete =
         view === 'recents' ? false : Boolean(page?.total_complete ?? !hasMore);
-      cacheView(cacheKey, { files, cursor: nextCursor, hasMore, totalCount, totalComplete });
-      if (reqSeq !== viewRequestSeq) return;
+      if (get().authenticated && cacheGen === getCacheGeneration()) {
+        cacheView(cacheKey, { files, cursor: nextCursor, hasMore, totalCount, totalComplete });
+      }
       const latest = get();
       if (latest.view === view && latest.activeCategoryId === categoryId) {
         const keepHigherTotal =
@@ -1004,16 +1029,19 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       localFilter: '',
     });
     if (isFresh) return;
+    const cacheGen = getCacheGeneration();
     try {
       const types = apiTypesForFilter(fileTypeFilter, videoOrientationFilter, videoQualityFilter);
       const page = await api.listCrossCategoryFiles(unique, null, 1000, types);
+      if (reqSeq !== viewRequestSeq) return;
       const files = sortItems(page?.files ?? [], sortBy, sortDir);
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
       const totalCount = page?.total_count ?? (!hasMore ? files.length : null);
       const totalComplete = Boolean(page?.total_complete ?? !hasMore);
-      cacheView(cacheKey, { files, cursor: nextCursor, hasMore, totalCount, totalComplete });
-      if (reqSeq !== viewRequestSeq) return;
+      if (get().authenticated && cacheGen === getCacheGeneration()) {
+        cacheView(cacheKey, { files, cursor: nextCursor, hasMore, totalCount, totalComplete });
+      }
       const latest = get();
       if (
         latest.view === 'categories' &&
@@ -1082,6 +1110,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       localFilter: '',
     });
     if (isFresh) return;
+    const cacheGen = getCacheGeneration();
     try {
       const page = await api.listTrashFolder(
         dirId,
@@ -1090,13 +1119,15 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         sortBy !== 'default' ? sortBy : null,
         sortBy !== 'default' ? sortDir : null,
       );
+      if (reqSeq !== viewRequestSeq) return;
       const files = page?.files ?? [];
       const hasMore = Boolean(page?.has_more && page?.cursor);
       const nextCursor = page?.cursor ?? null;
       const totalCount = page?.total_count ?? (!hasMore ? files.length : null);
       const totalComplete = Boolean(page?.total_complete ?? !hasMore);
-      cacheView(cacheKey, { files, cursor: nextCursor, hasMore, totalCount, totalComplete });
-      if (reqSeq !== viewRequestSeq) return;
+      if (get().authenticated && cacheGen === getCacheGeneration()) {
+        cacheView(cacheKey, { files, cursor: nextCursor, hasMore, totalCount, totalComplete });
+      }
       const latest = get();
       if (latest.view === 'trash' && latest.trashBreadcrumbs.at(-1)?.id === dirId) {
         set({
@@ -1482,9 +1513,11 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           // Root folder in "Dossier actuel" mode: filter root direct items locally.
           if (prev.view === 'search') {
             set({ searchQuery: '', searchOrigin: null, searchDirectoryId: null, searchDirectoryName: null });
+            const expectedSeq = viewRequestSeq + 1;
             await get().openFolder(cur.id, cur.name);
+            if (viewRequestSeq !== expectedSeq) return;
           }
-          set({ localFilter: trimmed });
+          get().setLocalFilter(trimmed);
           return;
         }
       } else {
@@ -1497,12 +1530,16 @@ export const useDriveStore = create<DriveState>((set, get) => ({
             nextSearchOrigin.view === 'categories' &&
             nextSearchOrigin.activeCategoryIds.length > 1
           ) {
+            const expectedSeq = viewRequestSeq + 1;
             await get().openCrossCategories(nextSearchOrigin.activeCategoryIds);
+            if (viewRequestSeq !== expectedSeq) return;
           } else if (nextSearchOrigin.view !== 'drive') {
+            const expectedSeq = viewRequestSeq + 1;
             await get().openSpecialView(nextSearchOrigin.view, nextSearchOrigin.activeCategoryId);
+            if (viewRequestSeq !== expectedSeq) return;
           }
         }
-        set({ localFilter: trimmed });
+        get().setLocalFilter(trimmed);
         return;
       }
     } else if (prev.searchScope !== 'all') {
@@ -1705,9 +1742,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
 
   refreshAfterMutation: async (opts) => {
     if (opts?.fullReset) {
-      memoryViewCache.clear();
-      inflightPrefetches.clear();
-      inflightSpecialPrefetches.clear();
+      clearMemoryCache();
     } else {
       const curDir = get().breadcrumbs.at(-1)?.id;
       const destId = opts?.invalidateFolderId;
@@ -2039,6 +2074,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       videoOrientationFilter: nextOrient,
       videoQualityFilter: nextQuality,
       filteredTotalCount: null,
+      selectedIds: new Set(),
       selectAllMode: false,
       excludedIds: new Set(),
     });
@@ -2060,6 +2096,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           ? 'video'
           : s.fileTypeFilter,
       filteredTotalCount: null,
+      selectedIds: new Set(),
       selectAllMode: false,
       excludedIds: new Set(),
     }));
@@ -2084,6 +2121,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           ? 'video'
           : s.fileTypeFilter,
       filteredTotalCount: null,
+      selectedIds: new Set(),
       selectAllMode: false,
       excludedIds: new Set(),
     }));
@@ -2118,6 +2156,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       videoOrientationFilter: 'all',
       videoQualityFilter: 'all',
       filteredTotalCount: null,
+      selectedIds: new Set(),
       selectAllMode: false,
       excludedIds: new Set(),
     });
@@ -2212,7 +2251,13 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   requestRevealItem: (revealItemId) => set({ revealItemId }),
   clearRevealItem: () => set({ revealItemId: null }),
   setLocalFilter: (localFilter) => {
-    set({ localFilter, filteredTotalCount: null, selectAllMode: false, excludedIds: new Set() });
+    set({
+      localFilter,
+      filteredTotalCount: null,
+      selectedIds: new Set(),
+      selectAllMode: false,
+      excludedIds: new Set(),
+    });
     void get().recomputeFilteredTotal();
   },
   setSearchScope: (searchScope) => {
@@ -2330,7 +2375,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   resolveSelectedItems: async (visibleItems) => {
     const s = get();
     if (!s.selectAllMode) {
-      return s.items.filter((i) => s.selectedIds.has(i.id));
+      return visibleItems.filter((i) => s.selectedIds.has(i.id));
     }
     if (!s.hasMore || s.view === 'recents') {
       return visibleItems.filter((i) => !s.excludedIds.has(i.id));
@@ -2364,32 +2409,40 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   openQuickLook: (quickLookId) => set({ quickLookId, quickLookAdHoc: null }),
 
   openRandomMedia: async () => {
+    const state = get();
     const {
       view,
       breadcrumbs,
+      trashBreadcrumbs,
       rootFolder,
       activeCategoryId,
+      activeCategoryIds,
       searchQuery,
       pickingRandom,
       items,
       hasMore,
       quickLookId,
-    } = get();
+    } = state;
     if (pickingRandom) return;
     if (view === 'categories' && activeCategoryId == null) return;
 
-    if (!hasMore && items.length > 0) {
-      const media = items.filter((i) => {
+    const pickFrom = (candidates: FileItem[]): FileItem | null => {
+      const media = candidates.filter((i) => {
         const t = classifyFileFilterType(i);
         return t === 'image' || t === 'video';
       });
-      const basePool = media.length > 0 ? media : items.filter((i) => i.type !== 'dir');
-      if (basePool.length > 0) {
-        const pool =
-          basePool.length > 1 && quickLookId != null
-            ? basePool.filter((i) => i.id !== quickLookId)
-            : basePool;
-        const picked = pool[Math.floor(Math.random() * pool.length)];
+      const basePool = media.length > 0 ? media : candidates.filter((i) => i.type !== 'dir');
+      if (basePool.length === 0) return null;
+      const pool =
+        basePool.length > 1 && quickLookId != null
+          ? basePool.filter((i) => i.id !== quickLookId)
+          : basePool;
+      return pool[Math.floor(Math.random() * pool.length)] ?? null;
+    };
+
+    if (!hasMore && items.length > 0) {
+      const picked = pickFrom(items);
+      if (picked) {
         set({ quickLookId: picked.id, quickLookAdHoc: picked });
         return;
       }
@@ -2398,15 +2451,30 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     const reqSeq = viewRequestSeq;
     set({ pickingRandom: true });
     try {
-      const apiView = view === 'categories' ? 'category' : view;
-      const dirId = view === 'drive' ? (breadcrumbs.at(-1)?.id ?? rootFolder.id) : null;
-      const picked = await api.pickRandomMedia(
-        apiView,
-        dirId,
-        activeCategoryId,
-        view === 'search' ? searchQuery : null,
-        view === 'search' && get().searchScope !== 'all' ? get().searchScope : null,
-      );
+      let picked: FileItem | null;
+      if (view === 'categories' && activeCategoryIds.length > 1) {
+        const indexed = await fetchViewAllItemsForState(state);
+        picked = indexed ? pickFrom(indexed.items) : null;
+      } else {
+        const searchTarget = view === 'search' ? resolveSearchApiScopeAndDir(state) : null;
+        const trashDirId = trashBreadcrumbs.at(-1)?.id ?? 0;
+        const apiView = view === 'categories' ? 'category' : view;
+        const dirId =
+          view === 'drive'
+            ? (breadcrumbs.at(-1)?.id ?? rootFolder.id)
+            : view === 'trash'
+              ? trashDirId > 0
+                ? trashDirId
+                : null
+              : (searchTarget?.dirId ?? null);
+        picked = await api.pickRandomMedia(
+          apiView,
+          dirId,
+          activeCategoryId,
+          view === 'search' ? searchQuery : null,
+          searchTarget?.apiScope ?? null,
+        );
+      }
       if (picked && reqSeq === viewRequestSeq) {
         set({ quickLookId: picked.id, quickLookAdHoc: picked });
       }

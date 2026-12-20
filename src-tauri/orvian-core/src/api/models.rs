@@ -98,9 +98,23 @@ pub struct PagedFiles {
 }
 
 impl PagedFiles {
-    pub fn from_page(files: Vec<FileItem>, cursor: Option<String>, has_more: bool) -> Self {
-        let total_count = if !has_more { Some(files.len()) } else { None };
-        let total_complete = if !has_more { Some(true) } else { None };
+    pub fn from_page(
+        files: Vec<FileItem>,
+        cursor: Option<String>,
+        has_more: bool,
+        request_cursor: Option<&str>,
+    ) -> Self {
+        let is_complete_single_page = request_cursor.is_none() && !has_more;
+        let total_count = if is_complete_single_page {
+            Some(files.len())
+        } else {
+            None
+        };
+        let total_complete = if is_complete_single_page {
+            Some(true)
+        } else {
+            None
+        };
         Self {
             files,
             cursor,

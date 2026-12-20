@@ -25,7 +25,56 @@ const THUMB_CONCURRENCY: usize = 8;
 const PAGE_LIMIT: u32 = 200;
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(120);
 
-static CLEANUP_CANCEL: AtomicBool = AtomicBool::new(false);
+fn active_cleanup_cancel() -> &'static Mutex<Option<Arc<AtomicBool>>> {
+    static ACTIVE: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(None))
+}
+
+fn begin_cleanup_scan_token(slot: &Mutex<Option<Arc<AtomicBool>>>) -> Arc<AtomicBool> {
+    let mut active = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(prev) = active.as_ref() {
+        prev.store(true, Ordering::SeqCst);
+    }
+    let token = Arc::new(AtomicBool::new(false));
+    *active = Some(Arc::clone(&token));
+    token
+}
+
+fn cancel_active_cleanup_token(slot: &Mutex<Option<Arc<AtomicBool>>>) {
+    let active = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(token) = active.as_ref() {
+        token.store(true, Ordering::SeqCst);
+    }
+}
+
+fn clear_cleanup_scan_token_if_current(
+    slot: &Mutex<Option<Arc<AtomicBool>>>,
+    token: &Arc<AtomicBool>,
+) {
+    let mut active = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if active.as_ref().is_some_and(|t| Arc::ptr_eq(t, token)) {
+        *active = None;
+    }
+}
+
+fn finish_and_cache_cleanup_report(
+    slot: &Mutex<Option<Arc<AtomicBool>>>,
+    cache: &Mutex<Option<CleanupReport>>,
+    token: &Arc<AtomicBool>,
+    report: &CleanupReport,
+) -> bool {
+    let mut active = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let is_current = active.as_ref().is_some_and(|t| Arc::ptr_eq(t, token));
+    if is_current {
+        *active = None;
+    }
+    if is_current && !report.cancelled && !token.load(Ordering::SeqCst) {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(report.clone());
+        return true;
+    }
+    false
+}
 
 fn cleanup_report_cache() -> &'static Mutex<Option<CleanupReport>> {
     static CACHE: OnceLock<Mutex<Option<CleanupReport>>> = OnceLock::new();
@@ -66,7 +115,17 @@ struct DirScanOutcome {
     files: Vec<CleanupFileItem>,
     total_entries: usize,
     failed: bool,
-    auth_error: bool,
+    error: Option<AppError>,
+}
+
+fn take_fatal_dir_error(outcome: &mut DirScanOutcome, cancelled: bool) -> Option<AppError> {
+    if matches!(outcome.error, Some(AppError::AuthRequired)) {
+        return outcome.error.take();
+    }
+    if outcome.task.is_root && outcome.failed && !cancelled {
+        return outcome.error.take();
+    }
+    None
 }
 
 fn join_path(parent: &str, name: &str) -> String {
@@ -87,7 +146,7 @@ pub async fn scan_drive_cleanup(
     min_similarity_pct: Option<u8>,
     on_event: Channel<CleanupScanEvent>,
 ) -> Result<CleanupReport, AppError> {
-    CLEANUP_CANCEL.store(false, Ordering::SeqCst);
+    let cancel_token = begin_cleanup_scan_token(active_cleanup_cancel());
 
     let root_id = root_dir_id.unwrap_or(1);
     let root_label = root_name
@@ -128,7 +187,7 @@ pub async fn scan_drive_cleanup(
     });
 
     loop {
-        if CLEANUP_CANCEL.load(Ordering::Relaxed) {
+        if cancel_token.load(Ordering::Relaxed) {
             cancelled = true;
             join_set.abort_all();
             break;
@@ -146,6 +205,7 @@ pub async fn scan_drive_cleanup(
             };
             let client = state.client.clone();
             let sem = dir_sem.clone();
+            let task_cancel = Arc::clone(&cancel_token);
             join_set.spawn(async move {
                 let _permit = match sem.acquire_owned().await {
                     Ok(p) => p,
@@ -156,7 +216,7 @@ pub async fn scan_drive_cleanup(
                             files: Vec::new(),
                             total_entries: 0,
                             failed: true,
-                            auth_error: false,
+                            error: None,
                         };
                     }
                 };
@@ -167,11 +227,11 @@ pub async fn scan_drive_cleanup(
                 let mut files = Vec::new();
                 let mut total_entries: usize = 0;
                 let mut failed = false;
-                let mut auth_error = false;
+                let mut error: Option<AppError> = None;
                 let mut pages = 0u32;
 
                 loop {
-                    if CLEANUP_CANCEL.load(Ordering::Relaxed) {
+                    if task_cancel.load(Ordering::Relaxed) {
                         failed = true;
                         break;
                     }
@@ -218,13 +278,9 @@ pub async fn scan_drive_cleanup(
                                 break;
                             }
                         }
-                        Err(AppError::AuthRequired) => {
+                        Err(err) => {
                             failed = true;
-                            auth_error = true;
-                            break;
-                        }
-                        Err(_) => {
-                            failed = true;
+                            error = Some(err);
                             break;
                         }
                     }
@@ -236,7 +292,7 @@ pub async fn scan_drive_cleanup(
                     files,
                     total_entries,
                     failed,
-                    auth_error,
+                    error,
                 }
             });
         }
@@ -245,14 +301,23 @@ pub async fn scan_drive_cleanup(
             break;
         };
 
-        let Ok(outcome) = joined else {
+        let Ok(mut outcome) = joined else {
             continue;
         };
 
-        if outcome.auth_error {
+        if let Some(err) = take_fatal_dir_error(&mut outcome, cancel_token.load(Ordering::SeqCst)) {
             join_set.abort_all();
-            let _: Result<(), AppError> = handle_auth_err(&app, Err(AppError::AuthRequired));
-            return Err(AppError::AuthRequired);
+            clear_cleanup_scan_token_if_current(active_cleanup_cancel(), &cancel_token);
+            if matches!(err, AppError::AuthRequired) {
+                let _: Result<(), AppError> = handle_auth_err(&app, Err(AppError::AuthRequired));
+            }
+            return Err(err);
+        }
+
+        if cancel_token.load(Ordering::Relaxed) {
+            cancelled = true;
+            join_set.abort_all();
+            break;
         }
 
         scanned_dirs += 1;
@@ -338,7 +403,7 @@ pub async fn scan_drive_cleanup(
             last_emit = Instant::now() - PROGRESS_THROTTLE;
 
             loop {
-                if CLEANUP_CANCEL.load(Ordering::Relaxed) {
+                if cancel_token.load(Ordering::Relaxed) {
                     cancelled = true;
                     thumb_jobs.abort_all();
                     break;
@@ -349,9 +414,10 @@ pub async fn scan_drive_cleanup(
                     };
                     let thumbs = state.thumbs.clone();
                     let sem = thumb_sem.clone();
+                    let task_cancel = Arc::clone(&cancel_token);
                     thumb_jobs.spawn(async move {
                         let _permit = sem.acquire_owned().await.ok()?;
-                        if CLEANUP_CANCEL.load(Ordering::Relaxed) {
+                        if task_cancel.load(Ordering::Relaxed) {
                             return None;
                         }
                         let (bytes, _ct) = thumbs
@@ -404,6 +470,10 @@ pub async fn scan_drive_cleanup(
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
 
+    if cancel_token.load(Ordering::SeqCst) {
+        cancelled = true;
+    }
+
     let report = CleanupReport {
         root_dir_id: root_id,
         root_name: root_label,
@@ -418,18 +488,19 @@ pub async fn scan_drive_cleanup(
         scanned_at,
     };
 
-    if !cancelled {
-        if let Ok(mut guard) = cleanup_report_cache().lock() {
-            *guard = Some(report.clone());
-        }
-    }
+    finish_and_cache_cleanup_report(
+        active_cleanup_cancel(),
+        cleanup_report_cache(),
+        &cancel_token,
+        &report,
+    );
 
     Ok(report)
 }
 
 #[tauri::command]
 pub async fn cancel_cleanup_scan() -> Result<(), AppError> {
-    CLEANUP_CANCEL.store(true, Ordering::SeqCst);
+    cancel_active_cleanup_token(active_cleanup_cancel());
     Ok(())
 }
 
@@ -440,4 +511,116 @@ pub async fn get_cached_cleanup_report() -> Result<Option<CleanupReport>, AppErr
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_report(root_dir_id: u64, scanned_files: u64, cancelled: bool) -> CleanupReport {
+        CleanupReport {
+            root_dir_id,
+            root_name: "Mon Drive".into(),
+            scanned_dirs: 1,
+            scanned_files,
+            visual_compared: 0,
+            total_reclaimable_bytes: 0,
+            duplicate_groups: vec![],
+            empty_folders: vec![],
+            truncated: false,
+            cancelled,
+            scanned_at: 1,
+        }
+    }
+
+    fn sample_outcome(is_root: bool, failed: bool, error: Option<AppError>) -> DirScanOutcome {
+        DirScanOutcome {
+            task: DirTask {
+                id: if is_root { 1 } else { 2 },
+                name: if is_root { "Mon Drive" } else { "Sub" }.into(),
+                parent_id: if is_root { None } else { Some(1) },
+                parent_path: String::new(),
+                last_modified_at: None,
+                color: None,
+                is_root,
+            },
+            child_dirs: vec![],
+            files: vec![],
+            total_entries: 0,
+            failed,
+            error,
+        }
+    }
+
+    #[test]
+    fn cleanup_cancel_is_per_scan_and_superseded_scan_cannot_overwrite_cache() {
+        let slot = Mutex::new(None);
+        let cache = Mutex::new(Some(sample_report(1, 42, false)));
+
+        let tok1 = begin_cleanup_scan_token(&slot);
+        assert!(!tok1.load(Ordering::SeqCst));
+
+        // Starting scan 2 must cancel scan 1 and issue an independent active token.
+        let tok2 = begin_cleanup_scan_token(&slot);
+        assert!(tok1.load(Ordering::SeqCst));
+        assert!(!tok2.load(Ordering::SeqCst));
+
+        // Even if scan 1 tries to commit an uncancelled report, it must NOT overwrite
+        // the cache or clear scan 2's active token.
+        assert!(!finish_and_cache_cleanup_report(
+            &slot,
+            &cache,
+            &tok1,
+            &sample_report(1, 1, false),
+        ));
+        assert_eq!(cache.lock().unwrap().as_ref().unwrap().scanned_files, 42);
+        assert!(Arc::ptr_eq(slot.lock().unwrap().as_ref().unwrap(), &tok2));
+
+        // Explicit cancel flips only the active token (tok2), and a cancelled report
+        // must not overwrite the cache.
+        cancel_active_cleanup_token(&slot);
+        assert!(tok2.load(Ordering::SeqCst));
+        assert!(!finish_and_cache_cleanup_report(
+            &slot,
+            &cache,
+            &tok2,
+            &sample_report(1, 5, false),
+        ));
+        assert_eq!(cache.lock().unwrap().as_ref().unwrap().scanned_files, 42);
+        assert!(slot.lock().unwrap().is_none());
+
+        // A fresh scan 3 that completes without cancellation updates the cache cleanly.
+        let tok3 = begin_cleanup_scan_token(&slot);
+        assert!(finish_and_cache_cleanup_report(
+            &slot,
+            &cache,
+            &tok3,
+            &sample_report(1, 99, false),
+        ));
+        assert_eq!(cache.lock().unwrap().as_ref().unwrap().scanned_files, 99);
+        assert!(slot.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn root_dir_failure_returns_error_without_affecting_sub_dir_resilience() {
+        let mut root_net_err =
+            sample_outcome(true, true, Some(AppError::Network("timeout".into())));
+        let err = take_fatal_dir_error(&mut root_net_err, false)
+            .expect("root directory error must propagate");
+        assert!(matches!(err, AppError::Network(_)));
+
+        let mut root_cancelled =
+            sample_outcome(true, true, Some(AppError::Network("aborted".into())));
+        assert!(take_fatal_dir_error(&mut root_cancelled, true).is_none());
+
+        let mut sub_net_err =
+            sample_outcome(false, true, Some(AppError::Network("timeout".into())));
+        assert!(take_fatal_dir_error(&mut sub_net_err, false).is_none());
+
+        let mut sub_auth_err = sample_outcome(false, true, Some(AppError::AuthRequired));
+        assert!(matches!(
+            take_fatal_dir_error(&mut sub_auth_err, false),
+            Some(AppError::AuthRequired)
+        ));
+    }
 }

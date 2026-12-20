@@ -169,7 +169,7 @@ impl KDriveClient {
     fn validate_upload_origin(&self, origin: &str) -> Result<String, AppError> {
         let trimmed = origin.trim_end_matches('/');
         if trimmed.eq_ignore_ascii_case(self.base_url.trim_end_matches('/')) {
-            return Ok(trimmed.to_string());
+            return Ok(self.base_url.trim_end_matches('/').to_string());
         }
         let parsed = url::Url::parse(trimmed)
             .map_err(|_| AppError::InvalidInput("Invalid upload origin URL".into()))?;
@@ -186,7 +186,21 @@ impl KDriveClient {
                 "Untrusted upload origin rejected: {trimmed}"
             )));
         }
-        Ok(trimmed.to_string())
+        if !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || (!parsed.path().is_empty() && parsed.path() != "/")
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(AppError::InvalidInput(format!(
+                "Invalid upload origin URL: {trimmed}"
+            )));
+        }
+        let canonical = match parsed.port() {
+            Some(port) => format!("https://{host}:{port}"),
+            None => format!("https://{host}"),
+        };
+        Ok(canonical)
     }
 
     pub fn authed_at(
@@ -219,7 +233,6 @@ impl KDriveClient {
     where
         F: Fn(u64) + Send + Sync + 'static,
     {
-        self.invalidate_shuffle_cache();
         let file = tokio::fs::File::open(path).await?;
         let on_progress = Arc::new(on_progress);
         let mut sent = 0u64;
@@ -246,12 +259,12 @@ impl KDriveClient {
             .send()
             .await?;
         let (item, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(item)
     }
 
     /// Overwrites an existing file's content as a new version using the v3 direct upload endpoint.
     pub async fn update_text_file(&self, file_id: u64, content: &[u8]) -> Result<FileItem, AppError> {
-        self.invalidate_shuffle_cache();
         let last_modified = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -271,6 +284,7 @@ impl KDriveClient {
             .await?;
         let (mut item, _, _): (FileItem, _, _) = self.parse_envelope(resp).await?;
         normalize_items(std::slice::from_mut(&mut item));
+        self.invalidate_shuffle_cache();
         Ok(item)
     }
 
@@ -345,7 +359,6 @@ impl KDriveClient {
         session_token: &str,
         last_modified_at: i64,
     ) -> Result<FileItem, AppError> {
-        self.invalidate_shuffle_cache();
         let encoded_token =
             percent_encoding::utf8_percent_encode(session_token, URL_PATH_SEGMENT);
         let resp = self
@@ -358,13 +371,15 @@ impl KDriveClient {
             .send()
             .await?;
         let (res, _, _): (UploadFinishResponse, _, _) = self.parse_envelope(resp).await?;
-        res.file.ok_or_else(|| AppError::Api {
+        let file = res.file.ok_or_else(|| AppError::Api {
             code: "upload_finish_failed".into(),
             description: res
                 .message
                 .unwrap_or_else(|| "Upload session finished without file payload".into()),
             status: 422,
-        })
+        })?;
+        self.invalidate_shuffle_cache();
+        Ok(file)
     }
 
     pub async fn cancel_upload_session(

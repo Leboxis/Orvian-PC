@@ -7,7 +7,6 @@ impl KDriveClient {
         name: &str,
         color: Option<&str>,
     ) -> Result<FileItem, AppError> {
-        self.invalidate_shuffle_cache();
         let mut body = serde_json::Map::new();
         body.insert("name".into(), json!(name));
         if let Some(c) = color {
@@ -25,6 +24,7 @@ impl KDriveClient {
             .send()
             .await?;
         let (item, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(item)
     }
 
@@ -33,7 +33,6 @@ impl KDriveClient {
         file_id: u64,
         color: &str,
     ) -> Result<Value, AppError> {
-        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -43,11 +42,11 @@ impl KDriveClient {
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
     pub async fn rename_file(&self, file_id: u64, name: &str) -> Result<Value, AppError> {
-        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -57,6 +56,7 @@ impl KDriveClient {
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
@@ -66,7 +66,6 @@ impl KDriveClient {
         dest_dir_id: u64,
         conflict: &str,
     ) -> Result<Value, AppError> {
-        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -76,11 +75,11 @@ impl KDriveClient {
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
     pub async fn copy_file(&self, file_id: u64, dest_dir_id: u64) -> Result<FileItem, AppError> {
-        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -89,11 +88,11 @@ impl KDriveClient {
             .send()
             .await?;
         let (item, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(item)
     }
 
     pub async fn duplicate_file(&self, file_id: u64, name: Option<&str>) -> Result<FileItem, AppError> {
-        self.invalidate_shuffle_cache();
         let mut req = self.authed(
             Method::POST,
             &format!("/3/drive/{DRIVE_ID}/files/{file_id}/duplicate"),
@@ -102,16 +101,17 @@ impl KDriveClient {
             req = req.json(&json!({ "name": n }));
         }
         let (item, _, _) = self.parse_envelope(req.send().await?).await?;
+        self.invalidate_shuffle_cache();
         Ok(item)
     }
 
     pub async fn trash_file(&self, file_id: u64) -> Result<Value, AppError> {
-        self.invalidate_shuffle_cache();
         let resp = self
             .authed(Method::DELETE, &format!("/2/drive/{DRIVE_ID}/files/{file_id}"))?
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
@@ -120,7 +120,6 @@ impl KDriveClient {
         file_id: u64,
         destination_directory_id: u64,
     ) -> Result<Value, AppError> {
-        self.invalidate_shuffle_cache();
         let resp = self
             .authed(
                 Method::POST,
@@ -130,21 +129,21 @@ impl KDriveClient {
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
     pub async fn permanently_delete_trashed_file(&self, file_id: u64) -> Result<Value, AppError> {
-        self.invalidate_shuffle_cache();
         let resp = self
             .authed(Method::DELETE, &format!("/2/drive/{DRIVE_ID}/trash/{file_id}"))?
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
     pub async fn set_favorite(&self, file_id: u64, favorite: bool) -> Result<Value, AppError> {
-        self.invalidate_shuffle_cache();
         let method = if favorite { Method::POST } else { Method::DELETE };
         let resp = self
             .authed(
@@ -154,6 +153,7 @@ impl KDriveClient {
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
@@ -163,7 +163,6 @@ impl KDriveClient {
         cat_id: u64,
         assign: bool,
     ) -> Result<Value, AppError> {
-        self.invalidate_shuffle_cache();
         let method = if assign { Method::POST } else { Method::DELETE };
         let resp = self
             .authed(
@@ -173,6 +172,7 @@ impl KDriveClient {
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
@@ -182,7 +182,6 @@ impl KDriveClient {
         cat_id: u64,
         assign: bool,
     ) -> Result<Value, AppError> {
-        self.invalidate_shuffle_cache();
         let method = if assign { Method::POST } else { Method::DELETE };
         let resp = self
             .authed(
@@ -193,17 +192,18 @@ impl KDriveClient {
             .send()
             .await?;
         let (val, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(val)
     }
 
     pub async fn build_archive(&self, file_ids: &[u64]) -> Result<ArchiveRef, AppError> {
-        self.invalidate_shuffle_cache();
         let resp = self
             .authed(Method::POST, &format!("/3/drive/{DRIVE_ID}/files/archives"))?
             .json(&json!({ "file_ids": file_ids }))
             .send()
             .await?;
         let (archive, _, _) = self.parse_envelope(resp).await?;
+        self.invalidate_shuffle_cache();
         Ok(archive)
     }
 

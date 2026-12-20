@@ -126,6 +126,23 @@ where
         .map_err(|e| AppError::Network(format!("Téléchargement du modèle échoué: {e}")))?;
 
     let total = resp.content_length().unwrap_or(spec.expected_bytes).max(1);
+    struct PartFileGuard {
+        path: PathBuf,
+        armed: bool,
+    }
+    impl Drop for PartFileGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+    // Declared before `file` so Rust drops `file` first (releasing the Windows handle)
+    // before removing `part_path`.
+    let mut part_guard = PartFileGuard {
+        path: part_path.clone(),
+        armed: true,
+    };
     let mut file = tokio::fs::File::create(&part_path).await?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
@@ -169,7 +186,23 @@ where
         )));
     }
 
-    tokio::fs::rename(&part_path, &target).await?;
+    if let Err(rename_err) = tokio::fs::rename(&part_path, &target).await {
+        if target.exists() {
+            let target_clone = target.clone();
+            let expected = spec.sha256.to_string();
+            let valid = tokio::task::spawn_blocking(move || verify_sha256(&target_clone, &expected))
+                .await
+                .map_err(|e| AppError::Io(e.to_string()))
+                .and_then(|r| r)
+                .unwrap_or(false);
+            if valid {
+                on_progress(100);
+                return Ok(target);
+            }
+        }
+        return Err(rename_err.into());
+    }
+    part_guard.armed = false;
     on_progress(100);
     Ok(target)
 }
@@ -252,5 +285,144 @@ mod tests {
         assert!(matches!(err, AppError::Io(_)));
         assert!(!dir.path().join("bad_span.onnx").exists());
         assert!(!dir.path().join("bad_span.onnx.part").exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn concurrent_rename_conflict_with_valid_target_recovers_and_cleans_part() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let server = MockServer::start().await;
+        let payload = b"valid-concurrent-onnx-model-bytes-987654".to_vec();
+        let expected_sha = hex::encode(Sha256::digest(&payload));
+
+        Mock::given(method("GET"))
+            .and(path("/race.onnx"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(std::time::Duration::from_millis(120))
+                    .set_body_bytes(payload.clone()),
+            )
+            .mount(&server)
+            .await;
+
+        let url: &'static str = Box::leak(format!("{}/race.onnx", server.uri()).into_boxed_str());
+        let sha: &'static str = Box::leak(expected_sha.into_boxed_str());
+        let spec = ModelSpec {
+            scale: UpscaleScale::X2,
+            filename: "race_span.onnx",
+            url,
+            expected_bytes: payload.len() as u64,
+            sha256: sha,
+            dim_multiple: 1,
+            supports_directml: true,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let dir_path = dir.path().to_path_buf();
+        let target = dir_path.join("race_span.onnx");
+        let payload_writer = payload.clone();
+
+        // Write valid target and hold FILE_SHARE_READ-only handle after cache check runs,
+        // so rename(&part_path, &target) fails on Windows while verify_sha256 can still read it.
+        let holder = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            std::fs::write(&target, &payload_writer).unwrap();
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1) // FILE_SHARE_READ only
+                .open(&target)
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            drop(f);
+        });
+
+        let http = reqwest::Client::new();
+        let cancel = AtomicBool::new(false);
+        let res = ensure_model_downloaded(dir.path(), &spec, &http, &cancel, |_| {}).await;
+        holder.await.unwrap();
+
+        let leftover_parts: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(
+            leftover_parts.is_empty(),
+            "expected no .part leftovers, found: {leftover_parts:?}"
+        );
+        assert_eq!(res.expect("should recover from valid concurrent target"), dir.path().join("race_span.onnx"));
+    }
+
+    #[tokio::test]
+    async fn dropped_download_cleans_part_file() {
+        let payload = vec![b'x'; 256];
+        let expected_sha = hex::encode(Sha256::digest(&payload));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+            let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabcd";
+            let _ = sock.write_all(resp).await;
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        });
+
+        let stall_url: &'static str =
+            Box::leak(format!("http://{addr}/stall.onnx").into_boxed_str());
+        let sha: &'static str = Box::leak(expected_sha.into_boxed_str());
+        let stall_spec = ModelSpec {
+            scale: UpscaleScale::X2,
+            filename: "drop_span.onnx",
+            url: stall_url,
+            expected_bytes: payload.len() as u64,
+            sha256: sha,
+            dim_multiple: 1,
+            supports_directml: true,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::new();
+        let cancel = AtomicBool::new(false);
+
+        let part_seen = {
+            let dir_path = dir.path().to_path_buf();
+            let dl = ensure_model_downloaded(dir.path(), &stall_spec, &http, &cancel, |_| {});
+            tokio::pin!(dl);
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+            let mut seen = false;
+            loop {
+                tokio::select! {
+                    _ = &mut dl => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {
+                        let has_part = std::fs::read_dir(&dir_path)
+                            .unwrap()
+                            .filter_map(|e| e.ok())
+                            .any(|e| e.file_name().to_string_lossy().ends_with(".part"));
+                        if has_part {
+                            seen = true;
+                            break;
+                        }
+                        if tokio::time::Instant::now() >= deadline {
+                            break;
+                        }
+                    }
+                }
+            }
+            seen
+        };
+        server_task.abort();
+        assert!(part_seen, "expected .part file to be created while streaming");
+
+        let leftover_parts: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".part"))
+            .collect();
+        assert!(
+            leftover_parts.is_empty(),
+            "expected no .part leftovers after future drop, found: {leftover_parts:?}"
+        );
     }
 }

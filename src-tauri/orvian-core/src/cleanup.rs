@@ -40,10 +40,9 @@ pub fn is_image_item(item: &CleanupFileItem) -> bool {
     }
     let ext = item
         .name
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
     matches!(
         ext.as_str(),
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "bmp" | "heic" | "tiff" | "tif"
@@ -66,10 +65,9 @@ pub fn is_visual_candidate(item: &CleanupFileItem) -> bool {
     }
     let ext = item
         .name
-        .rsplit('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
     matches!(
         ext.as_str(),
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "wmv" | "flv" | "mpeg" | "mpg"
@@ -112,41 +110,15 @@ pub fn exact_duplicate_ids(files: &[CleanupFileItem]) -> HashSet<u64> {
     grouped
 }
 
-struct UnionFind {
-    parent: Vec<usize>,
-    rank: Vec<u8>,
-}
-
-impl UnionFind {
-    fn new(n: usize) -> Self {
-        Self {
-            parent: (0..n).collect(),
-            rank: vec![0; n],
-        }
+fn average_similarity_pct(anchor_hash: u64, member_hashes: &[u64]) -> u8 {
+    if member_hashes.is_empty() {
+        return 0;
     }
-
-    fn find(&mut self, x: usize) -> usize {
-        if self.parent[x] != x {
-            self.parent[x] = self.find(self.parent[x]);
-        }
-        self.parent[x]
-    }
-
-    fn union(&mut self, a: usize, b: usize) {
-        let ra = self.find(a);
-        let rb = self.find(b);
-        if ra == rb {
-            return;
-        }
-        if self.rank[ra] < self.rank[rb] {
-            self.parent[ra] = rb;
-        } else if self.rank[ra] > self.rank[rb] {
-            self.parent[rb] = ra;
-        } else {
-            self.parent[rb] = ra;
-            self.rank[ra] += 1;
-        }
-    }
+    let sum: u64 = member_hashes
+        .iter()
+        .map(|&h| dhash_similarity_pct(anchor_hash, h) as u64)
+        .sum();
+    (sum / member_hashes.len() as u64).min(100) as u8
 }
 
 fn sort_group_items(items: &mut [CleanupFileItem]) {
@@ -346,59 +318,72 @@ pub fn build_duplicate_groups(
         });
     }
 
-    // Phase 3: Visual dHash similarity + at least 2 meaningful common filename words
-    let mut candidates: Vec<(u64, u64)> = by_id
-        .keys()
-        .filter_map(|id| visual_hashes.get(id).copied().map(|h| (*id, h)))
+    // Phase 3: Visual dHash similarity + at least 2 meaningful common filename words.
+    // Match directly against each group's anchor (newest, then highest id) to prevent
+    // transitive Union-Find chaining of unrelated files.
+    let mut candidates: Vec<(u64, u64, i64)> = by_id
+        .iter()
+        .filter_map(|(id, it)| {
+            visual_hashes
+                .get(id)
+                .copied()
+                .map(|h| (*id, h, it.last_modified_at.unwrap_or(0)))
+        })
         .collect();
-    candidates.sort_by_key(|(id, _)| *id);
+    candidates.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
 
     if candidates.len() >= 2 {
         let words_by_id: HashMap<u64, HashSet<String>> = candidates
             .iter()
-            .filter_map(|(id, _)| {
+            .filter_map(|(id, _, _)| {
                 by_id
                     .get(id)
                     .map(|it| (*id, meaningful_name_words(&it.name)))
             })
             .collect();
-        let mut uf = UnionFind::new(candidates.len());
+        let mut grouped_visual: HashSet<u64> = HashSet::new();
         for i in 0..candidates.len() {
-            let (id_i, hi) = candidates[i];
+            let (id_i, hi, _) = candidates[i];
+            if grouped_visual.contains(&id_i) {
+                continue;
+            }
             let Some(words_i) = words_by_id.get(&id_i) else {
                 continue;
             };
             if words_i.len() < 2 {
                 continue;
             }
-            for j in (i + 1)..candidates.len() {
-                let (id_j, hj) = candidates[j];
+            let mut matched: Vec<(u64, u64)> = Vec::new();
+            for &(id_j, hj, _) in &candidates[(i + 1)..] {
+                if grouped_visual.contains(&id_j) {
+                    continue;
+                }
                 if dhash_similarity_pct(hi, hj) < min_sim {
                     continue;
                 }
                 if let Some(words_j) = words_by_id.get(&id_j) {
                     if has_min_common_words(words_i, words_j, 2) {
-                        uf.union(i, j);
+                        matched.push((id_j, hj));
                     }
                 }
             }
-        }
-
-        let mut comps: HashMap<usize, Vec<(u64, u64)>> = HashMap::new();
-        for (idx, pair) in candidates.into_iter().enumerate() {
-            comps.entry(uf.find(idx)).or_default().push(pair);
-        }
-
-        for (_, members) in comps {
-            if members.len() < 2 {
+            if matched.is_empty() {
                 continue;
             }
-            let hash_by_id: HashMap<u64, u64> = members.iter().copied().collect();
-            let mut items = Vec::with_capacity(members.len());
-            for (id, _) in members {
-                if used_ids.insert(id) {
-                    if let Some(it) = by_id.remove(&id) {
+            let mut items = Vec::with_capacity(matched.len() + 1);
+            let mut member_hashes = Vec::with_capacity(matched.len());
+            grouped_visual.insert(id_i);
+            if used_ids.insert(id_i) {
+                if let Some(it) = by_id.remove(&id_i) {
+                    items.push(it);
+                }
+            }
+            for (id_j, hj) in matched {
+                grouped_visual.insert(id_j);
+                if used_ids.insert(id_j) {
+                    if let Some(it) = by_id.remove(&id_j) {
                         items.push(it);
+                        member_hashes.push(hj);
                     }
                 }
             }
@@ -406,20 +391,7 @@ pub fn build_duplicate_groups(
                 continue;
             }
             sort_group_items(&mut items);
-            let anchor_hash = hash_by_id.get(&items[0].id).copied().unwrap_or(0);
-            let mut sim_sum: u64 = 0;
-            let mut sim_count: u64 = 0;
-            for it in items.iter().skip(1) {
-                if let Some(h) = hash_by_id.get(&it.id).copied() {
-                    sim_sum += dhash_similarity_pct(anchor_hash, h) as u64;
-                    sim_count += 1;
-                }
-            }
-            let similarity_pct = if sim_count > 0 {
-                (sim_sum / sim_count).clamp(min_sim as u64, 100) as u8
-            } else {
-                min_sim
-            };
+            let similarity_pct = average_similarity_pct(hi, &member_hashes);
             let reclaimable_bytes = items.iter().skip(1).map(|i| i.size).fold(0u64, u64::saturating_add);
             seq += 1;
             groups.push(DuplicateGroup {
@@ -590,5 +562,128 @@ mod tests {
         assert_eq!(groups[2].items[0].id, 4);
         assert_eq!(groups[2].reclaimable_bytes, 500);
         assert_eq!(groups[2].similarity_pct, 100);
+    }
+
+    #[test]
+    fn is_image_and_visual_ignore_extensionless_media_names() {
+        for name in ["png", "jpg", "jpeg", "mp4", "MP4", "mkv"] {
+            let item = CleanupFileItem {
+                id: 1,
+                name: name.to_string(),
+                parent_id: Some(1),
+                parent_path: "Mon Drive".to_string(),
+                size: 100,
+                last_modified_at: Some(1),
+                has_thumbnail: false,
+                mime_type: None,
+                extension_type: None,
+                is_favorite: false,
+                hash: None,
+            };
+            assert!(
+                !is_image_item(&item),
+                "extensionless file {name:?} must not be classified as image"
+            );
+            assert!(
+                !is_visual_candidate(&item),
+                "extensionless file {name:?} must not be classified as visual candidate"
+            );
+        }
+
+        let real_img = CleanupFileItem {
+            id: 2,
+            name: "photo.PNG".to_string(),
+            parent_id: Some(1),
+            parent_path: "Mon Drive".to_string(),
+            size: 100,
+            last_modified_at: Some(1),
+            has_thumbnail: false,
+            mime_type: None,
+            extension_type: None,
+            is_favorite: false,
+            hash: None,
+        };
+        assert!(is_image_item(&real_img));
+        assert!(is_visual_candidate(&real_img));
+
+        let real_vid = CleanupFileItem {
+            id: 3,
+            name: "clip.mp4".to_string(),
+            ..real_img.clone()
+        };
+        assert!(!is_image_item(&real_vid));
+        assert!(is_visual_candidate(&real_vid));
+    }
+
+    #[test]
+    fn build_duplicate_groups_does_not_chain_transitively_or_clamp_up() {
+        // Adjacent pairs share >= 2 meaningful words and 6 bits diff (90% similarity),
+        // while A and D share 0 words and 18 bits diff (71% similarity).
+        let files = vec![
+            make_item(4, "alpha_beta_one.jpg", 1000, 400, None),
+            make_item(3, "alpha_beta_gamma_delta.jpg", 1000, 300, None),
+            make_item(2, "gamma_delta_epsilon_zeta.jpg", 1000, 200, None),
+            make_item(1, "epsilon_zeta_two.jpg", 1000, 100, None),
+        ];
+
+        let mut visual_hashes = HashMap::new();
+        visual_hashes.insert(4, 0u64);
+        visual_hashes.insert(3, 0b11_1111u64); // 6 bits diff from A -> 90%
+        visual_hashes.insert(2, 0b1111_1111_1111u64); // 6 from B (90%), 12 from A (81%)
+        visual_hashes.insert(1, 0b11_1111_1111_1111_1111u64); // 6 from C (90%), 18 from A (71%)
+
+        let groups = build_duplicate_groups(files, &visual_hashes, 90);
+
+        for g in &groups {
+            let ids: HashSet<u64> = g.items.iter().map(|i| i.id).collect();
+            assert!(
+                !(ids.contains(&4) && ids.contains(&1)),
+                "dissimilar files A (4) and D (1) must not be transitively chained into {:?}",
+                ids
+            );
+            let anchor = &g.items[0];
+            let anchor_hash = visual_hashes[&anchor.id];
+            let anchor_words = meaningful_name_words(&anchor.name);
+            let mut sim_sum = 0u64;
+            for it in g.items.iter().skip(1) {
+                let sim = dhash_similarity_pct(anchor_hash, visual_hashes[&it.id]);
+                assert!(
+                    sim >= 90,
+                    "member {} has similarity {}% < 90% to anchor {}",
+                    it.id,
+                    sim,
+                    anchor.id
+                );
+                let words = meaningful_name_words(&it.name);
+                assert!(
+                    has_min_common_words(&anchor_words, &words, 2),
+                    "member {} shares < 2 meaningful words with anchor {}",
+                    it.id,
+                    anchor.id
+                );
+                sim_sum += sim as u64;
+            }
+            let expected_sim = (sim_sum / (g.items.len() - 1) as u64) as u8;
+            assert_eq!(g.similarity_pct, expected_sim);
+        }
+    }
+
+    #[test]
+    fn average_similarity_pct_does_not_clamp_below_min_sim() {
+        assert_eq!(average_similarity_pct(0, &[]), 0);
+        // 18 bits diff -> 71% similarity, not clamped up to 90.
+        assert_eq!(average_similarity_pct(0, &[0b11_1111_1111_1111_1111u64]), 71);
+        // Average of 90%, 81%, 71% -> 80%, not clamped up to 90.
+        assert_eq!(
+            average_similarity_pct(
+                0,
+                &[
+                    0b11_1111u64,
+                    0b1111_1111_1111u64,
+                    0b11_1111_1111_1111_1111u64,
+                ]
+            ),
+            80
+        );
     }
 }

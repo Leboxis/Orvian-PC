@@ -273,6 +273,8 @@ impl ThumbCache {
         // In-flight deduplication is per lane: a visible thumb must never wait on
         // an already-queued prefetch for the same file. Duplicate work is bounded
         // to the handful of rows on screen.
+        const MAX_LEADER_RETRIES: u8 = 4;
+        let mut leader_retries = 0u8;
         let inflight_key = (key, priority);
         loop {
             let existing = {
@@ -313,6 +315,11 @@ impl ThumbCache {
                             .put(key, (bytes.clone(), ct.clone()));
                         return Ok((bytes, ct));
                     }
+                }
+                // Leader was likely cancelled before populating cache or missing; retry fetch.
+                if leader_retries < MAX_LEADER_RETRIES {
+                    leader_retries += 1;
+                    continue;
                 }
                 return Err(Self::unavailable());
             }
@@ -422,20 +429,42 @@ impl ThumbCache {
             "tmp.{}",
             TMP_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
-            if tokio::fs::rename(&tmp_path, &path).await.is_ok() {
-                let new_len = bytes.len() as u64;
-                if new_len >= prev_len {
-                    self.disk_bytes.fetch_add(new_len - prev_len, Ordering::Relaxed);
-                } else {
-                    let diff = prev_len - new_len;
-                    let cur = self.disk_bytes.load(Ordering::Relaxed);
-                    self.disk_bytes.fetch_sub(diff.min(cur), Ordering::Relaxed);
+        struct TempFileGuard {
+            path: PathBuf,
+            armed: bool,
+        }
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    let _ = std::fs::remove_file(&self.path);
                 }
-                self.schedule_disk_eviction();
-            } else {
-                let _ = tokio::fs::remove_file(&tmp_path).await;
             }
+        }
+        let disk_bytes = self.disk_bytes.clone();
+        let write_path = path.clone();
+        let write_bytes = bytes.clone();
+        let renamed = tokio::task::spawn_blocking(move || {
+            let mut tmp_guard = TempFileGuard {
+                path: tmp_path,
+                armed: true,
+            };
+            std::fs::write(&tmp_guard.path, &write_bytes).ok()?;
+            std::fs::rename(&tmp_guard.path, &write_path).ok()?;
+            tmp_guard.armed = false;
+            let new_len = write_bytes.len() as u64;
+            if new_len >= prev_len {
+                disk_bytes.fetch_add(new_len - prev_len, Ordering::Relaxed);
+            } else {
+                sub_disk_bytes_saturating(&disk_bytes, prev_len - new_len);
+            }
+            Some(())
+        })
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+        if renamed {
+            self.schedule_disk_eviction();
         }
         self.ram
             .lock()
@@ -467,10 +496,7 @@ impl ThumbCache {
         let evicting = self.evicting.clone();
         tokio::task::spawn_blocking(move || {
             let freed = evict_disk_entries(&dir, cap);
-            if freed > 0 {
-                let current = disk_bytes.load(Ordering::Relaxed);
-                disk_bytes.fetch_sub(freed.min(current), Ordering::Relaxed);
-            }
+            sub_disk_bytes_saturating(&disk_bytes, freed);
             evicting.store(false, Ordering::Release);
         });
     }
@@ -624,6 +650,14 @@ pub fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         }
     }
     None
+}
+
+fn sub_disk_bytes_saturating(counter: &AtomicU64, amount: u64) {
+    if amount > 0 {
+        let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+            Some(cur.saturating_sub(amount))
+        });
+    }
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -866,5 +900,170 @@ mod tests {
         }
         assert!(dir_size(dir.path()) <= 100);
         assert!(cache.disk_usage_bytes() <= 100);
+    }
+
+    // Bug 2.3: concurrent zeroing (like clear()) between load and fetch_sub in schedule_disk_eviction
+    // must never wrap disk_bytes around to ~u64::MAX.
+    #[tokio::test]
+    async fn test_bug_2_3_disk_bytes_no_underflow_on_concurrent_clear() {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let cache = Arc::new(ThumbCache::new(dir.path().to_path_buf(), 0, client));
+
+        let file_size = 4096u64;
+        let mut underflowed = false;
+        for iter in 0..2000u64 {
+            let p = dir.path().join(format!("{iter}_400x400.bin"));
+            std::fs::write(&p, vec![7u8; file_size as usize]).unwrap();
+            cache.disk_bytes.store(file_size, Ordering::Relaxed);
+
+            let db = cache.disk_bytes.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_t = stop.clone();
+            let p_check = p.clone();
+            let clearer = std::thread::spawn(move || {
+                while p_check.exists() && !stop_t.load(Ordering::Relaxed) {
+                    std::hint::spin_loop();
+                }
+                while !stop_t.load(Ordering::Relaxed) {
+                    if db
+                        .compare_exchange(
+                            file_size,
+                            0,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        )
+                        .is_ok()
+                    {
+                        break;
+                    }
+                    std::hint::spin_loop();
+                }
+            });
+
+            cache.schedule_disk_eviction();
+            while cache.evicting.load(Ordering::Acquire) {
+                std::hint::spin_loop();
+            }
+            stop.store(true, Ordering::Relaxed);
+            clearer.join().unwrap();
+
+            let usage = cache.disk_usage_bytes();
+            if usage > file_size {
+                underflowed = true;
+                assert!(
+                    usage <= file_size,
+                    "disk_bytes underflowed on iter {iter}: {usage}"
+                );
+            }
+        }
+        assert!(!underflowed);
+    }
+
+    // Bug 3.4: when the coalesced leader is aborted before populating cache/missing,
+    // waiters must retry and fetch instead of returning a bogus 404.
+    #[tokio::test]
+    async fn test_bug_3_4_waiter_retries_when_leader_cancelled() {
+        let server = MockServer::start().await;
+        let payload = vec![0x89, b'P', b'N', b'G', 7, 8, 9, 10];
+        let calls = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("GET"))
+            .and(path("/2/drive/871043/files/77/thumbnail"))
+            .respond_with(SlowFirst(calls.clone(), payload.clone()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let cache = Arc::new(ThumbCache::new(
+            dir.path().to_path_buf(),
+            1024 * 1024,
+            client,
+        ));
+
+        let leader = {
+            let c = cache.clone();
+            tokio::spawn(async move { c.get_or_fetch(77, 400, 400).await })
+        };
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let waiter = {
+            let c = cache.clone();
+            tokio::spawn(async move { c.get_or_fetch(77, 400, 400).await })
+        };
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        leader.abort();
+        let _ = leader.await;
+
+        let res = waiter.await.unwrap();
+        assert!(
+            res.is_ok(),
+            "waiter got error instead of retrying after leader cancellation: {res:?}"
+        );
+        let (bytes, _) = res.unwrap();
+        assert_eq!(bytes, payload);
+        assert!(calls.load(Ordering::SeqCst) >= 2);
+    }
+
+    // Bug 4.5: aborting get_or_fetch mid-write/rename must not leave .tmp.<seq> files on disk.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_bug_4_5_no_tmp_file_leak_on_cancel() {
+        let server = MockServer::start().await;
+        // Non-image payload so compact_thumbnail returns it untouched and disk write creates .tmp.<seq>.
+        let payload = vec![0x42u8; 4 * 1024 * 1024];
+        Mock::given(method("GET"))
+            .and(path_regex(r"^/2/drive/871043/files/\d+/thumbnail$"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(payload))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let cache = Arc::new(ThumbCache::new(
+            dir.path().to_path_buf(),
+            512 * 1024 * 1024,
+            client,
+        ));
+
+        let mut aborted_on_tmp = 0usize;
+        for id in 1..=20u64 {
+            let c = cache.clone();
+            let handle = tokio::spawn(async move { c.get_or_fetch(id, 400, 400).await });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && !handle.is_finished() {
+                let has_tmp = std::fs::read_dir(dir.path())
+                    .map(|rd| {
+                        rd.filter_map(|e| e.ok())
+                            .any(|e| e.file_name().to_string_lossy().contains(".tmp."))
+                    })
+                    .unwrap_or(false);
+                if has_tmp {
+                    handle.abort();
+                    aborted_on_tmp += 1;
+                    break;
+                }
+                std::hint::spin_loop();
+            }
+            let _ = handle.await;
+            if aborted_on_tmp >= 3 {
+                break;
+            }
+        }
+        // Let any blocking threads finish.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        assert!(aborted_on_tmp > 0, "never observed a .tmp. file to abort on");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "leaked temp files after cancellation: {:?}",
+            leftovers.iter().map(|e| e.file_name()).collect::<Vec<_>>()
+        );
     }
 }

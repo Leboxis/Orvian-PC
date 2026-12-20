@@ -76,9 +76,11 @@ pub enum TransferEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlannedEntry {
     Dir {
+        root_idx: usize,
         rel_path: PathBuf,
     },
     File {
+        root_idx: usize,
         abs_path: PathBuf,
         rel_parent: PathBuf,
         name: String,
@@ -87,10 +89,10 @@ pub enum PlannedEntry {
 }
 
 pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError> {
-    let mut dirs: Vec<(usize, PathBuf)> = Vec::new();
+    let mut dirs: Vec<(usize, usize, PathBuf)> = Vec::new();
     let mut files: Vec<PlannedEntry> = Vec::new();
 
-    for root in roots {
+    for (root_idx, root) in roots.iter().enumerate() {
         let meta = std::fs::metadata(root)?;
         if meta.is_file() {
             let name = root
@@ -99,6 +101,7 @@ pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError>
                 .unwrap_or("file")
                 .to_string();
             files.push(PlannedEntry::File {
+                root_idx,
                 abs_path: root.clone(),
                 rel_parent: PathBuf::new(),
                 name,
@@ -115,12 +118,13 @@ pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError>
                 .unwrap_or(entry.path())
                 .to_path_buf();
             if entry.file_type().is_dir() {
-                dirs.push((entry.depth(), rel));
+                dirs.push((entry.depth(), root_idx, rel));
             } else if entry.file_type().is_file() {
                 let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
                 let name = entry.file_name().to_string_lossy().to_string();
                 let rel_parent = rel.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
                 files.push(PlannedEntry::File {
+                    root_idx,
                     abs_path: entry.path().to_path_buf(),
                     rel_parent,
                     name,
@@ -130,10 +134,10 @@ pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError>
         }
     }
 
-    dirs.sort_by_key(|(d, p)| (*d, p.clone()));
+    dirs.sort_by_key(|(d, r, p)| (*d, *r, p.clone()));
     let mut plan: Vec<PlannedEntry> = dirs
         .into_iter()
-        .map(|(_, rel_path)| PlannedEntry::Dir { rel_path })
+        .map(|(_, root_idx, rel_path)| PlannedEntry::Dir { root_idx, rel_path })
         .collect();
     plan.extend(files);
     Ok(plan)
@@ -300,8 +304,7 @@ impl TransferManager {
         let plan = tokio::task::spawn_blocking(move || plan_local_tree(&paths_for_plan))
             .await
             .map_err(|e| AppError::Io(format!("Planification d'envoi interrompue: {e}")))??;
-        let mut dir_map: HashMap<PathBuf, u64> = HashMap::new();
-        dir_map.insert(PathBuf::new(), dest_dir_id);
+        let mut dir_map: HashMap<(usize, PathBuf), u64> = HashMap::new();
         let mut planned_files = Vec::new();
 
         for entry in plan {
@@ -309,9 +312,13 @@ impl TransferManager {
                 return Err(AppError::Cancelled);
             }
             match entry {
-                PlannedEntry::Dir { rel_path } => {
+                PlannedEntry::Dir { root_idx, rel_path } => {
                     let parent_rel = rel_path.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
-                    let parent_id = *dir_map.get(&parent_rel).unwrap_or(&dest_dir_id);
+                    let parent_id = if parent_rel.as_os_str().is_empty() {
+                        dest_dir_id
+                    } else {
+                        *dir_map.get(&(root_idx, parent_rel)).unwrap_or(&dest_dir_id)
+                    };
                     let name = rel_path
                         .file_name()
                         .and_then(|s| s.to_str())
@@ -320,15 +327,20 @@ impl TransferManager {
                         _ = cancel.cancelled() => return Err(AppError::Cancelled),
                         r = self.client.create_directory(parent_id, name, None) => r?,
                     };
-                    dir_map.insert(rel_path, created.id);
+                    dir_map.insert((root_idx, rel_path), created.id);
                 }
                 PlannedEntry::File {
+                    root_idx,
                     abs_path,
                     rel_parent,
                     name,
                     size,
                 } => {
-                    let parent_id = *dir_map.get(&rel_parent).unwrap_or(&dest_dir_id);
+                    let parent_id = if rel_parent.as_os_str().is_empty() {
+                        dest_dir_id
+                    } else {
+                        *dir_map.get(&(root_idx, rel_parent)).unwrap_or(&dest_dir_id)
+                    };
                     planned_files.push((abs_path, parent_id, name, size));
                 }
             }
@@ -885,7 +897,7 @@ mod tests {
         let dir_paths: Vec<String> = entries
             .iter()
             .filter_map(|e| match e {
-                PlannedEntry::Dir { rel_path } => {
+                PlannedEntry::Dir { rel_path, .. } => {
                     Some(rel_path.to_string_lossy().replace('\\', "/"))
                 }
                 _ => None,
@@ -968,5 +980,75 @@ mod tests {
         assert_eq!(sanitize_filename("a<b>c:d\"e|f?g*h.txt"), "a_b_c_d_e_f_g_h.txt");
         assert_eq!(sanitize_filename("trailing... "), "trailing");
         assert_eq!(sanitize_filename("../secret.pdf"), "secret.pdf");
+    }
+
+    #[tokio::test]
+    async fn test_upload_paths_same_basename_roots_do_not_collide_in_dir_map() {
+        use std::sync::atomic::AtomicU64;
+
+        struct SeqDirResponder {
+            next_id: AtomicU64,
+        }
+        impl wiremock::Respond for SeqDirResponder {
+            fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+                let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "result": "success",
+                    "data": { "id": id, "name": "photos", "type": "dir" }
+                }))
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/files/1/directory"))
+            .respond_with(SeqDirResponder {
+                next_id: AtomicU64::new(101),
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload"))
+            .and(query_param("directory_id", "101"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": { "id": 201, "name": "from_a.txt", "type": "file" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload"))
+            .and(query_param("directory_id", "102"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": { "id": 202, "name": "from_b.txt", "type": "file" }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let a_photos = dir.path().join("a").join("photos");
+        let b_photos = dir.path().join("b").join("photos");
+        std::fs::create_dir_all(&a_photos).unwrap();
+        std::fs::create_dir_all(&b_photos).unwrap();
+        std::fs::write(a_photos.join("from_a.txt"), b"aaa").unwrap();
+        std::fs::write(b_photos.join("from_b.txt"), b"bbb").unwrap();
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let mgr = TransferManager::new(client);
+        mgr.upload_paths(
+            "tx-dup-roots".into(),
+            vec![a_photos, b_photos],
+            1,
+            "rename".into(),
+            |_| {},
+        )
+        .await
+        .unwrap();
     }
 }

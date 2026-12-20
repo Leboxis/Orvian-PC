@@ -13,6 +13,18 @@ export interface CachedViewEntry {
 export const memoryViewCache = new Map<string, CachedViewEntry>();
 export const inflightPrefetches = new Set<string>();
 export const inflightSpecialPrefetches = new Map<string, Promise<PagedFiles | null>>();
+let cacheGeneration = 0;
+
+export function getCacheGeneration(): number {
+  return cacheGeneration;
+}
+
+export function clearMemoryCache() {
+  cacheGeneration += 1;
+  memoryViewCache.clear();
+  inflightPrefetches.clear();
+  inflightSpecialPrefetches.clear();
+}
 export const MAX_MEMORY_VIEWS = 160;
 export const VIEW_CACHE_TTL_MS = 45_000;
 export const FAVORITES_INITIAL_LIMIT = 100;
@@ -72,6 +84,7 @@ export function sortItems(files: FileItem[], field: SortField, dir: 'asc' | 'des
 }
 
 export function invalidateMemoryKeys(predicate: (key: string) => boolean) {
+  cacheGeneration += 1;
   for (const key of Array.from(memoryViewCache.keys())) {
     if (predicate(key)) memoryViewCache.delete(key);
   }
@@ -87,7 +100,15 @@ export function patchMemoryCacheFiles(updater: (files: FileItem[]) => FileItem[]
   for (const [key, entry] of memoryViewCache.entries()) {
     const next = updater(entry.files);
     if (next !== entry.files) {
-      memoryViewCache.set(key, { ...entry, files: next });
+      const hasCountDelta = next.length !== entry.files.length && entry.totalCount != null;
+      const nextEntry: CachedViewEntry = hasCountDelta
+        ? {
+            ...entry,
+            files: next,
+            totalCount: Math.max(0, entry.totalCount! - (entry.files.length - next.length)),
+          }
+        : { ...entry, files: next };
+      memoryViewCache.set(key, nextEntry);
     }
   }
 }

@@ -414,3 +414,668 @@
         assert!(page.files[0].is_favorite);
         assert!(page.files[0].has_thumbnail);
     }
+
+    #[tokio::test]
+    async fn test_authed_at_rejects_dirty_upload_origins_and_canonicalizes() {
+        let client = KDriveClient::new(
+            "https://api.infomaniak.com".into(),
+            Some("tok-123".into()),
+        )
+        .unwrap();
+
+        for bad in [
+            "https://user:pass@upload.infomaniak.com",
+            "https://user@upload.infomaniak.com",
+            "https://:pass@upload.infomaniak.com",
+            "https://upload.infomaniak.com/evil",
+            "https://upload.infomaniak.com/evil/",
+            "https://upload.infomaniak.com?foo=bar",
+            "https://upload.infomaniak.com?",
+            "https://upload.infomaniak.com#frag",
+            "https://upload.infomaniak.com#",
+            "https://upload.infomaniak.com/path?a=1#b",
+            "http://upload.infomaniak.com",
+            "https://upload.infomaniak.com.evil.com",
+        ] {
+            let res = client.authed_at(Method::POST, Some(bad), "/3/drive/1/upload");
+            assert!(
+                res.is_err(),
+                "expected upload origin {bad:?} to be rejected"
+            );
+        }
+
+        let req = client
+            .authed_at(
+                Method::POST,
+                Some("https://UPLOAD.INFOMANIAK.COM/"),
+                "/3/drive/1/upload",
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            req.url().as_str(),
+            "https://upload.infomaniak.com/3/drive/1/upload"
+        );
+
+        let req_port = client
+            .authed_at(
+                Method::POST,
+                Some("https://upload.infomaniak.ch:8443/"),
+                "/3/drive/1/upload",
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(
+            req_port.url().as_str(),
+            "https://upload.infomaniak.ch:8443/3/drive/1/upload"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_subsequent_page_does_not_report_complete_total_count() {
+        use wiremock::matchers::query_param;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .and(query_param("cursor", "page2-cur"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [{ "id": 20, "name": "last.txt", "type": "file" }],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .and(wiremock::matchers::query_param_is_missing("cursor"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [
+                    { "id": 10, "name": "a.txt", "type": "file" },
+                    { "id": 11, "name": "b.txt", "type": "file" }
+                ],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/favorites"))
+            .and(query_param("cursor", "fav-p2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [{ "id": 30, "name": "fav-last.txt", "type": "file" }],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/search"))
+            .and(query_param("cursor", "search-p2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [{ "id": 40, "name": "hit-last.txt", "type": "file" }],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok-123".into())).unwrap();
+
+        let p1 = client
+            .list_directory(1, None, 100, "default", "asc")
+            .await
+            .unwrap();
+        assert_eq!(p1.total_count, Some(2));
+        assert_eq!(p1.total_complete, Some(true));
+
+        let p2 = client
+            .list_directory(1, Some("page2-cur"), 100, "default", "asc")
+            .await
+            .unwrap();
+        assert_eq!(p2.total_count, None);
+        assert_eq!(p2.total_complete, None);
+
+        let fav_p2 = client
+            .list_special("files/favorites", Some("fav-p2"), 100, None, None)
+            .await
+            .unwrap();
+        assert_eq!(fav_p2.total_count, None);
+        assert_eq!(fav_p2.total_complete, None);
+
+        let search_p2 = client
+            .search_files("hit", None, Some("search-p2"), 100, None, None, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(search_p2.total_count, None);
+        assert_eq!(search_p2.total_complete, None);
+    }
+
+    fn make_file_item(id: u64, name: &str) -> FileItem {
+        FileItem {
+            id,
+            name: name.to_string(),
+            sorted_name: None,
+            path: None,
+            kind: "file".to_string(),
+            parent_id: Some(1),
+            size: Some(100),
+            added_at: None,
+            created_at: None,
+            last_modified_at: None,
+            has_thumbnail: false,
+            supported_by: Vec::new(),
+            mime_type: Some("text/plain".to_string()),
+            extension_type: None,
+            is_favorite: false,
+            color: None,
+            categories: Vec::new(),
+            etag: None,
+            hash: None,
+        }
+    }
+
+    fn drive_query(dir_id: u64) -> ViewIndexQuery {
+        ViewIndexQuery {
+            view: "drive".to_string(),
+            dir_id: Some(dir_id),
+            category_id: None,
+            category_ids: None,
+            query: None,
+            search_scope: None,
+            types: None,
+            extensions: None,
+        }
+    }
+
+    async fn wait_for_requests(server: &MockServer, path_substr: &str, expected: usize) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let count = server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .iter()
+                .filter(|r| r.url.path().contains(path_substr))
+                .count();
+            if count >= expected {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {expected} requests matching {path_substr} (got {count})"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn test_bug_2_1_list_recent_files_does_not_drop_files_in_batch() {
+        let server = MockServer::start().await;
+        let entries: Vec<serde_json::Value> = (1..=30u64)
+            .map(|id| {
+                serde_json::json!({
+                    "created_at": 1_700_000_000 + id as i64,
+                    "file": { "id": id, "name": format!("f{id}.txt"), "type": "file" }
+                })
+            })
+            .collect();
+
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/activities"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": entries,
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        let page = client.list_recent_files(None, 24).await.unwrap();
+        assert_eq!(
+            page.files.len(),
+            30,
+            "all valid files returned in the consumed batch must be preserved when has_more=false"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_bug_2_5_invalidate_clears_inflight_and_blocks_stale_broadcast() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(250))
+                    .set_body_json(serde_json::json!({
+                        "result": "success",
+                        "data": [{ "id": 1, "name": "stale.txt", "type": "file" }],
+                        "has_more": false
+                    })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [{ "id": 2, "name": "fresh.txt", "type": "file" }],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let q = drive_query(1);
+
+        let c1 = Arc::clone(&client);
+        let q1 = q.clone();
+        let leader = tokio::spawn(async move { c1.ensure_view_index(&q1, None, false).await });
+        wait_for_requests(&server, "/files/1/files", 1).await;
+
+        let cw = Arc::clone(&client);
+        let qw = q.clone();
+        let waiter = tokio::spawn(async move { cw.ensure_view_index(&qw, None, false).await });
+        // Give waiter a moment to subscribe to leader's watch channel.
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        client.invalidate_shuffle_cache();
+
+        let (post_inv, _, _) = client.ensure_view_index(&q, None, false).await.unwrap();
+        assert_eq!(
+            post_inv[0].id, 2,
+            "caller after invalidate_shuffle_cache must not join stale inflight leader"
+        );
+
+        let (waiter_items, _, _) = waiter.await.unwrap().unwrap();
+        assert_eq!(
+            waiter_items[0].id, 2,
+            "waiter subscribed before invalidate must not receive stale broadcast"
+        );
+
+        let _ = leader.await.unwrap();
+        let (cached, _) = client
+            .get_cached_view_index(&q.cache_key())
+            .expect("fresh entry must remain cached after stale leader completes");
+        assert_eq!(cached[0].id, 2);
+    }
+
+    #[tokio::test]
+    async fn test_bug_3_20a_force_refresh_old_leader_does_not_overwrite_cache() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(250))
+                    .set_body_json(serde_json::json!({
+                        "result": "success",
+                        "data": [{ "id": 1, "name": "old.txt", "type": "file" }],
+                        "has_more": false
+                    })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [{ "id": 2, "name": "new.txt", "type": "file" }],
+                "has_more": false
+            })))
+            .mount(&server)
+            .await;
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let q = drive_query(1);
+
+        let c1 = Arc::clone(&client);
+        let q1 = q.clone();
+        let old_leader = tokio::spawn(async move { c1.ensure_view_index(&q1, None, false).await });
+        wait_for_requests(&server, "/files/1/files", 1).await;
+
+        let (new_items, _, _) = client.ensure_view_index(&q, None, true).await.unwrap();
+        assert_eq!(new_items[0].id, 2);
+
+        let _ = old_leader.await.unwrap();
+        let (cached, _) = client
+            .get_cached_view_index(&q.cache_key())
+            .expect("cache should contain the newer force_refresh result");
+        assert_eq!(
+            cached[0].id, 2,
+            "older leader finishing after force_refresh must not overwrite newer cache entry"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_bug_3_20a_force_refresh_old_leader_drop_does_not_evict_new_leader() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(80))
+                    .set_body_json(serde_json::json!({
+                        "result": "success",
+                        "data": [{ "id": 1, "name": "old.txt", "type": "file" }],
+                        "has_more": false
+                    })),
+            )
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(260))
+                    .set_body_json(serde_json::json!({
+                        "result": "success",
+                        "data": [{ "id": 2, "name": "new.txt", "type": "file" }],
+                        "has_more": false
+                    })),
+            )
+            .mount(&server)
+            .await;
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let q = drive_query(1);
+
+        let c1 = Arc::clone(&client);
+        let q1 = q.clone();
+        let old_leader = tokio::spawn(async move { c1.ensure_view_index(&q1, None, false).await });
+        wait_for_requests(&server, "/files/1/files", 1).await;
+
+        let c2 = Arc::clone(&client);
+        let q2 = q.clone();
+        let new_leader = tokio::spawn(async move { c2.ensure_view_index(&q2, None, true).await });
+        wait_for_requests(&server, "/files/1/files", 2).await;
+
+        // Wait for old leader to finish while new leader is still in flight.
+        let _ = old_leader.await.unwrap();
+
+        let (follower_items, _, _) = client.ensure_view_index(&q, None, false).await.unwrap();
+        let (new_items, _, _) = new_leader.await.unwrap().unwrap();
+        assert_eq!(new_items[0].id, 2);
+        assert_eq!(follower_items[0].id, 2);
+
+        let hits = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.url.path().contains("/files/1/files"))
+            .count();
+        assert_eq!(
+            hits, 2,
+            "old leader guard drop must not evict new force_refresh leader from inflight map"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_bug_3_20b_cancelled_leader_reelects_single_leader() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(150))
+                    .set_body_json(serde_json::json!({
+                        "result": "success",
+                        "data": [{ "id": 42, "name": "ok.txt", "type": "file" }],
+                        "has_more": false
+                    })),
+            )
+            .mount(&server)
+            .await;
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let q = drive_query(1);
+
+        let c_leader = Arc::clone(&client);
+        let q_leader = q.clone();
+        let leader = tokio::spawn(async move { c_leader.ensure_view_index(&q_leader, None, false).await });
+        wait_for_requests(&server, "/files/1/files", 1).await;
+
+        let mut waiters = Vec::new();
+        for _ in 0..5 {
+            let cw = Arc::clone(&client);
+            let qw = q.clone();
+            waiters.push(tokio::spawn(async move {
+                cw.ensure_view_index(&qw, None, false).await
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        leader.abort();
+        let _ = leader.await;
+
+        for w in waiters {
+            let (items, _, _) = w.await.unwrap().unwrap();
+            assert_eq!(items[0].id, 42);
+        }
+
+        let hits = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.url.path().contains("/files/1/files"))
+            .count();
+        assert_eq!(
+            hits, 2,
+            "after leader cancellation, waiters must re-arbitrate a single replacement leader (1 cancelled + 1 replacement = 2)"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_bug_3_1_invalidation_after_success_and_on_categories_and_cancel() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/2/drive/871043/files/10/rename"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "result": "error",
+                "error": { "code": "server_error", "description": "boom" }
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/2/drive/871043/files/10/rename"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": {}
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/2/drive/871043/files/10"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(120))
+                    .set_body_json(serde_json::json!({ "result": "success", "data": {} })),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/2/drive/871043/trash"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "result": "error",
+                "error": { "code": "server_error", "description": "boom" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload"))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "result": "error",
+                "error": { "code": "server_error", "description": "boom" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload/session/sess-empty/finish"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": { "token": "sess-empty", "result": false, "file": null }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/2/drive/871043/categories"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": { "id": 7, "name": "Work" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/2/drive/871043/categories/7"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": { "id": 7, "name": "Personal" }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/2/drive/871043/categories/7"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": true
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/2/drive/871043/cancel"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": true
+            })))
+            .mount(&server)
+            .await;
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let seed_cache = |c: &KDriveClient| {
+            c.seed_view_index("drive:1", vec![make_file_item(10, "a.txt")], true);
+        };
+
+        // Failed requests must not invalidate the cache.
+        seed_cache(&client);
+        assert!(client.rename_file(10, "b.txt").await.is_err());
+        assert!(
+            client.get_cached_view_index("drive:1").is_some(),
+            "failed rename_file must not invalidate view_index_cache"
+        );
+
+        assert!(client.empty_trash().await.is_err());
+        assert!(
+            client.get_cached_view_index("drive:1").is_some(),
+            "failed empty_trash must not invalidate view_index_cache"
+        );
+
+        assert!(client.update_text_file(10, b"hi").await.is_err());
+        assert!(
+            client.get_cached_view_index("drive:1").is_some(),
+            "failed update_text_file must not invalidate view_index_cache"
+        );
+
+        assert!(
+            client
+                .finish_upload_session(None, "sess-empty", 1_700_000_000)
+                .await
+                .is_err()
+        );
+        assert!(
+            client.get_cached_view_index("drive:1").is_some(),
+            "finish_upload_session returning no file must not invalidate view_index_cache"
+        );
+
+        // Successful mutation must invalidate AFTER HTTP finishes, not before.
+        let c_trash = Arc::clone(&client);
+        let trash_task = tokio::spawn(async move { c_trash.trash_file(10).await });
+        wait_for_requests(&server, "/files/10", 1).await;
+        assert!(
+            client.get_cached_view_index("drive:1").is_some(),
+            "cache must remain valid while trash_file HTTP request is still in flight"
+        );
+        trash_task.await.unwrap().unwrap();
+        assert!(
+            client.get_cached_view_index("drive:1").is_none(),
+            "cache must be invalidated after trash_file succeeds"
+        );
+
+        // Successful rename invalidates.
+        seed_cache(&client);
+        client.rename_file(10, "b.txt").await.unwrap();
+        assert!(client.get_cached_view_index("drive:1").is_none());
+
+        // Category mutations and cancel_actions invalidate.
+        seed_cache(&client);
+        client.create_category("Work", "#fff").await.unwrap();
+        assert!(
+            client.get_cached_view_index("drive:1").is_none(),
+            "create_category must invalidate view_index_cache"
+        );
+
+        seed_cache(&client);
+        client.update_category(7, "Personal", None).await.unwrap();
+        assert!(
+            client.get_cached_view_index("drive:1").is_none(),
+            "update_category must invalidate view_index_cache"
+        );
+
+        seed_cache(&client);
+        client.delete_category(7).await.unwrap();
+        assert!(
+            client.get_cached_view_index("drive:1").is_none(),
+            "delete_category must invalidate view_index_cache"
+        );
+
+        seed_cache(&client);
+        client.cancel_actions(&["c-1".to_string()]).await.unwrap();
+        assert!(
+            client.get_cached_view_index("drive:1").is_none(),
+            "cancel_actions must invalidate view_index_cache"
+        );
+    }
+
+    #[test]
+    fn test_is_media_file_ignores_extensionless_media_names() {
+        let make = |name: &str, kind: &str| FileItem {
+            id: 1,
+            name: name.to_string(),
+            sorted_name: None,
+            path: None,
+            kind: kind.to_string(),
+            parent_id: Some(1),
+            size: Some(10),
+            added_at: None,
+            created_at: None,
+            last_modified_at: None,
+            has_thumbnail: false,
+            supported_by: vec![],
+            mime_type: None,
+            extension_type: None,
+            is_favorite: false,
+            color: None,
+            categories: vec![],
+            etag: None,
+            hash: None,
+        };
+
+        for name in ["png", "jpg", "jpeg", "mp4", "ts", "MP3", "wav"] {
+            assert!(
+                !is_media_file(&make(name, "file")),
+                "extensionless file {name:?} must not be classified as media"
+            );
+        }
+        assert!(is_media_file(&make("photo.png", "file")));
+        assert!(is_media_file(&make("clip.ts", "file")));
+        assert!(is_media_file(&make("song.MP3", "file")));
+        assert!(!is_media_file(&make("folder.png", "dir")));
+    }

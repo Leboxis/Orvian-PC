@@ -359,7 +359,8 @@ pub async fn save_upscaled_local(
 fn sanitize_upscaled_filename(name: &str) -> Result<String, AppError> {
     let trimmed = name.trim().trim_end_matches('.');
     if trimmed.is_empty()
-        || trimmed.contains("..")
+        || trimmed == "."
+        || trimmed == ".."
         || trimmed.chars().any(|c| {
             matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0')
                 || (c as u32) < 0x20
@@ -398,6 +399,26 @@ fn sanitize_upscaled_filename(name: &str) -> Result<String, AppError> {
     Ok(trimmed.to_string())
 }
 
+struct StageDirGuard(PathBuf);
+
+impl Drop for StageDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn stage_upscaled_file(
+    src: &std::path::Path,
+    stage_dir: &std::path::Path,
+    safe_name: &str,
+) -> Result<(PathBuf, StageDirGuard), AppError> {
+    tokio::fs::create_dir_all(stage_dir).await?;
+    let guard = StageDirGuard(stage_dir.to_path_buf());
+    let staged_file = stage_dir.join(safe_name);
+    tokio::fs::copy(src, &staged_file).await?;
+    Ok((staged_file, guard))
+}
+
 #[tauri::command]
 pub async fn upload_upscaled_kdrive(
     app: AppHandle,
@@ -415,9 +436,7 @@ pub async fn upload_upscaled_kdrive(
     static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
     let stage_dir = std::env::temp_dir().join(format!("orvian-up-{token}-{seq}"));
-    tokio::fs::create_dir_all(&stage_dir).await?;
-    let staged_file = stage_dir.join(&safe_name);
-    tokio::fs::copy(&src, &staged_file).await?;
+    let (staged_file, _stage_guard) = stage_upscaled_file(&src, &stage_dir, &safe_name).await?;
 
     let res = handle_auth_err(
         &app,
@@ -435,10 +454,47 @@ pub async fn upload_upscaled_kdrive(
             .await,
     );
 
-    let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+    drop(_stage_guard);
     if res.is_ok() {
         let _ = state.db.invalidate_directory_files(parent_id);
         let _ = state.db.invalidate_special_views();
     }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sanitize_upscaled_filename_allows_double_dot_inside_name() {
+        assert_eq!(
+            sanitize_upscaled_filename("vacances..2024_x2.png").unwrap(),
+            "vacances..2024_x2.png"
+        );
+        assert!(sanitize_upscaled_filename(".").is_err());
+        assert!(sanitize_upscaled_filename("..").is_err());
+        assert!(sanitize_upscaled_filename("").is_err());
+        assert!(sanitize_upscaled_filename("a/b.png").is_err());
+        assert!(sanitize_upscaled_filename("a\\b.png").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_stage_upscaled_file_cleans_stage_dir_on_copy_error() {
+        let base = std::env::temp_dir().join(format!("orvian-test-stage-{}", std::process::id()));
+        let stage_dir = base.join("stage");
+        let missing_src = base.join("does-not-exist.png");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let err = stage_upscaled_file(&missing_src, &stage_dir, "out.png").await;
+        let existed_after_err = stage_dir.exists();
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(err.is_err());
+        assert!(
+            !existed_after_err,
+            "stage_dir should be removed when copy fails"
+        );
+    }
 }

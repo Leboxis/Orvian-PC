@@ -462,6 +462,7 @@ impl CacheDb {
     pub fn invalidate_directory_files(&self, parent_id: u64) -> Result<(), AppError> {
         let txn = self.db.begin_write().map_err(db_err)?;
         {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
             let mut pidx = txn.open_table(PARENT_IDX_TABLE).map_err(db_err)?;
             let ids: Vec<u64> = pidx
                 .range((parent_id, 0u64)..=(parent_id, u64::MAX))
@@ -470,6 +471,15 @@ impl CacheDb {
                 .collect();
             for id in ids {
                 pidx.remove((parent_id, id)).map_err(db_err)?;
+                let still_owned_here = files
+                    .get(id)
+                    .map_err(db_err)?
+                    .and_then(|g| serde_json::from_str::<FileItem>(g.value()).ok())
+                    .map(|f| f.parent_id.is_none() || f.parent_id == Some(parent_id))
+                    .unwrap_or(true);
+                if still_owned_here {
+                    files.remove(id).map_err(db_err)?;
+                }
             }
             let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
             let order_key = format!("dir_order:{parent_id}");
@@ -484,6 +494,45 @@ impl CacheDb {
                 .filter(|k| k.starts_with(&cursor_prefix))
                 .collect();
             for key in cursor_keys {
+                meta.remove(key.as_str()).map_err(db_err)?;
+            }
+        }
+        txn.commit().map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Drops every cached directory listing without touching preferences, pinned spaces, or other metadata.
+    pub fn invalidate_all_directories(&self) -> Result<(), AppError> {
+        let txn = self.db.begin_write().map_err(db_err)?;
+        {
+            let mut files = txn.open_table(FILES_TABLE).map_err(db_err)?;
+            let file_ids: Vec<u64> = files
+                .iter()
+                .map_err(db_err)?
+                .filter_map(|r| r.ok().map(|(k, _)| k.value()))
+                .collect();
+            for id in file_ids {
+                files.remove(id).map_err(db_err)?;
+            }
+
+            let mut pidx = txn.open_table(PARENT_IDX_TABLE).map_err(db_err)?;
+            let pidx_keys: Vec<(u64, u64)> = pidx
+                .iter()
+                .map_err(db_err)?
+                .filter_map(|r| r.ok().map(|(k, _)| k.value()))
+                .collect();
+            for k in pidx_keys {
+                pidx.remove(k).map_err(db_err)?;
+            }
+
+            let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
+            let dir_meta_keys: Vec<String> = meta
+                .iter()
+                .map_err(db_err)?
+                .filter_map(|r| r.ok().map(|(k, _)| k.value().to_string()))
+                .filter(|k| k.starts_with("dir_order:") || k.starts_with("dir_cursor:"))
+                .collect();
+            for key in dir_meta_keys {
                 meta.remove(key.as_str()).map_err(db_err)?;
             }
         }
@@ -794,7 +843,7 @@ mod tests {
         let db = CacheDb::open_in_memory().unwrap();
         let items = vec![sample_file(1, "a.txt", 10)];
         db.upsert_directory_files(10, &items, true).unwrap();
-        let page = PagedFiles::from_page(items, None, false);
+        let page = PagedFiles::from_page(items, None, false, None);
         db.set_cached_special_view("favorites", &page).unwrap();
         assert!(db.get_cached_special_view("favorites").unwrap().is_some());
 
@@ -915,5 +964,44 @@ mod tests {
         db.invalidate_directory_files(10).unwrap();
         assert_eq!(db.get_directory_cursor(10, "name", "asc").unwrap(), None);
         assert_eq!(db.get_directory_cursor(10, "size", "desc").unwrap(), None);
+    }
+
+    #[test]
+    fn test_invalidate_directory_files_prunes_files_table_without_orphans() {
+        let db = CacheDb::open_in_memory().unwrap();
+        db.upsert_directory_files(
+            10,
+            &[sample_file(1, "owned.txt", 10), sample_file(2, "moved.txt", 10)],
+            true,
+        )
+        .unwrap();
+        db.upsert_directory_files(20, &[sample_file(2, "moved.txt", 20)], false)
+            .unwrap();
+        // Simulate a stale PARENT_IDX_TABLE reference in dir 10 pointing to file 2 now owned by dir 20.
+        {
+            let txn = db.db.begin_write().unwrap();
+            {
+                let mut pidx = txn.open_table(PARENT_IDX_TABLE).unwrap();
+                pidx.insert((10, 2), ()).unwrap();
+            }
+            txn.commit().unwrap();
+        }
+
+        db.invalidate_directory_files(10).unwrap();
+
+        let txn = db.db.begin_read().unwrap();
+        let files = txn.open_table(FILES_TABLE).unwrap();
+        let pidx = txn.open_table(PARENT_IDX_TABLE).unwrap();
+        assert!(
+            files.get(1).unwrap().is_none(),
+            "file 1 owned by dir 10 must be removed from FILES_TABLE"
+        );
+        assert!(
+            files.get(2).unwrap().is_some(),
+            "file 2 owned by dir 20 must be preserved in FILES_TABLE"
+        );
+        assert!(pidx.get((10, 1)).unwrap().is_none());
+        assert!(pidx.get((10, 2)).unwrap().is_none());
+        assert!(pidx.get((20, 2)).unwrap().is_some());
     }
 }

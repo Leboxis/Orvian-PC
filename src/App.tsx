@@ -184,7 +184,9 @@ export default function App() {
     st.startOptimisticTransfer(txId, firstName, 'upload', { localPaths: paths });
     void api
       .uploadLocalPaths(txId, paths, destId, st.handleTransferEvent)
-      .then(() => useDriveStore.getState().refreshAfterMutation())
+      .then(() =>
+        useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destId }),
+      )
       .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
   }, []);
 
@@ -952,8 +954,8 @@ export default function App() {
         onToggleCategory={(catId, isAssign) => {
           void resolveSelectedTargets((i) => i.id).then((ids) => {
             if (ids.length === 0) return;
-            useDriveStore.getState().optimisticCategory(ids, catId, isAssign);
             const run = () => {
+              useDriveStore.getState().optimisticCategory(ids, catId, isAssign);
               void api
                 .setItemsCategory(ids, catId, isAssign)
                 .catch((err) => {
@@ -970,8 +972,8 @@ export default function App() {
         onToggleFavorite={(favorite) => {
           void resolveSelectedTargets((i) => i.id).then((ids) => {
             if (ids.length === 0) return;
-            useDriveStore.getState().optimisticFavorite(ids, favorite);
             const run = () => {
+              useDriveStore.getState().optimisticFavorite(ids, favorite);
               void api
                 .setItemsFavorite(ids, favorite)
                 .then((res) => {
@@ -1002,13 +1004,13 @@ export default function App() {
           void resolveSelectedTargets((i): [number, number] => [i.id, i.parent_id ?? rootFolder.id]).then(
             (targets) => {
               if (targets.length === 0) return;
-              useDriveStore
-                .getState()
-                .optimisticRemove(
-                  targets.map(([id]) => id),
-                  { affectsTrash: true },
-                );
               const run = () => {
+                useDriveStore
+                  .getState()
+                  .optimisticRemove(
+                    targets.map(([id]) => id),
+                    { affectsTrash: true },
+                  );
                 void api
                   .restoreTrashItems(targets)
                   .then((res) => {
@@ -1059,53 +1061,37 @@ export default function App() {
           const ids = pendingTrash.items.map((i) => i.id);
           const isPermanent = pendingTrash.permanent;
           setPendingTrash({ items: [], permanent: false });
-          useDriveStore.getState().optimisticRemove(ids, { affectsTrash: true });
-          const req = isPermanent
-            ? api.permanentlyDeleteTrashItems(ids)
-            : api.trashItems(ids);
-          void req
-            .then((res) => {
-              if (!isPermanent && res?.cancel_ids?.length) {
-                useDriveStore.getState().recordUndo('Mise à la corbeille', res.cancel_ids);
-              }
-              if (res?.failed?.length) {
+          const run = () => {
+            useDriveStore.getState().optimisticRemove(ids, { affectsTrash: true });
+            const req = isPermanent
+              ? api.permanentlyDeleteTrashItems(ids)
+              : api.trashItems(ids);
+            void req
+              .then((res) => {
+                if (!isPermanent && res?.cancel_ids?.length) {
+                  useDriveStore.getState().recordUndo('Mise à la corbeille', res.cancel_ids);
+                }
+                if (res?.failed?.length) {
+                  useDriveStore.getState().setApiError({
+                    message: isPermanent
+                      ? `${res.failed.length} élément(s) n'ont pas pu être supprimés définitivement.`
+                      : `${res.failed.length} élément(s) n'ont pas pu être mis à la corbeille.`,
+                  });
+                  void useDriveStore.getState().refreshCurrent();
+                }
+                void useDriveStore.getState().refreshTrashCount();
+              })
+              .catch((err) => {
                 useDriveStore.getState().setApiError({
                   message: isPermanent
-                    ? `${res.failed.length} élément(s) n'ont pas pu être supprimés définitivement.`
-                    : `${res.failed.length} élément(s) n'ont pas pu être mis à la corbeille.`,
+                    ? `Impossible de supprimer définitivement : ${toErrorMessage(err)}`
+                    : `Impossible de mettre à la corbeille : ${toErrorMessage(err)}`,
+                  retry: run,
                 });
                 void useDriveStore.getState().refreshCurrent();
-              }
-              void useDriveStore.getState().refreshTrashCount();
-            })
-            .catch((err) => {
-              useDriveStore.getState().setApiError({
-                message: isPermanent
-                  ? `Impossible de supprimer définitivement : ${toErrorMessage(err)}`
-                  : `Impossible de mettre à la corbeille : ${toErrorMessage(err)}`,
-                retry: () => {
-                  useDriveStore.getState().optimisticRemove(ids, { affectsTrash: true });
-                  const retryReq = isPermanent
-                    ? api.permanentlyDeleteTrashItems(ids)
-                    : api.trashItems(ids);
-                  void retryReq
-                    .then((res) => {
-                      if (!isPermanent && res?.cancel_ids?.length) {
-                        useDriveStore
-                          .getState()
-                          .recordUndo('Mise à la corbeille', res.cancel_ids);
-                      }
-                      void useDriveStore.getState().refreshTrashCount();
-                    })
-                    .catch((retryErr) =>
-                      useDriveStore.getState().setApiError({
-                        message: `Impossible de renouveler l'opération : ${toErrorMessage(retryErr)}`,
-                      }),
-                    );
-                },
               });
-              void useDriveStore.getState().refreshCurrent();
-            });
+          };
+          run();
         }}
       />
 
@@ -1305,8 +1291,8 @@ export default function App() {
               ? !st.excludedIds.has(ctxMenu.item.id)
               : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
             const exec = (ids: number[]) => {
-              useDriveStore.getState().optimisticFavorite(ids, nextFav);
               const run = () => {
+                useDriveStore.getState().optimisticFavorite(ids, nextFav);
                 const req =
                   ids.length > 1
                     ? api.setItemsFavorite(ids, nextFav)
@@ -1335,8 +1321,8 @@ export default function App() {
               ? !st.excludedIds.has(ctxMenu.item.id)
               : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
             const exec = (ids: number[]) => {
-              useDriveStore.getState().optimisticCategory(ids, catId, assign);
               const run = () => {
+                useDriveStore.getState().optimisticCategory(ids, catId, assign);
                 const req =
                   ids.length > 1
                     ? api.setItemsCategory(ids, catId, assign)
@@ -1372,13 +1358,13 @@ export default function App() {
               ? !st.excludedIds.has(ctxMenu.item.id)
               : st.selectedIds.size > 1 && st.selectedIds.has(ctxMenu.item.id);
             const exec = (targets: [number, number][]) => {
-              useDriveStore
-                .getState()
-                .optimisticRemove(
-                  targets.map(([id]) => id),
-                  { affectsTrash: true },
-                );
               const run = () => {
+                useDriveStore
+                  .getState()
+                  .optimisticRemove(
+                    targets.map(([id]) => id),
+                    { affectsTrash: true },
+                  );
                 void api
                   .restoreTrashItems(targets)
                   .then((res) => {
