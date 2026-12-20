@@ -15,6 +15,7 @@ import {
 import { CopyButton } from './CopyButton';
 import { MediaActions } from './MediaActions';
 import type { Category } from '../lib/tauri';
+import { usePrefsStore } from '../stores/prefsStore';
 
 interface VideoPlayerProps {
   src: string;
@@ -77,8 +78,15 @@ export function VideoPlayer({
   const [seekOffset, setSeekOffset] = useState(0);
   const [isSeeking, setIsSeeking] = useState(false);
   const [playing, setPlaying] = useState(true);
-  const [muted, setMuted] = useState(false);
-  const [volume, setVolume] = useState(1);
+  const [muted, setMuted] = useState(() =>
+    Boolean(usePrefsStore.getState().prefs.video_player?.muted),
+  );
+  const [volume, setVolume] = useState(() => {
+    const saved = usePrefsStore.getState().prefs.video_player?.volume;
+    return typeof saved === 'number' && Number.isFinite(saved)
+      ? Math.max(0, Math.min(1, saved))
+      : 1;
+  });
   const [speed, setSpeed] = useState(1);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -248,11 +256,11 @@ export function VideoPlayer({
   }, [speed]);
 
   const toggleMute = useCallback(() => {
-    setMuted((m) => {
-      const next = !m;
-      if (videoRef.current) videoRef.current.muted = next;
-      return next;
-    });
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    if (videoRef.current) videoRef.current.muted = next;
+    usePrefsStore.getState().setVideoAudio(volumeRef.current, next);
   }, []);
 
   const toggleFullscreen = useCallback(async () => {
@@ -647,6 +655,7 @@ export function VideoPlayer({
                   videoRef.current.volume = val;
                   videoRef.current.muted = val === 0;
                 }
+                usePrefsStore.getState().setVideoAudio(val, val === 0);
               }}
               className="w-16 h-1 accent-white cursor-pointer"
             />

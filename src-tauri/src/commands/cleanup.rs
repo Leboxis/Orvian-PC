@@ -94,7 +94,7 @@ pub async fn scan_drive_cleanup(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Mon Drive".to_string());
-    let min_sim = min_similarity_pct.unwrap_or(97).clamp(50, 100);
+    let min_sim = min_similarity_pct.unwrap_or(90).clamp(50, 100);
 
     let mut queue: VecDeque<DirTask> = VecDeque::new();
     let mut visited: HashSet<u64> = HashSet::new();

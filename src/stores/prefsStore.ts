@@ -29,6 +29,8 @@ export const DEFAULT_PREFS: UserPreferences = {
     layout: 'standard',
     controls_order: ['play', 'skip_back', 'skip_forward', 'volume', 'speed', 'pip', 'fullscreen'],
     auto_hide: true,
+    volume: 1,
+    muted: false,
   },
 };
 
@@ -53,6 +55,7 @@ export function applyThemeAndAccent(prefs: UserPreferences) {
 }
 
 let themeTransitionTimer: number | null = null;
+let videoAudioSaveTimer: number | null = null;
 let systemThemeListenerAttached = false;
 
 function ensureSystemThemeListener() {
@@ -78,6 +81,7 @@ interface PrefsState {
   setPersonalizeOpen: (open: boolean) => void;
   loadPrefs: () => Promise<void>;
   updatePrefs: (patch: Partial<UserPreferences>) => Promise<void>;
+  setVideoAudio: (volume: number, muted: boolean) => void;
   setCardWidthLive: (width: number) => void;
   savePinnedSpaces: (spaces: PinnedSpace[]) => Promise<void>;
   pinFolder: (folderId: number, label: string, color?: string) => Promise<void>;
@@ -136,6 +140,27 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
     } catch {
       // persisted on next successful write
     }
+  },
+
+  setVideoAudio: (volume, muted) => {
+    const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
+    set((s) => ({
+      prefs: {
+        ...s.prefs,
+        video_player: {
+          ...s.prefs.video_player,
+          volume: clamped,
+          muted,
+        },
+      },
+    }));
+    if (videoAudioSaveTimer != null) window.clearTimeout(videoAudioSaveTimer);
+    videoAudioSaveTimer = window.setTimeout(() => {
+      videoAudioSaveTimer = null;
+      void api.savePreferences(usePrefsStore.getState().prefs).catch(() => {
+        // persisted on next successful write
+      });
+    }, 250);
   },
 
   setCardWidthLive: (width) => {

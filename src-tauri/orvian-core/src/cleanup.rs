@@ -167,10 +167,95 @@ fn match_kind_priority(kind: &str) -> u8 {
     }
 }
 
+const STOPWORDS: &[&str] = &[
+    // French determiners, articles, prepositions, conjunctions, pronouns
+    "le", "la", "les", "un", "une", "des", "du", "de", "au", "aux", "et", "ou", "en", "dans",
+    "sur", "sous", "par", "pour", "avec", "sans", "ce", "cet", "cette", "ces", "mon", "ma", "mes",
+    "ton", "ta", "tes", "son", "sa", "ses", "nos", "vos", "leur", "leurs", "qui", "que", "quoi",
+    "dont", "ne", "pas", "plus", "se", "si", "je", "tu", "il", "elle", "on", "nous", "vous",
+    "ils", "elles", "est", "sont", "comme", "mais", "car", "donc", "ni", "vers", "chez", "entre",
+    "tout", "tous", "toute", "toutes",
+    // English determiners, articles, prepositions, conjunctions, pronouns
+    "the", "an", "of", "to", "in", "at", "by", "for", "with", "from", "and", "or", "but", "nor",
+    "not", "is", "are", "was", "were", "be", "been", "as", "it", "its", "this", "that", "these",
+    "those", "my", "your", "his", "her", "our", "their", "he", "she", "we", "they", "into", "onto",
+    "over", "under", "out", "off", "up", "down", "about", "after", "before", "all", "any", "some",
+    "no", "so", "if", "than", "then", "just", "very", "too",
+];
+
+fn fold_diacritics_keep_case(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'É' | 'È' | 'Ê' | 'Ë' => out.push('E'),
+            'à' | 'â' | 'ä' => out.push('a'),
+            'À' | 'Â' | 'Ä' => out.push('A'),
+            'î' | 'ï' => out.push('i'),
+            'Î' | 'Ï' => out.push('I'),
+            'ô' | 'ö' => out.push('o'),
+            'Ô' | 'Ö' => out.push('O'),
+            'ù' | 'û' | 'ü' => out.push('u'),
+            'Ù' | 'Û' | 'Ü' => out.push('U'),
+            'ç' => out.push('c'),
+            'Ç' => out.push('C'),
+            'œ' => out.push_str("oe"),
+            'Œ' => out.push_str("OE"),
+            'æ' => out.push_str("ae"),
+            'Æ' => out.push_str("AE"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Extracts meaningful lowercase tokens (len >= 2, stopwords removed) from a filename stem.
+pub fn meaningful_name_words(name: &str) -> HashSet<String> {
+    let stem = match name.rsplit_once('.') {
+        Some((s, _)) if !s.is_empty() => s,
+        _ => name,
+    };
+    let folded = fold_diacritics_keep_case(stem);
+    let mut words = HashSet::new();
+    let mut current = String::new();
+    let mut prev_is_lower_or_digit = false;
+
+    let flush = |buf: &mut String, out: &mut HashSet<String>| {
+        if buf.is_empty() {
+            return;
+        }
+        let token = buf.to_lowercase();
+        buf.clear();
+        if token.chars().count() >= 2 && !STOPWORDS.contains(&token.as_str()) {
+            out.insert(token);
+        }
+    };
+
+    for ch in folded.chars() {
+        if ch.is_alphanumeric() {
+            if ch.is_uppercase() && prev_is_lower_or_digit {
+                flush(&mut current, &mut words);
+            }
+            prev_is_lower_or_digit = ch.is_lowercase() || ch.is_ascii_digit();
+            current.push(ch);
+        } else {
+            flush(&mut current, &mut words);
+            prev_is_lower_or_digit = false;
+        }
+    }
+    flush(&mut current, &mut words);
+    words
+}
+
+/// Returns true if two word sets share at least `min_words` common tokens.
+pub fn has_min_common_words(a: &HashSet<String>, b: &HashSet<String>, min_words: usize) -> bool {
+    a.intersection(b).count() >= min_words
+}
+
 /// Groups duplicate files across 3 tiers without duplicating any file across groups:
 /// 1. Exact content `hash` (`size > 0`)
 /// 2. Exact case-insensitive `name + size` (`size > 0`)
-/// 3. Visual thumbnail dHash similarity `>= min_similarity_pct`
+/// 3. Visual thumbnail dHash similarity `>= min_similarity_pct` AND >= 2 meaningful common words
 pub fn build_duplicate_groups(
     files: Vec<CleanupFileItem>,
     visual_hashes: &HashMap<u64, u64>,
@@ -261,7 +346,7 @@ pub fn build_duplicate_groups(
         });
     }
 
-    // Phase 3: Visual dHash similarity among remaining ungrouped items
+    // Phase 3: Visual dHash similarity + at least 2 meaningful common filename words
     let mut candidates: Vec<(u64, u64)> = by_id
         .keys()
         .filter_map(|id| visual_hashes.get(id).copied().map(|h| (*id, h)))
@@ -269,13 +354,32 @@ pub fn build_duplicate_groups(
     candidates.sort_by_key(|(id, _)| *id);
 
     if candidates.len() >= 2 {
+        let words_by_id: HashMap<u64, HashSet<String>> = candidates
+            .iter()
+            .filter_map(|(id, _)| {
+                by_id
+                    .get(id)
+                    .map(|it| (*id, meaningful_name_words(&it.name)))
+            })
+            .collect();
         let mut uf = UnionFind::new(candidates.len());
         for i in 0..candidates.len() {
-            let hi = candidates[i].1;
+            let (id_i, hi) = candidates[i];
+            let Some(words_i) = words_by_id.get(&id_i) else {
+                continue;
+            };
+            if words_i.len() < 2 {
+                continue;
+            }
             for j in (i + 1)..candidates.len() {
-                let hj = candidates[j].1;
-                if dhash_similarity_pct(hi, hj) >= min_sim {
-                    uf.union(i, j);
+                let (id_j, hj) = candidates[j];
+                if dhash_similarity_pct(hi, hj) < min_sim {
+                    continue;
+                }
+                if let Some(words_j) = words_by_id.get(&id_j) {
+                    if has_min_common_words(words_i, words_j, 2) {
+                        uf.union(i, j);
+                    }
                 }
             }
         }
@@ -407,6 +511,24 @@ mod tests {
     }
 
     #[test]
+    fn meaningful_name_words_filters_determiners_and_splits_camelcase() {
+        let words = meaningful_name_words("Le_Grand_ÉtéDeLaPlage_2025.jpg");
+        assert!(words.contains("grand"));
+        assert!(words.contains("ete"));
+        assert!(words.contains("plage"));
+        assert!(words.contains("2025"));
+        assert!(!words.contains("le"));
+        assert!(!words.contains("de"));
+        assert!(!words.contains("la"));
+
+        let en = meaningful_name_words("The_Sunset_of_the_Beach.png");
+        assert!(en.contains("sunset"));
+        assert!(en.contains("beach"));
+        assert!(!en.contains("the"));
+        assert!(!en.contains("of"));
+    }
+
+    #[test]
     fn build_duplicate_groups_tiers_no_overlap_and_sorting() {
         let files = vec![
             // Hash duplicate (different names, same hash)
@@ -415,9 +537,15 @@ mod tests {
             // Name + size duplicate (no hash)
             make_item(3, "Report.PDF", 500, 200, None),
             make_item(4, "report.pdf", 500, 400, None),
-            // Visual duplicate (different name, size, no hash)
-            make_item(5, "shot_a.jpg", 2000, 150, None),
-            make_item(6, "shot_b.jpg", 1800, 250, None),
+            // Visual duplicate (>= 90% AND >= 2 meaningful common words: vacances, plage)
+            make_item(5, "vacances_plage_ete.jpg", 2000, 150, None),
+            make_item(6, "vacances_plage_copie.jpg", 1800, 250, None),
+            // Visually identical but only determiners in common -> must NOT group
+            make_item(10, "le_de_la_chat.jpg", 1500, 120, None),
+            make_item(11, "le_de_la_chien.jpg", 1500, 130, None),
+            // Visually identical but only 1 meaningful word in common -> must NOT group
+            make_item(12, "soleil_matin.jpg", 1500, 120, None),
+            make_item(13, "soleil_soir.jpg", 1500, 130, None),
             // Zero-byte files should be ignored
             make_item(7, "empty.txt", 0, 100, Some("xxh3:empty")),
             make_item(8, "empty.txt", 0, 101, Some("xxh3:empty")),
@@ -429,10 +557,14 @@ mod tests {
         visual_hashes.insert(1, 0u64);
         visual_hashes.insert(2, 0u64);
         visual_hashes.insert(5, 0b1111_1111_0000_0000u64);
-        visual_hashes.insert(6, 0b1111_1111_0000_0001u64); // 1 bit diff -> 98%
+        visual_hashes.insert(6, 0b1111_1111_0000_1111u64); // 4 bits diff -> 93%
+        visual_hashes.insert(10, 0xAAAA_AAAA_AAAA_AAAAu64);
+        visual_hashes.insert(11, 0xAAAA_AAAA_AAAA_AAAAu64);
+        visual_hashes.insert(12, 0x5555_5555_5555_5555u64);
+        visual_hashes.insert(13, 0x5555_5555_5555_5555u64);
         visual_hashes.insert(9, u64::MAX);
 
-        let groups = build_duplicate_groups(files, &visual_hashes, 97);
+        let groups = build_duplicate_groups(files, &visual_hashes, 90);
         assert_eq!(groups.len(), 3);
 
         // No file appears in more than one group
@@ -447,7 +579,7 @@ mod tests {
         assert_eq!(groups[0].match_kind, "visual");
         assert_eq!(groups[0].items[0].id, 6); // newest kept at index 0
         assert_eq!(groups[0].reclaimable_bytes, 2000);
-        assert!(groups[0].similarity_pct >= 97);
+        assert!(groups[0].similarity_pct >= 90);
 
         assert_eq!(groups[1].match_kind, "hash");
         assert_eq!(groups[1].items[0].id, 2);

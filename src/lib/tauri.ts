@@ -74,6 +74,8 @@ export interface VideoPlayerPrefs {
   layout: 'minimal' | 'standard' | 'pro' | string;
   controls_order: string[];
   auto_hide: boolean;
+  volume?: number;
+  muted?: boolean;
 }
 
 export interface UserPreferences {
@@ -468,7 +470,7 @@ export const api = {
       rootDirId: opts.rootDirId ?? null,
       rootName: opts.rootName ?? null,
       includeVisual: opts.includeVisual ?? true,
-      minSimilarityPct: opts.minSimilarityPct ?? 97,
+      minSimilarityPct: opts.minSimilarityPct ?? 90,
       onEvent: channel,
     });
   },

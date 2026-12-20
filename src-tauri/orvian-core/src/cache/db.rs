@@ -18,6 +18,10 @@ pub struct PinnedSpace {
     pub sort_order: i32,
 }
 
+fn default_video_volume() -> f64 {
+    1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct VideoPlayerPrefs {
@@ -25,6 +29,10 @@ pub struct VideoPlayerPrefs {
     pub layout: String,
     pub controls_order: Vec<String>,
     pub auto_hide: bool,
+    #[serde(default = "default_video_volume")]
+    pub volume: f64,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 impl Default for VideoPlayerPrefs {
@@ -42,6 +50,8 @@ impl Default for VideoPlayerPrefs {
                 "fullscreen".into(),
             ],
             auto_hide: true,
+            volume: 1.0,
+            muted: false,
         }
     }
 }
@@ -716,5 +726,26 @@ mod tests {
         db.remove_files(&[2]).unwrap();
         let rows = db.get_directory_files(10, "name", false).unwrap();
         assert_eq!(rows.iter().map(|f| f.id).collect::<Vec<_>>(), vec![1, 3]);
+    }
+
+    #[test]
+    fn test_video_player_audio_prefs_default_and_roundtrip() {
+        // Legacy JSON without volume/muted must default cleanly to 1.0 and false.
+        let legacy: VideoPlayerPrefs = serde_json::from_str(
+            r#"{"controls_position":"floating","layout":"standard","controls_order":["play"],"auto_hide":true}"#,
+        )
+        .unwrap();
+        assert!((legacy.volume - 1.0).abs() < f64::EPSILON);
+        assert!(!legacy.muted);
+
+        let db = CacheDb::open_in_memory().unwrap();
+        let mut prefs = UserPreferences::default();
+        prefs.video_player.volume = 0.35;
+        prefs.video_player.muted = true;
+        db.save_preferences(&prefs).unwrap();
+
+        let loaded = db.get_preferences().unwrap();
+        assert!((loaded.video_player.volume - 0.35).abs() < f64::EPSILON);
+        assert!(loaded.video_player.muted);
     }
 }

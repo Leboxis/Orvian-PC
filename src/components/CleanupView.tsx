@@ -173,7 +173,7 @@ export const CleanupView = memo(function CleanupView() {
           rootDirId: useFolder ? targetFolder.id : rootFolder.id,
           rootName: useFolder ? targetFolder.name : rootFolder.name,
           includeVisual,
-          minSimilarityPct: 97,
+          minSimilarityPct: 90,
         },
         (ev) => {
           if (mountedRef.current && ev.event === 'Progress') {
@@ -357,7 +357,7 @@ export const CleanupView = memo(function CleanupView() {
               <span>Doublons & Nettoyage</span>
             </div>
             <p className="text-[12.5px] text-ink-secondary mt-1">
-              Détecte les fichiers identiques (hash, nom &amp; taille), les miniatures similaires (≥ 97 %) et les dossiers vides.
+              Détecte les fichiers identiques (hash, nom &amp; taille), les miniatures similaires (≥ 90 % + 2 mots communs) et les dossiers vides.
             </p>
           </div>
 
@@ -442,7 +442,7 @@ export const CleanupView = memo(function CleanupView() {
               className="accent-[var(--user-accent)] w-3.5 h-3.5 cursor-pointer"
             />
             <IconPhoto size={14} stroke={1.75} className="text-ink-muted" />
-            <span>Comparer aussi les miniatures (≥ 97 %)</span>
+            <span>Comparer aussi les miniatures (≥ 90 % · 2 mots communs)</span>
           </label>
         </div>
 
@@ -609,7 +609,7 @@ export const CleanupView = memo(function CleanupView() {
                       ['all', 'Tous', matchCounts.all],
                       ['hash', 'Hash exact', matchCounts.hash],
                       ['name_size', 'Nom & taille', matchCounts.name_size],
-                      ['visual', 'Visuels ≥ 97 %', matchCounts.visual],
+                      ['visual', 'Visuels ≥ 90 %', matchCounts.visual],
                     ] as const
                   ).map(([key, label, count]) => (
                     <button

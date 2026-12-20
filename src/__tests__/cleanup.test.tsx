@@ -64,7 +64,7 @@ const sampleReport: CleanupReport = {
     {
       id: 'visual-1',
       match_kind: 'visual',
-      similarity_pct: 98,
+      similarity_pct: 92,
       reclaimable_bytes: 1024,
       items: [
         {
@@ -147,7 +147,7 @@ describe('Doublons & Nettoyage sub-tab in StorageView', () => {
     // Trigger manual scan
     fireEvent.click(screen.getByRole('button', { name: /Lancer l’analyse/i }));
     await screen.findByText('Hash identique');
-    expect(screen.getByText('Visuel 98%')).toBeInTheDocument();
+    expect(screen.getByText('Visuel 92%')).toBeInTheDocument();
 
     // Discreet parent paths on duplicates
     expect(screen.getByText('Mon Drive / Admin / 2025')).toBeInTheDocument();

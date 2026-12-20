@@ -6,6 +6,7 @@ import { TransferPill } from '../components/TransferPill';
 import { VideoPlayer } from '../components/VideoPlayer';
 import { api } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
+import { DEFAULT_PREFS, usePrefsStore } from '../stores/prefsStore';
 
 describe('Critical bug regression proofs', () => {
   beforeEach(() => {
@@ -204,5 +205,41 @@ describe('Critical bug regression proofs', () => {
     });
     rerender(<TransferPill />);
     expect(screen.getByTestId('transfer-toast')).toBeInTheDocument();
+  });
+
+  it('VideoPlayer persists volume and mute in prefsStore across remounts', async () => {
+    vi.useFakeTimers();
+    const saveSpy = vi.spyOn(api, 'savePreferences').mockResolvedValue(undefined);
+    usePrefsStore.setState({
+      prefs: {
+        ...DEFAULT_PREFS,
+        video_player: { ...DEFAULT_PREFS.video_player, volume: 1, muted: false },
+      },
+    });
+    try {
+      const first = render(
+        <VideoPlayer src="http://127.0.0.1:9999/media/1?nonce=x" title="clip.mp4" />,
+      );
+      const slider = screen.getByRole('slider', { name: 'Volume' }) as HTMLInputElement;
+      expect(slider.value).toBe('1');
+
+      fireEvent.change(slider, { target: { value: '0.35' } });
+      expect(usePrefsStore.getState().prefs.video_player.volume).toBe(0.35);
+      expect(usePrefsStore.getState().prefs.video_player.muted).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy.mock.calls[0][0].video_player.volume).toBe(0.35);
+      expect(saveSpy.mock.calls[0][0].video_player.muted).toBe(false);
+      first.unmount();
+
+      render(<VideoPlayer src="http://127.0.0.1:9999/media/2?nonce=y" title="clip2.mp4" />);
+      const restoredSlider = screen.getByRole('slider', { name: 'Volume' }) as HTMLInputElement;
+      expect(restoredSlider.value).toBe('0.35');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
