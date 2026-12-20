@@ -1,5 +1,7 @@
-﻿mod media;
+﻿mod cleanup;
+mod media;
 mod storage;
+pub use cleanup::*;
 pub use media::*;
 pub use storage::*;
 
@@ -97,6 +99,7 @@ pub async fn auth_save_token(
     auth::set_token(&trimmed)?;
     state.client.set_token(Some(trimmed));
     invalidate_storage_analytics_cache();
+    invalidate_cleanup_report_cache();
     let _ = state.db.clear_storage_analytics();
     Ok((profile, drive))
 }
@@ -106,6 +109,7 @@ pub async fn auth_clear_token(state: State<'_, AppState>) -> Result<(), AppError
     auth::delete_token()?;
     state.client.set_token(None);
     invalidate_storage_analytics_cache();
+    invalidate_cleanup_report_cache();
     let _ = state.db.clear_user_data();
     let _ = state.thumbs.clear();
     state.upscaler.clear_cache();

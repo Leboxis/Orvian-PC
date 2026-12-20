@@ -82,6 +82,8 @@ pub struct FileItem {
     pub categories: Vec<FileCategoryRef>,
     #[serde(default)]
     pub etag: Option<String>,
+    #[serde(default)]
+    pub hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -267,4 +269,54 @@ pub struct StorageAnalytics {
     pub analyzed_files: u64,
     pub categories: Vec<StorageCategoryStats>,
     pub history: Vec<StorageHistoryPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CleanupFileItem {
+    pub id: u64,
+    pub name: String,
+    pub parent_id: Option<u64>,
+    pub parent_path: String,
+    pub size: u64,
+    pub last_modified_at: Option<i64>,
+    pub has_thumbnail: bool,
+    pub mime_type: Option<String>,
+    pub extension_type: Option<String>,
+    pub is_favorite: bool,
+    pub hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DuplicateGroup {
+    pub id: String,
+    /// "hash" | "name_size" | "visual"
+    pub match_kind: String,
+    pub similarity_pct: u8,
+    pub reclaimable_bytes: u64,
+    pub items: Vec<CleanupFileItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EmptyFolderItem {
+    pub id: u64,
+    pub name: String,
+    pub parent_id: Option<u64>,
+    pub parent_path: String,
+    pub last_modified_at: Option<i64>,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CleanupReport {
+    pub root_dir_id: u64,
+    pub root_name: String,
+    pub scanned_dirs: u64,
+    pub scanned_files: u64,
+    pub visual_compared: u64,
+    pub total_reclaimable_bytes: u64,
+    pub duplicate_groups: Vec<DuplicateGroup>,
+    pub empty_folders: Vec<EmptyFolderItem>,
+    pub truncated: bool,
+    pub cancelled: bool,
+    pub scanned_at: i64,
 }

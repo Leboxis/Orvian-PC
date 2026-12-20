@@ -22,6 +22,7 @@ import {
 } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { usePrefsStore } from '../stores/prefsStore';
+import { CleanupView } from './CleanupView';
 
 function categoryIcon(key: string) {
   switch (key) {
@@ -228,7 +229,7 @@ function HistorySparkline({
   );
 }
 
-export const StorageView = memo(function StorageView() {
+const StorageOverview = memo(function StorageOverview() {
   const [data, setData] = useState<StorageAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -345,8 +346,7 @@ export const StorageView = memo(function StorageView() {
   const dominantCat = nonEmptyCategories[0] ?? null;
 
   return (
-    <div className="h-full overflow-y-auto pr-1 pb-20">
-      <div className="max-w-[1120px] mx-auto flex flex-col gap-5 pt-4">
+    <div className="flex flex-col gap-5">
         <section className="rounded-[16px] bg-surface border border-border-subtle p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
@@ -688,6 +688,49 @@ export const StorageView = memo(function StorageView() {
             })}
           </div>
         </section>
+    </div>
+  );
+});
+
+export const StorageView = memo(function StorageView() {
+  const [tab, setTab] = useState<'overview' | 'cleanup'>('overview');
+
+  return (
+    <div className="h-full overflow-y-auto pr-1 pb-20">
+      <div className="max-w-[1120px] mx-auto flex flex-col gap-5 pt-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="relative flex items-center p-0.5 rounded-[11px] bg-tray border border-border-subtle">
+            {(
+              [
+                ['overview', "Vue d'ensemble"],
+                ['cleanup', 'Doublons & Nettoyage'],
+              ] as const
+            ).map(([key, label]) => {
+              const active = tab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setTab(key)}
+                  className={`relative z-10 h-8 px-3.5 rounded-[9px] text-[12.5px] font-medium transition-colors cursor-pointer ${
+                    active ? 'text-ink' : 'text-ink-muted hover:text-ink-secondary'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="storage-subtab-pill"
+                      transition={{ type: 'spring', stiffness: 500, damping: 35 }}
+                      className="absolute inset-0 rounded-[9px] bg-surface-active -z-10"
+                    />
+                  )}
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {tab === 'overview' ? <StorageOverview /> : <CleanupView />}
       </div>
     </div>
   );

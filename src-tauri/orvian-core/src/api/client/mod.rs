@@ -459,6 +459,35 @@ impl KDriveClient {
         Ok(PagedFiles::from_page(files, next_cursor, has_more))
     }
 
+    pub async fn list_directory_for_cleanup(
+        &self,
+        dir_id: u64,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<PagedFiles, AppError> {
+        let resp = self
+            .send_with_retry(|| {
+                let mut req = self
+                    .authed(
+                        Method::GET,
+                        &format!("/3/drive/{DRIVE_ID}/files/{dir_id}/files"),
+                    )?
+                    .query(&[
+                        ("with", "supported_by,is_favorite"),
+                        ("limit", &limit.to_string()),
+                    ]);
+                if let Some(c) = cursor {
+                    req = req.query(&[("cursor", c)]);
+                }
+                Ok(req)
+            })
+            .await?;
+        let (mut files, next_cursor, has_more): (Vec<FileItem>, _, _) =
+            self.parse_envelope(resp).await?;
+        normalize_items(&mut files);
+        Ok(PagedFiles::from_page(files, next_cursor, has_more))
+    }
+
     pub async fn get_file(&self, file_id: u64) -> Result<FileItem, AppError> {
         let resp = self
             .authed(Method::GET, &format!("/3/drive/{DRIVE_ID}/files/{file_id}"))?

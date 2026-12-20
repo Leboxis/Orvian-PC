@@ -177,6 +177,62 @@ export interface StorageAnalytics {
   history: StorageHistoryPoint[];
 }
 
+export interface CleanupFileItem {
+  id: number;
+  name: string;
+  parent_id: number | null;
+  parent_path: string;
+  size: number;
+  last_modified_at: number | null;
+  has_thumbnail: boolean;
+  mime_type: string | null;
+  extension_type: string | null;
+  is_favorite: boolean;
+  hash: string | null;
+}
+
+export interface DuplicateGroup {
+  id: string;
+  match_kind: 'hash' | 'name_size' | 'visual' | string;
+  similarity_pct: number;
+  reclaimable_bytes: number;
+  items: CleanupFileItem[];
+}
+
+export interface EmptyFolderItem {
+  id: number;
+  name: string;
+  parent_id: number | null;
+  parent_path: string;
+  last_modified_at: number | null;
+  color: string | null;
+}
+
+export interface CleanupReport {
+  root_dir_id: number;
+  root_name: string;
+  scanned_dirs: number;
+  scanned_files: number;
+  visual_compared: number;
+  total_reclaimable_bytes: number;
+  duplicate_groups: DuplicateGroup[];
+  empty_folders: EmptyFolderItem[];
+  truncated: boolean;
+  cancelled: boolean;
+  scanned_at: number;
+}
+
+export type CleanupScanEvent = {
+  event: 'Progress';
+  data: {
+    phase: 'scanning' | 'visual' | string;
+    scanned_dirs: number;
+    scanned_files: number;
+    processed_thumbs: number;
+    total_thumbs: number;
+  };
+};
+
 export type TransferEvent =
   | {
       event: 'Started';
@@ -396,6 +452,27 @@ export const api = {
   getCacheStats: () => invoke<CacheStats>('get_cache_stats'),
   clearThumbCache: () => invoke<number>('clear_thumb_cache'),
   getStorageAnalytics: () => invoke<StorageAnalytics>('get_storage_analytics'),
+  scanDriveCleanup: (
+    opts: {
+      rootDirId?: number | null;
+      rootName?: string | null;
+      includeVisual?: boolean;
+      minSimilarityPct?: number;
+    },
+    onEvent: (ev: CleanupScanEvent) => void,
+  ) => {
+    const channel = new Channel<CleanupScanEvent>();
+    channel.onmessage = onEvent;
+    return invoke<CleanupReport>('scan_drive_cleanup', {
+      rootDirId: opts.rootDirId ?? null,
+      rootName: opts.rootName ?? null,
+      includeVisual: opts.includeVisual ?? true,
+      minSimilarityPct: opts.minSimilarityPct ?? 80,
+      onEvent: channel,
+    });
+  },
+  cancelCleanupScan: () => invoke<void>('cancel_cleanup_scan'),
+  getCachedCleanupReport: () => invoke<CleanupReport | null>('get_cached_cleanup_report'),
   upscaleImage: (fileId: number, scale: 2 | 4, onEvent: (ev: UpscaleEvent) => void) => {
     const channel = new Channel<UpscaleEvent>();
     channel.onmessage = onEvent;

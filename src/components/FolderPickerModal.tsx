@@ -11,12 +11,12 @@ import { api, type FileItem } from '../lib/tauri';
 
 interface FolderPickerModalProps {
   open: boolean;
-  mode?: 'move' | 'copy';
+  mode?: 'move' | 'copy' | 'select';
   itemCount: number;
   excludedIds: number[];
   rootFolder: { id: number; name: string };
   onCancel: () => void;
-  onConfirm: (destDirId: number) => Promise<void> | void;
+  onConfirm: (destDirId: number, destDirName?: string) => Promise<void> | void;
 }
 
 export function FolderPickerModal({
@@ -29,6 +29,7 @@ export function FolderPickerModal({
   onConfirm,
 }: FolderPickerModalProps) {
   const isCopy = mode === 'copy';
+  const isSelect = mode === 'select';
   const [trail, setTrail] = useState<{ id: number; name: string }[]>([rootFolder]);
   const [folders, setFolders] = useState<FileItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -92,7 +93,7 @@ export function FolderPickerModal({
     setSubmitting(true);
     setError(null);
     try {
-      await onConfirm(currentDir.id);
+      await onConfirm(currentDir.id, currentDir.name);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -104,7 +105,13 @@ export function FolderPickerModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isCopy ? 'Copier vers un dossier' : 'Déplacer vers un dossier'}
+      aria-label={
+        isSelect
+          ? 'Choisir un dossier à analyser'
+          : isCopy
+            ? 'Copier vers un dossier'
+            : 'Déplacer vers un dossier'
+      }
       onClick={() => !submitting && onCancel()}
       className="fixed inset-0 z-[65] bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
     >
@@ -128,10 +135,12 @@ export function FolderPickerModal({
             </span>
             <div className="min-w-0">
               <h2 className="text-[15px] font-semibold tracking-[-0.02em] text-ink truncate">
-                {isCopy ? 'Copier' : 'Déplacer'} {itemCount > 1 ? `${itemCount} éléments` : '1 élément'}
+                {isSelect
+                  ? 'Choisir un dossier à analyser'
+                  : `${isCopy ? 'Copier' : 'Déplacer'} ${itemCount > 1 ? `${itemCount} éléments` : '1 élément'}`}
               </h2>
               <p className="text-[11.5px] text-ink-muted truncate">
-                Destination : {currentDir.name}
+                {isSelect ? `Dossier : ${currentDir.name}` : `Destination : ${currentDir.name}`}
               </p>
             </div>
           </div>
@@ -230,12 +239,16 @@ export function FolderPickerModal({
             className="h-9 rounded-[10px] text-white text-[13px] font-medium transition-opacity hover:brightness-110 active:scale-[0.98] disabled:opacity-45 cursor-pointer"
           >
             {submitting
-              ? isCopy
-                ? 'Copie…'
-                : 'Déplacement…'
-              : isCopy
-                ? 'Copier ici'
-                : 'Déplacer ici'}
+              ? isSelect
+                ? 'Sélection…'
+                : isCopy
+                  ? 'Copie…'
+                  : 'Déplacement…'
+              : isSelect
+                ? 'Analyser ce dossier'
+                : isCopy
+                  ? 'Copier ici'
+                  : 'Déplacer ici'}
           </button>
         </div>
       </motion.div>

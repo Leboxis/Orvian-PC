@@ -645,6 +645,7 @@ mod tests {
             color: None,
             categories: vec![],
             etag: None,
+            hash: None,
         }
     }
 
