@@ -112,6 +112,36 @@ export interface QuickLookInfo {
   transcode_url: string;
 }
 
+export type SubtitleStage =
+  | 'queued'
+  | 'downloading_model'
+  | 'extracting_audio'
+  | 'transcribing'
+  | 'downloading_translator'
+  | 'translating'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface SubtitleInfo {
+  file_id: number;
+  subtitle_url: string;
+  source_language: string | null;
+  translated: boolean;
+  cue_count: number;
+  model_name: string;
+}
+
+export interface SubtitleProgressEvent {
+  file_id: number;
+  file_name: string;
+  stage: SubtitleStage;
+  percent: number;
+  detail: string;
+  error: string | null;
+  info: SubtitleInfo | null;
+}
+
 export type UpscaleEvent =
   | { event: 'DownloadingModel'; data: { percent: number } }
   | { event: 'Running'; data: { tile: number; total_tiles: number; percent: number; backend: string } }
@@ -406,6 +436,12 @@ export const api = {
   deleteCategory: (categoryId: number) => invoke<void>('delete_category', { categoryId }),
   getQuicklookInfo: (fileId: number) => invoke<QuickLookInfo>('get_quicklook_info', { fileId }),
   prewarmVideo: (fileId: number) => invoke<void>('prewarm_video', { fileId }),
+  getSubtitleStatus: (fileId: number) =>
+    invoke<SubtitleInfo | null>('get_subtitle_status', { fileId }),
+  getSubtitleVtt: (fileId: number) => invoke<string | null>('get_subtitle_vtt', { fileId }),
+  startSubtitleGeneration: (fileId: number, fileName: string) =>
+    invoke<SubtitleInfo | null>('start_subtitle_generation', { fileId, fileName }),
+  cancelSubtitleJob: (fileId: number) => invoke<boolean>('cancel_subtitle_job', { fileId }),
   readTextPreview: (fileId: number, size: number) =>
     invoke<TextPreviewResult>('read_text_preview', { fileId, size }),
   saveTextFile: (fileId: number, content: string) =>

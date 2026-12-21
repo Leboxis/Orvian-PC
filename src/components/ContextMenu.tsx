@@ -5,17 +5,20 @@ import {
   IconDownload,
   IconFolderOpen,
   IconFolderSymlink,
+  IconLoader2,
   IconPalette,
   IconPencil,
   IconPin,
   IconRestore,
   IconStar,
   IconStarFilled,
+  IconSubtitlesAi,
   IconTag,
   IconTrash,
   IconTrashX,
 } from '@tabler/icons-react';
 import { motion } from 'motion/react';
+import { classifyPreview } from '../lib/format';
 import type { Category, FileItem } from '../lib/tauri';
 
 interface ContextMenuProps {
@@ -25,9 +28,11 @@ interface ContextMenuProps {
   isPinned: boolean;
   inTrash?: boolean;
   selectedCount?: number;
+  subtitleStatus?: 'idle' | 'running' | 'ready';
   onClose: () => void;
   onOpenLocation?: () => void;
   onDownload: () => void;
+  onPrepareSubtitles?: () => void;
   onRename: () => void;
   onMove?: () => void;
   onCopy?: () => void;
@@ -48,9 +53,11 @@ export function ContextMenu({
   isPinned,
   inTrash = false,
   selectedCount = 1,
+  subtitleStatus = 'idle',
   onClose,
   onOpenLocation,
   onDownload,
+  onPrepareSubtitles,
   onRename,
   onMove,
   onCopy,
@@ -148,6 +155,35 @@ export function ContextMenu({
         <IconDownload size={15} stroke={1.75} />
         Télécharger
       </button>
+      {!inTrash &&
+        onPrepareSubtitles &&
+        item.type !== 'dir' &&
+        classifyPreview(item.name, item.mime_type) === 'video' && (
+          <button
+            type="button"
+            disabled={subtitleStatus === 'running' || subtitleStatus === 'ready'}
+            className={`${btn} disabled:opacity-60 disabled:cursor-default`}
+            onClick={() => {
+              onPrepareSubtitles();
+              onClose();
+            }}
+          >
+            {subtitleStatus === 'running' ? (
+              <IconLoader2 size={15} stroke={1.75} className="animate-spin shrink-0" />
+            ) : subtitleStatus === 'ready' ? (
+              <IconCheck size={15} stroke={2} className="text-emerald-400 shrink-0" />
+            ) : (
+              <IconSubtitlesAi size={15} stroke={1.75} className="shrink-0" />
+            )}
+            <span className="truncate">
+              {subtitleStatus === 'running'
+                ? 'Sous-titres FR en cours…'
+                : subtitleStatus === 'ready'
+                  ? 'Sous-titres FR prêts'
+                  : 'Préparer les sous-titres (FR)'}
+            </span>
+          </button>
+        )}
       {!inTrash && (
         <button
           type="button"

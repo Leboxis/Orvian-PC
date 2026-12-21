@@ -5,6 +5,7 @@ use orvian_core::api::client::KDriveClient;
 use orvian_core::auth;
 use orvian_core::cache::db::CacheDb;
 use orvian_core::proxy::MediaProxy;
+use orvian_core::subtitles::SubtitleManager;
 use orvian_core::thumbs::ThumbCache;
 use orvian_core::transfers::TransferManager;
 use orvian_core::upscale::Upscaler;
@@ -130,10 +131,16 @@ pub fn run() {
                 data_dir.join("models"),
                 upscale_cache_dir.clone(),
             ));
+            let subtitle_cache_dir = data_dir.join("subtitles_cache");
+            let subtitles = Arc::new(SubtitleManager::new(
+                data_dir.join("models").join("subtitles"),
+                subtitle_cache_dir.clone(),
+            ));
             let proxy = Arc::new(
                 tauri::async_runtime::block_on(MediaProxy::start(
                     client.clone(),
                     upscale_cache_dir,
+                    subtitle_cache_dir,
                 ))
                 .map_err(|e| format!("failed to start QuickLook media proxy: {e}"))?,
             );
@@ -148,6 +155,7 @@ pub fn run() {
                 proxy,
                 transfers,
                 upscaler,
+                subtitles,
                 local_thumb_sem,
             });
             if let Some(window) = app.get_webview_window("main") {
@@ -220,6 +228,10 @@ pub fn run() {
             commands::cancel_upscale,
             commands::save_upscaled_local,
             commands::upload_upscaled_kdrive,
+            commands::get_subtitle_status,
+            commands::get_subtitle_vtt,
+            commands::start_subtitle_generation,
+            commands::cancel_subtitle_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Orvian");

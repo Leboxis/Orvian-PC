@@ -15,6 +15,7 @@ import { FileUploadOverlay } from './components/FileUploadOverlay';
 import { FolderColorModal } from './components/FolderColorModal';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { PromptModal } from './components/PromptModal';
+import { classifyPreview } from './lib/format';
 import { matchesSearchQuery, parseSearchQuery } from './lib/searchQuery';
 import { prewarmVideoImmediate, warmProxySessionInfo } from './lib/videoPrewarm';
 import { useAutoLoadFilteredEmpty } from './hooks/useAutoLoadFilteredEmpty';
@@ -33,13 +34,15 @@ const StorageView = lazy(() =>
 );
 import { Sidebar } from './components/Sidebar';
 import { SubHeaderBar } from './components/SubHeaderBar';
+import { SubtitleToast } from './components/SubtitleToast';
 import { TokenOnboardingModal } from './components/TokenOnboardingModal';
 import { Topbar } from './components/Topbar';
 import { TransferPill } from './components/TransferPill';
 import { UpdateToast } from './components/UpdateToast';
-import { api, type FileItem, type VideoMeta, type ViewTotalSummary } from './lib/tauri';
+import { api, type FileItem, type SubtitleProgressEvent, type VideoMeta, type ViewTotalSummary } from './lib/tauri';
 import { classifyFileFilterType, classifyVideoQuality, useDriveStore } from './stores/driveStore';
 import { usePrefsStore } from './stores/prefsStore';
+import { isSubtitleJobRunning, useSubtitleStore } from './stores/subtitleStore';
 import { useUpdateStore } from './stores/updateStore';
 
 function toErrorMessage(err: unknown): string {
@@ -150,6 +153,32 @@ export default function App() {
   const [ctxMenu, setCtxMenu] = useState<{ item: FileItem; pos: { x: number; y: number } } | null>(
     null,
   );
+  const ctxVideoId =
+    ctxMenu &&
+    ctxMenu.item.type !== 'dir' &&
+    classifyPreview(ctxMenu.item.name, ctxMenu.item.mime_type) === 'video'
+      ? ctxMenu.item.id
+      : null;
+  const ctxSubtitleStatus = useSubtitleStore((s) => {
+    if (ctxVideoId == null) return 'idle' as const;
+    const job = s.jobs[ctxVideoId];
+    if (job && isSubtitleJobRunning(job.stage)) return 'running' as const;
+    if (s.ready[ctxVideoId]) return 'ready' as const;
+    return 'idle' as const;
+  });
+  useEffect(() => {
+    if (ctxVideoId == null || useSubtitleStore.getState().ready[ctxVideoId]) return;
+    let cancelled = false;
+    void api
+      .getSubtitleStatus(ctxVideoId)
+      .then((info) => {
+        if (!cancelled && info) useSubtitleStore.getState().setReadyInfo(info);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [ctxVideoId]);
   const [pendingTrash, setPendingTrash] = useState<{
     items: { id: number; name: string }[];
     permanent: boolean;
@@ -365,13 +394,14 @@ export default function App() {
     let unlistenSpecial: (() => void) | undefined;
     let unlistenViewTotal: (() => void) | undefined;
     let unlistenVideoMeta: (() => void) | undefined;
+    let unlistenSubtitle: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
 
     // Late-resolving listener registrations are immediately unregistered if the
     // component unmounted meanwhile, so no handler can run twice.
     const keep = (
       unlisten: () => void,
-      slot: 'auth' | 'folder' | 'special' | 'viewTotal' | 'videoMeta' | 'drop',
+      slot: 'auth' | 'folder' | 'special' | 'viewTotal' | 'videoMeta' | 'subtitle' | 'drop',
     ) => {
       if (disposed) {
         unlisten();
@@ -382,6 +412,7 @@ export default function App() {
       else if (slot === 'special') unlistenSpecial = unlisten;
       else if (slot === 'viewTotal') unlistenViewTotal = unlisten;
       else if (slot === 'videoMeta') unlistenVideoMeta = unlisten;
+      else if (slot === 'subtitle') unlistenSubtitle = unlisten;
       else unlistenDrop = unlisten;
     };
 
@@ -447,6 +478,14 @@ export default function App() {
       .then((u) => keep(u, 'videoMeta'))
       .catch(() => {});
 
+    void listen<SubtitleProgressEvent>('subtitle-job-progress', (ev) => {
+      if (ev.payload) {
+        useSubtitleStore.getState().applyProgress(ev.payload);
+      }
+    })
+      .then((u) => keep(u, 'subtitle'))
+      .catch(() => {});
+
     try {
       void getCurrentWebview()
         .onDragDropEvent((ev) => {
@@ -477,6 +516,7 @@ export default function App() {
       unlistenSpecial?.();
       unlistenViewTotal?.();
       unlistenVideoMeta?.();
+      unlistenSubtitle?.();
       unlistenDrop?.();
     };
   }, [initiateUpload, setAuthenticated]);
@@ -1046,6 +1086,7 @@ export default function App() {
           <QuickLookModal items={visibleItems} onDownload={handleQuickLookDownload} />
         </Suspense>
       )}
+      <SubtitleToast undoToastVisible={Boolean(undoToast)} />
       <TransferPill />
       <UpdateToast />
       {personalizeOpen && (
@@ -1181,7 +1222,12 @@ export default function App() {
             }
             return st.selectedIds.has(ctxMenu.item.id) ? st.selectedIds.size : 1;
           })()}
+          subtitleStatus={ctxSubtitleStatus}
           onClose={() => setCtxMenu(null)}
+          onPrepareSubtitles={() => {
+            const target = ctxMenu.item;
+            void useSubtitleStore.getState().startGeneration(target.id, target.name);
+          }}
           onOpenLocation={
             !isTrashContext && ctxMenu.item.parent_id != null
               ? () => {

@@ -1,9 +1,11 @@
 ﻿mod cleanup;
 mod media;
 mod storage;
+mod subtitles;
 pub use cleanup::*;
 pub use media::*;
 pub use storage::*;
+pub use subtitles::*;
 
 use crate::state::AppState;
 use orvian_core::api::client::{KDriveClient, ViewIndexQuery};
@@ -113,6 +115,8 @@ pub async fn auth_clear_token(state: State<'_, AppState>) -> Result<(), AppError
     let _ = state.db.clear_user_data();
     let _ = state.thumbs.clear();
     state.upscaler.clear_cache();
+    state.subtitles.cancel_all();
+    state.subtitles.clear_cache();
     Ok(())
 }
 

@@ -4,20 +4,26 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconDownload,
+  IconLoader2,
   IconMaximize,
   IconMinimize,
   IconPlayerPauseFilled,
   IconPlayerPlayFilled,
+  IconSubtitles,
+  IconSubtitlesAi,
   IconVolume,
   IconVolumeOff,
   IconX,
 } from '@tabler/icons-react';
 import { CopyButton } from './CopyButton';
 import { MediaActions } from './MediaActions';
-import type { Category } from '../lib/tauri';
+import { api, type Category } from '../lib/tauri';
+import { findActiveCue, parseVtt, type VttCue } from '../lib/vtt';
 import { usePrefsStore } from '../stores/prefsStore';
+import { isSubtitleJobRunning, useSubtitleStore } from '../stores/subtitleStore';
 
 interface VideoPlayerProps {
+  fileId?: number;
   src: string;
   fallbackSrc?: string;
   title: string;
@@ -52,6 +58,7 @@ function fmtTime(sec: number): string {
  * with automatic invisible ffmpeg transcode fallback and direct/transcode seeking.
  */
 export function VideoPlayer({
+  fileId,
   src,
   fallbackSrc,
   title,
@@ -96,6 +103,98 @@ export function VideoPlayer({
   const [controlsHovered, setControlsHovered] = useState(false);
   const [catMenuOpen, setCatMenuOpen] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(false);
+  const [subtitleCues, setSubtitleCues] = useState<VttCue[]>([]);
+  const [subtitlesLoadedFor, setSubtitlesLoadedFor] = useState<number | null>(null);
+  const [subtitleNoticeError, setSubtitleNoticeError] = useState<string | null>(null);
+
+  const [autoEnableSubtitles, setAutoEnableSubtitles] = useState(false);
+  const autoEnableSubtitlesRef = useRef(false);
+  autoEnableSubtitlesRef.current = autoEnableSubtitles;
+  const vttFetchInflightRef = useRef<number | null>(null);
+  const subtitleJob = useSubtitleStore((s) => (fileId != null ? s.jobs[fileId] : undefined));
+  const subtitleReadyInfo = useSubtitleStore((s) => (fileId != null ? s.ready[fileId] : undefined));
+  const subtitleRunning = isSubtitleJobRunning(subtitleJob?.stage);
+  const hasSubtitlesReady =
+    fileId != null && (Boolean(subtitleReadyInfo) || (subtitlesLoadedFor === fileId && subtitleCues.length > 0));
+
+  useEffect(() => {
+    setSubtitlesEnabled(false);
+    setSubtitleCues([]);
+    setSubtitlesLoadedFor(null);
+    setSubtitleNoticeError(null);
+    setAutoEnableSubtitles(false);
+    autoEnableSubtitlesRef.current = false;
+    vttFetchInflightRef.current = null;
+    if (fileId == null) return;
+    let cancelled = false;
+    void api
+      .getSubtitleStatus(fileId)
+      .then((info) => {
+        if (!cancelled && info) {
+          useSubtitleStore.getState().setReadyInfo(info);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fileId]);
+
+  useEffect(() => {
+    if (
+      fileId == null ||
+      !subtitleReadyInfo ||
+      subtitlesLoadedFor === fileId ||
+      vttFetchInflightRef.current === fileId
+    ) {
+      return;
+    }
+    let cancelled = false;
+    vttFetchInflightRef.current = fileId;
+    void api
+      .getSubtitleVtt(fileId)
+      .then((raw) => {
+        if (cancelled || !raw) return;
+        const parsed = parseVtt(raw);
+        setSubtitleCues(parsed);
+        setSubtitlesLoadedFor(fileId);
+        if (autoEnableSubtitlesRef.current && parsed.length > 0) {
+          autoEnableSubtitlesRef.current = false;
+          setAutoEnableSubtitles(false);
+          setSubtitlesEnabled(true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (vttFetchInflightRef.current === fileId) {
+          vttFetchInflightRef.current = null;
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (vttFetchInflightRef.current === fileId) {
+        vttFetchInflightRef.current = null;
+      }
+    };
+  }, [fileId, subtitleReadyInfo, subtitlesLoadedFor]);
+
+  useEffect(() => {
+    if (!subtitleJob) return;
+    if (subtitleJob.stage === 'cancelled') {
+      autoEnableSubtitlesRef.current = false;
+      setAutoEnableSubtitles(false);
+    } else if (subtitleJob.stage === 'failed' && autoEnableSubtitlesRef.current) {
+      autoEnableSubtitlesRef.current = false;
+      setAutoEnableSubtitles(false);
+      setSubtitleNoticeError(subtitleJob.error || subtitleJob.detail || 'Échec des sous-titres.');
+    }
+  }, [subtitleJob]);
+
+  const activeCue = useMemo(
+    () => (subtitlesEnabled && subtitleCues.length > 0 ? findActiveCue(subtitleCues, currentTime) : null),
+    [subtitlesEnabled, subtitleCues, currentTime],
+  );
 
   const isTranscodeStream = activeSrc.includes('mode=transcode');
 
@@ -232,6 +331,27 @@ export function VideoPlayer({
     hideTimer.current = window.setTimeout(() => setControlsVisible(false), 2600);
   }, []);
 
+  const toggleSubtitles = useCallback(() => {
+    if (fileId == null) return;
+    revealControls();
+    setSubtitleNoticeError(null);
+    if (hasSubtitlesReady && subtitlesLoadedFor === fileId) {
+      setSubtitlesEnabled((prev) => !prev);
+      return;
+    }
+    if (hasSubtitlesReady || subtitleRunning) {
+      setAutoEnableSubtitles((prev) => {
+        const next = !prev;
+        autoEnableSubtitlesRef.current = next;
+        return next;
+      });
+      return;
+    }
+    autoEnableSubtitlesRef.current = true;
+    setAutoEnableSubtitles(true);
+    void useSubtitleStore.getState().startGeneration(fileId, title);
+  }, [fileId, hasSubtitlesReady, revealControls, subtitleRunning, subtitlesLoadedFor, title]);
+
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
@@ -339,11 +459,14 @@ export function VideoPlayer({
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         void toggleFullscreen();
+      } else if (e.key.toLowerCase() === 'c' && fileId != null) {
+        e.preventDefault();
+        toggleSubtitles();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [revealControls, skip, toggleFullscreen, toggleMute, togglePlay]);
+  }, [fileId, revealControls, skip, toggleFullscreen, toggleMute, togglePlay, toggleSubtitles]);
 
   const seekFromPointer = (clientX: number, commit: boolean) => {
     const rect = progressRef.current?.getBoundingClientRect();
@@ -556,6 +679,65 @@ export function VideoPlayer({
         </button>
       )}
 
+      {/* French AI subtitle cue overlay */}
+      {activeCue && (
+        <div
+          data-testid="video-subtitle-cue"
+          className={`pointer-events-none absolute inset-x-0 z-15 flex justify-center px-8 transition-[bottom] duration-200 ${
+            showChrome ? 'bottom-24' : 'bottom-10'
+          }`}
+        >
+          <span className="max-w-[82%] rounded-[7px] bg-black/75 px-3.5 py-1.5 text-center text-[clamp(14px,2.1vw,22px)] font-medium leading-snug text-white shadow-lg whitespace-pre-line backdrop-blur-[2px]">
+            {activeCue.text}
+          </span>
+        </div>
+      )}
+
+      {/* Subtle inline status chip while generating from inside the player or on error */}
+      {fileId != null &&
+        ((subtitleRunning && autoEnableSubtitles) || subtitleNoticeError) && (
+          <div
+            role="status"
+            className={`absolute left-1/2 -translate-x-1/2 z-25 flex items-center gap-2 rounded-full bg-black/75 border border-white/15 backdrop-blur-md px-3 py-1.5 text-[12px] text-white/90 shadow-lg transition-[bottom] duration-200 ${
+              showChrome ? 'bottom-20' : 'bottom-6'
+            }`}
+          >
+            {subtitleRunning ? (
+              <>
+                <IconLoader2 size={13} stroke={2} className="animate-spin shrink-0" />
+                <span className="tabular-data whitespace-nowrap">
+                  {subtitleJob?.detail || 'Génération des sous-titres FR…'}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Annuler la génération des sous-titres"
+                  onClick={() => {
+                    autoEnableSubtitlesRef.current = false;
+                    setAutoEnableSubtitles(false);
+                    void useSubtitleStore.getState().cancelGeneration(fileId);
+                  }}
+                  className="w-4 h-4 rounded-full hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                >
+                  <IconX size={11} stroke={2} />
+                </button>
+              </>
+            ) : (
+              <>
+                <IconAlertTriangle size={13} stroke={2} className="text-rose-400 shrink-0" />
+                <span className="max-w-sm truncate">{subtitleNoticeError}</span>
+                <button
+                  type="button"
+                  aria-label="Fermer"
+                  onClick={() => setSubtitleNoticeError(null)}
+                  className="w-4 h-4 rounded-full hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                >
+                  <IconX size={11} stroke={2} />
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
       {/* Untitled UI bottom control bar (`size="lg"`) */}
       <div
         data-testid="video-controls-bar"
@@ -666,6 +848,50 @@ export function VideoPlayer({
               className="w-16 h-1 accent-white cursor-pointer"
             />
           </div>
+
+          {/* AI French Subtitles toggle */}
+          {fileId != null && (
+            <button
+              type="button"
+              aria-label="Sous-titres IA (FR)"
+              aria-pressed={subtitlesEnabled}
+              title={
+                subtitleRunning
+                  ? `${subtitleJob?.detail || 'Génération des sous-titres FR…'}`
+                  : hasSubtitlesReady
+                    ? subtitlesEnabled
+                      ? 'Masquer les sous-titres FR (C)'
+                      : 'Afficher les sous-titres FR (C)'
+                    : 'Générer et afficher les sous-titres IA en français (C)'
+              }
+              onClick={toggleSubtitles}
+              className={`relative h-8 min-w-8 px-1.5 rounded-[8px] flex items-center justify-center gap-1 transition-colors active:scale-95 cursor-pointer shrink-0 ${
+                subtitlesEnabled
+                  ? 'bg-white text-black'
+                  : 'text-white/90 hover:text-white hover:bg-white/15'
+              }`}
+            >
+              {subtitleRunning ? (
+                <IconLoader2 size={15} stroke={2} className="animate-spin" />
+              ) : subtitlesEnabled ? (
+                <IconSubtitles size={16} stroke={1.9} />
+              ) : (
+                <IconSubtitlesAi size={16} stroke={1.75} />
+              )}
+              {subtitleRunning && (
+                <span className="text-[10.5px] font-semibold tabular-data leading-none">
+                  {subtitleJob?.percent ?? 0}%
+                </span>
+              )}
+              {!subtitleRunning && hasSubtitlesReady && !subtitlesEnabled && (
+                <span
+                  aria-hidden="true"
+                  style={{ backgroundColor: 'var(--user-accent)' }}
+                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full"
+                />
+              )}
+            </button>
+          )}
 
           {/* Speed cycling button */}
           <button

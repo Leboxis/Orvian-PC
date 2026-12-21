@@ -114,6 +114,7 @@ struct ProxyState {
     no_redirect_http: reqwest::Client,
     nonce: String,
     upscale_cache_dir: PathBuf,
+    subtitle_cache_dir: PathBuf,
     port: u16,
     internal_tokens: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
     redirect_cache: Arc<Mutex<LruCache<u64, (String, Instant)>>>,
@@ -124,7 +125,7 @@ struct ProxyState {
     inflight_prewarm: Arc<Mutex<HashSet<u64>>>,
 }
 
-struct InternalTokenGuard {
+pub struct InternalTokenGuard {
     tokens: Arc<Mutex<HashMap<String, (u64, Instant)>>>,
     token: String,
 }
@@ -385,7 +386,11 @@ pub struct MediaProxy {
 }
 
 impl MediaProxy {
-    pub async fn start(client: Arc<KDriveClient>, upscale_cache_dir: PathBuf) -> Result<Self, AppError> {
+    pub async fn start(
+        client: Arc<KDriveClient>,
+        upscale_cache_dir: PathBuf,
+        subtitle_cache_dir: PathBuf,
+    ) -> Result<Self, AppError> {
         let mut bytes = [0u8; 16];
         rand::rng().fill(&mut bytes);
         let nonce: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -408,6 +413,7 @@ impl MediaProxy {
             no_redirect_http,
             nonce: nonce.clone(),
             upscale_cache_dir,
+            subtitle_cache_dir,
             port,
             internal_tokens: Arc::new(Mutex::new(HashMap::new())),
             redirect_cache: Arc::new(Mutex::new(LruCache::new(
@@ -422,6 +428,7 @@ impl MediaProxy {
         let app = Router::new()
             .route("/media/{file_id}", get(handle_media).head(handle_media))
             .route("/upscaled/{token}", get(handle_upscaled).head(handle_upscaled))
+            .route("/subtitles/{file_id}", get(handle_subtitle).head(handle_subtitle))
             .route("/internal/raw/{token}", get(handle_internal_raw).head(handle_internal_raw))
             .with_state(state.clone());
 
@@ -684,6 +691,21 @@ impl MediaProxy {
         format!(
             "http://127.0.0.1:{}/upscaled/{token}?nonce={}",
             self.port, self.nonce
+        )
+    }
+
+    pub fn url_for_subtitle(&self, file_id: u64) -> String {
+        format!(
+            "http://127.0.0.1:{}/subtitles/{file_id}?nonce={}",
+            self.port, self.nonce
+        )
+    }
+
+    pub fn issue_internal_raw_url(&self, file_id: u64) -> (String, InternalTokenGuard) {
+        let (tok, guard) = self.state.issue_internal_token(file_id);
+        (
+            format!("http://127.0.0.1:{}/internal/raw/{tok}", self.port),
+            guard,
         )
     }
 
@@ -1451,6 +1473,54 @@ async fn handle_upscaled(
         .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
 }
 
+async fn handle_subtitle(
+    State(state): State<ProxyState>,
+    method: Method,
+    Path(file_id): Path<u64>,
+    Query(q): Query<MediaQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !q
+        .nonce
+        .as_deref()
+        .is_some_and(|n| constant_time_eq(n, state.nonce.as_str()))
+    {
+        return (StatusCode::FORBIDDEN, "Forbidden").into_response();
+    }
+    if state.client.token().is_none() {
+        return (StatusCode::UNAUTHORIZED, "Auth required").into_response();
+    }
+    let path = state.subtitle_cache_dir.join(format!("{file_id}.fr.vtt"));
+    if method == Method::HEAD {
+        let Ok(meta) = tokio::fs::metadata(&path).await else {
+            return (StatusCode::NOT_FOUND, "Not found").into_response();
+        };
+        return with_security_and_cors(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/vtt; charset=utf-8")
+                .header("cache-control", "private, no-cache")
+                .header("content-length", meta.len().to_string()),
+            &headers,
+        )
+        .body(Body::empty())
+        .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response());
+    }
+    let Ok(bytes) = tokio::fs::read(&path).await else {
+        return (StatusCode::NOT_FOUND, "Not found").into_response();
+    };
+    with_security_and_cors(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/vtt; charset=utf-8")
+            .header("cache-control", "private, no-cache")
+            .header("content-length", bytes.len().to_string()),
+        &headers,
+    )
+    .body(Body::from(bytes))
+    .unwrap_or_else(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Body error").into_response())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1461,7 +1531,7 @@ mod tests {
     async fn test_proxy_rejects_missing_or_wrong_nonce_with_403() {
         let server = MockServer::start().await;
         let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
-        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
+        let proxy = MediaProxy::start(client, std::env::temp_dir(), std::env::temp_dir()).await.unwrap();
 
         let resp = reqwest::get(format!(
             "http://127.0.0.1:{}/media/99?nonce=wrong",
@@ -1501,7 +1571,7 @@ mod tests {
             .await;
 
         let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
-        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
+        let proxy = MediaProxy::start(client, std::env::temp_dir(), std::env::temp_dir()).await.unwrap();
         let url = proxy.url_for_file(99, "download");
 
         let resp = reqwest::Client::new()
@@ -1579,7 +1649,7 @@ mod tests {
             .await;
 
         let client = Arc::new(KDriveClient::new(api_server.uri(), Some("secret-tok".into())).unwrap());
-        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
+        let proxy = MediaProxy::start(client, std::env::temp_dir(), std::env::temp_dir()).await.unwrap();
         let url = proxy.url_for_file(123, "download");
         let http = reqwest::Client::new();
 
@@ -1636,7 +1706,7 @@ mod tests {
             .await;
 
         let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
-        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
+        let proxy = MediaProxy::start(client, std::env::temp_dir(), std::env::temp_dir()).await.unwrap();
         proxy.prewarm_video(777).await;
         assert_eq!(head_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
@@ -1687,7 +1757,7 @@ mod tests {
             .await;
 
         let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
-        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
+        let proxy = MediaProxy::start(client, std::env::temp_dir(), std::env::temp_dir()).await.unwrap();
         let url = proxy.url_for_file(888, "download");
         let http = reqwest::Client::new();
 
@@ -1710,7 +1780,7 @@ mod tests {
     async fn test_warmup_connections_safe_outside_tokio_runtime() {
         let server = MockServer::start().await;
         let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
-        let proxy = Arc::new(MediaProxy::start(client, std::env::temp_dir()).await.unwrap());
+        let proxy = Arc::new(MediaProxy::start(client, std::env::temp_dir(), std::env::temp_dir()).await.unwrap());
         let proxy_thread = proxy.clone();
         let handle = std::thread::spawn(move || {
             proxy_thread.warmup_connections();
@@ -1773,7 +1843,7 @@ mod tests {
             .await;
 
         let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
-        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
+        let proxy = MediaProxy::start(client, std::env::temp_dir(), std::env::temp_dir()).await.unwrap();
         let http = reqwest::Client::new();
 
         proxy.prewarm_video(2041).await;
@@ -1867,7 +1937,7 @@ mod tests {
 
         let base_url = format!("http://{addr}");
         let client = Arc::new(KDriveClient::new(base_url, Some("secret-tok".into())).unwrap());
-        let proxy = MediaProxy::start(client, std::env::temp_dir()).await.unwrap();
+        let proxy = MediaProxy::start(client, std::env::temp_dir(), std::env::temp_dir()).await.unwrap();
 
         let res_200 = tokio::time::timeout(Duration::from_secs(2), proxy.prewarm_video(333)).await;
         assert!(

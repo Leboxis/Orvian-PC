@@ -4,6 +4,7 @@ pub mod cache;
 pub mod cleanup;
 pub mod error;
 pub mod proxy;
+pub mod subtitles;
 pub mod thumbs;
 pub mod transfers;
 pub mod upscale;
