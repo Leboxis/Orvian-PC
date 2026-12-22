@@ -164,4 +164,190 @@ describe('sélection et filtres — Bug 1.1', () => {
 
     expect(resolved.map((i) => i.id)).toEqual([2]);
   });
+
+  it('clearSearch réinitialise aussi le compteur et la sélection hors vue recherche', () => {
+    resetStore({
+      items: [makeFile(1, 'alpha.txt'), makeFile(2, 'beta.txt')],
+      localFilter: 'alpha',
+      filteredTotalCount: 1,
+      selectedIds: new Set([1]),
+      selectAllMode: true,
+      excludedIds: new Set([2]),
+    });
+
+    useDriveStore.getState().clearSearch();
+
+    const s = useDriveStore.getState();
+    expect(s.localFilter).toBe('');
+    expect(s.filteredTotalCount).toBeNull();
+    expect(s.selectedIds.size).toBe(0);
+    expect(s.selectAllMode).toBe(false);
+    expect(s.excludedIds.size).toBe(0);
+  });
+
+  it('recalcule le total après la résolution des orientations vidéo', async () => {
+    const portrait = makeFile(1, 'portrait.mp4', 'video', 'video/mp4');
+    const landscape = makeFile(2, 'landscape.mp4', 'video', 'video/mp4');
+    resetStore({
+      items: [portrait, landscape],
+      hasMore: true,
+      nextCursor: 'c2',
+      totalCount: 2,
+      totalCountKey: 'drive:1',
+      videoOrientationFilter: 'portrait',
+      filteredTotalCount: 0,
+    });
+    let resolveOrientations!: () => void;
+    const orientationsReady = new Promise<Record<number, string>>((resolve) => {
+      resolveOrientations = () => resolve({ 1: 'portrait', 2: 'landscape' });
+    });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_video_orientations') return orientationsReady;
+      if (cmd === 'get_view_all_items') {
+        return { items: [portrait, landscape], complete: true };
+      }
+      return null;
+    });
+
+    const pending = useDriveStore.getState().resolveVisibleVideoOrientations();
+    resolveOrientations();
+    await pending;
+
+    await vi.waitFor(() => expect(useDriveStore.getState().filteredTotalCount).toBe(1));
+  });
+
+  it('recalcule le total après la résolution de la qualité vidéo', async () => {
+    const hd = makeFile(1, 'hd.mp4', 'video', 'video/mp4');
+    const uhd = makeFile(2, 'uhd.mp4', 'video', 'video/mp4');
+    resetStore({
+      items: [hd, uhd],
+      hasMore: true,
+      nextCursor: 'c2',
+      totalCount: 2,
+      totalCountKey: 'drive:1',
+      videoQualityFilter: '4k',
+      filteredTotalCount: 0,
+    });
+    let resolveMetadata!: () => void;
+    const metadataReady = new Promise<Record<number, { width: number; height: number }>>((resolve) => {
+      resolveMetadata = () => resolve({
+        1: { width: 1920, height: 1080 },
+        2: { width: 3840, height: 2160 },
+      });
+    });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_video_metadata') return metadataReady;
+      if (cmd === 'get_view_all_items') return { items: [hd, uhd], complete: true };
+      return null;
+    });
+
+    const pending = useDriveStore.getState().fetchVideoMetadata([1, 2]);
+    resolveMetadata();
+    await pending;
+
+    await vi.waitFor(() => expect(useDriveStore.getState().filteredTotalCount).toBe(1));
+  });
+
+  it('clearSearch préserve la sélection lorsqu’aucun filtre local n’est actif', () => {
+    const items = [makeFile(1, 'a.mp4', 'video', 'video/mp4'), makeFile(2, 'b.mp4', 'video', 'video/mp4')];
+    resetStore({
+      items,
+      localFilter: '',
+      fileTypeFilter: 'video',
+      hasMore: true,
+      nextCursor: 'c2',
+      totalCountKey: 'drive:1',
+      selectedIds: new Set([1]),
+      selectAllMode: true,
+      excludedIds: new Set([2]),
+    });
+    invokeMock.mockClear();
+
+    useDriveStore.getState().clearSearch();
+
+    const s = useDriveStore.getState();
+    expect(s.selectedIds).toEqual(new Set([1]));
+    expect(s.selectAllMode).toBe(true);
+    expect(s.excludedIds).toEqual(new Set([2]));
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it('coalesce les recalculs déclenchés par une rafale de métadonnées vidéo', async () => {
+    vi.useFakeTimers();
+    try {
+      const uhd = makeFile(1, 'uhd.mp4', 'video', 'video/mp4');
+      resetStore({
+        items: [uhd],
+        hasMore: true,
+        nextCursor: 'c2',
+        totalCount: 1,
+        totalCountKey: 'drive:1',
+        videoQualityFilter: '4k',
+        filteredTotalCount: 0,
+      });
+      let getViewCalls = 0;
+      invokeMock.mockImplementation(async (cmd: string) => {
+        if (cmd === 'get_video_metadata') return { 1: { width: 3840, height: 2160 } };
+        if (cmd === 'get_view_all_items') {
+          getViewCalls += 1;
+          return { items: [uhd], complete: true };
+        }
+        return null;
+      });
+
+      await Promise.all([
+        useDriveStore.getState().fetchVideoMetadata([1]),
+        useDriveStore.getState().fetchVideoMetadata([1]),
+      ]);
+      expect(getViewCalls).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(getViewCalls).toBe(1);
+      expect(useDriveStore.getState().filteredTotalCount).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('exécute le recalcul même pendant un flux continu de métadonnées', async () => {
+    vi.useFakeTimers();
+    try {
+      const items = [
+        makeFile(1, 'one.mp4', 'video', 'video/mp4'),
+        makeFile(2, 'two.mp4', 'video', 'video/mp4'),
+      ];
+      resetStore({
+        items,
+        hasMore: true,
+        nextCursor: 'c2',
+        totalCount: 2,
+        totalCountKey: 'drive:1',
+        videoQualityFilter: '4k',
+        filteredTotalCount: 0,
+      });
+      let getViewCalls = 0;
+      invokeMock.mockImplementation(async (cmd: string, args: { fileIds: number[] }) => {
+        if (cmd === 'get_video_metadata') {
+          return Object.fromEntries(
+            args.fileIds.map((id) => [id, { width: 3840, height: 2160 }]),
+          );
+        }
+        if (cmd === 'get_view_all_items') {
+          getViewCalls += 1;
+          return { items, complete: true };
+        }
+        return null;
+      });
+
+      await useDriveStore.getState().fetchVideoMetadata([1]);
+      await vi.advanceTimersByTimeAsync(100);
+      await useDriveStore.getState().fetchVideoMetadata([2]);
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(getViewCalls).toBe(1);
+      expect(useDriveStore.getState().filteredTotalCount).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

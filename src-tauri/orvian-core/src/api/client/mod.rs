@@ -1247,7 +1247,7 @@ impl KDriveClient {
             }
             cursor = seed_cursor;
             if cursor.is_none() {
-                return Ok((all, true));
+                return Ok((all, false));
             }
         }
 
@@ -1316,16 +1316,20 @@ impl KDriveClient {
                 }
             };
 
-            let mut added = 0usize;
             for item in page.files {
                 if seen.insert(item.id) {
                     all.push(item);
-                    added += 1;
                 }
             }
-            cursor = page.cursor;
-            if !page.has_more || cursor.is_none() || added == 0 {
+            let next_cursor = page.cursor;
+            let cursor_advanced = next_cursor != cursor;
+            cursor = next_cursor;
+            if !page.has_more {
                 complete = true;
+                break;
+            }
+            if cursor.is_none() || !cursor_advanced {
+                complete = false;
                 break;
             }
             if all.len() >= MAX_VIEW_INDEX_ITEMS {

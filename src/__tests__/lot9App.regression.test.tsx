@@ -476,4 +476,61 @@ describe('Lot 9 — invalidation après upload', () => {
     await waitFor(() => expect(refreshAfterMutation).toHaveBeenCalledTimes(1));
     expect(refreshAfterMutation).toHaveBeenCalledWith({ invalidateFolderId: 42 });
   });
+
+  it('rafraîchit la destination après un échec pouvant suivre des envois partiels', async () => {
+    const refreshAfterMutation = vi.fn().mockResolvedValue(undefined);
+    useDriveStore.setState({
+      items: [],
+      breadcrumbs: [{ id: 42, name: 'Destination' }],
+      refreshAfterMutation,
+      transfers: {},
+    });
+    openDialogMock.mockResolvedValue(['/tmp/premier.txt', '/tmp/second.txt']);
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'upload_local_paths') throw new Error('connexion perdue');
+      return null;
+    });
+
+    await renderApp();
+    const handlers = uploadHandlers;
+    if (!handlers) throw new Error('UploadFab non initialisé');
+    await act(async () => {
+      handlers.onImport();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(refreshAfterMutation).toHaveBeenCalledTimes(1));
+    expect(refreshAfterMutation).toHaveBeenCalledWith({ invalidateFolderId: 42 });
+    expect(
+      Object.values(useDriveStore.getState().transfers).some((tx) => tx.status === 'failed'),
+    ).toBe(true);
+  });
+
+  it('signale une erreur de refresh après un upload terminé', async () => {
+    const refreshAfterMutation = vi.fn().mockImplementation(async () => {
+      useDriveStore.setState({ error: 'index indisponible' });
+    });
+    useDriveStore.setState({
+      items: [],
+      breadcrumbs: [{ id: 42, name: 'Destination' }],
+      refreshAfterMutation,
+      transfers: {},
+      error: null,
+      apiError: null,
+    });
+    openDialogMock.mockResolvedValue(['/tmp/nouveau.txt']);
+    invokeMock.mockResolvedValue(null);
+
+    await renderApp();
+    const handlers = uploadHandlers;
+    if (!handlers) throw new Error('UploadFab non initialisé');
+    await act(async () => {
+      handlers.onImport();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(useDriveStore.getState().apiError?.message).toMatch(/index indisponible/);
+    });
+  });
 });

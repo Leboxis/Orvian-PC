@@ -1,7 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 
 const invokeMock = vi.fn();
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
   Channel: class {
@@ -14,17 +24,22 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 
 import { PersonalizeDrawer } from '../components/PersonalizeDrawer';
 import { DEFAULT_PREFS, usePrefsStore } from '../stores/prefsStore';
+import { useDriveStore } from '../stores/driveStore';
 
 describe('Task 9: PersonalizeDrawer (StackPanel)', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     invokeMock.mockReset();
-    invokeMock.mockResolvedValue(null);
-    usePrefsStore.setState({
-      prefs: { ...DEFAULT_PREFS },
-      pinnedSpaces: [{ folder_id: 55, label: 'Marketing', color: '#FF007A', sort_order: 0 }],
-      cacheStats: { disk_bytes: 1024 * 1024 * 10, limit_mb: 512 },
-      personalizeOpen: true,
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_preferences') return { ...DEFAULT_PREFS };
+      if (cmd === 'get_pinned_spaces') {
+        return [{ folder_id: 55, label: 'Marketing', color: '#FF007A', sort_order: 0 }];
+      }
+      if (cmd === 'get_cache_stats') return { disk_bytes: 1024 * 1024 * 10, limit_mb: 512 };
+      return null;
     });
+    await usePrefsStore.getState().loadPrefs();
+    usePrefsStore.setState({ personalizeOpen: true });
+    useDriveStore.setState({ apiError: null });
   });
 
   it('drilling into Apparence and toggling Light theme updates data-theme and persists', async () => {
@@ -82,5 +97,124 @@ describe('Task 9: PersonalizeDrawer (StackPanel)', () => {
       expect(invokeMock).toHaveBeenCalledWith('clear_thumb_cache');
       expect(usePrefsStore.getState().cacheStats.disk_bytes).toBe(0);
     });
+  });
+
+  it('restaure le réglage précédent et signale une erreur si sa sauvegarde échoue', async () => {
+    useDriveStore.setState({ apiError: null });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'save_preferences') throw new Error('disque plein');
+      return null;
+    });
+
+    render(<PersonalizeDrawer />);
+    fireEvent.click(screen.getByRole('button', { name: /Apparence/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Clair$/i }));
+
+    await waitFor(() => {
+      expect(useDriveStore.getState().apiError?.message).toMatch(/disque plein/);
+    });
+    expect(usePrefsStore.getState().prefs.theme).toBe('dark');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+  });
+
+  it('revient au dernier état persisté lorsque deux sauvegardes échouent', async () => {
+    const saves: ReturnType<typeof deferred<void>>[] = [];
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'save_preferences') {
+        const save = deferred<void>();
+        saves.push(save);
+        return save.promise;
+      }
+      return null;
+    });
+
+    render(<PersonalizeDrawer />);
+    fireEvent.click(screen.getByRole('button', { name: /Apparence/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Clair$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Système$/i }));
+    await waitFor(() => expect(saves.length).toBeGreaterThan(0));
+
+    await act(async () => {
+      saves[0].reject(new Error('premier échec'));
+      await Promise.allSettled([saves[0].promise]);
+    });
+    await waitFor(() => expect(saves.length).toBe(2));
+    await act(async () => {
+      saves[1].reject(new Error('second échec'));
+      await Promise.allSettled([saves[1].promise]);
+    });
+
+    await waitFor(() => expect(usePrefsStore.getState().prefs.theme).toBe('dark'));
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+  });
+
+  it('restaure aussi une couleur personnalisée pré-appliquée après un échec', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'save_preferences') throw new Error('disque plein');
+      return null;
+    });
+
+    render(<PersonalizeDrawer />);
+    fireEvent.click(screen.getByRole('button', { name: /Apparence/i }));
+    fireEvent.change(screen.getByLabelText("Couleur d'accent personnalisée"), {
+      target: { value: '#389BFF' },
+    });
+
+    await waitFor(() => {
+      expect(useDriveStore.getState().apiError?.message).toMatch(/disque plein/);
+    });
+    expect(usePrefsStore.getState().prefs.accent).toBe('#FF007A');
+    expect(document.documentElement.style.getPropertyValue('--user-accent')).toBe('#FF007A');
+  });
+
+  it('ignore un snapshot en file devenu obsolète après un rollback', async () => {
+    vi.useFakeTimers();
+    const saves: ReturnType<typeof deferred<void>>[] = [];
+    try {
+      invokeMock.mockImplementation((cmd: string) => {
+        if (cmd === 'save_preferences') {
+          const save = deferred<void>();
+          saves.push(save);
+          return save.promise;
+        }
+        return null;
+      });
+
+      usePrefsStore.getState().setVideoAudio(0.35, false);
+      const themeUpdate = usePrefsStore.getState().updatePrefs({ theme: 'light' });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(saves.length).toBe(1);
+
+      await act(async () => {
+        saves[0].reject(new Error('échec du thème'));
+        await Promise.allSettled([saves[0].promise, themeUpdate]);
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(usePrefsStore.getState().prefs.theme).toBe('dark');
+      expect(saves.length).toBe(1);
+    } finally {
+      for (const save of saves) save.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it('garde la session ouverte et affiche une erreur si la suppression du token échoue', async () => {
+    useDriveStore.setState({ authenticated: true, authChecked: true, apiError: null });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'auth_clear_token') throw new Error('coffre verrouillé');
+      return null;
+    });
+
+    render(<PersonalizeDrawer />);
+    fireEvent.click(screen.getByRole('button', { name: /Déconnexion \/ Changer de token/i }));
+
+    await waitFor(() => {
+      expect(useDriveStore.getState().apiError?.message).toMatch(/coffre verrouillé/);
+    });
+    expect(useDriveStore.getState().authenticated).toBe(true);
+    expect(usePrefsStore.getState().personalizeOpen).toBe(true);
   });
 });

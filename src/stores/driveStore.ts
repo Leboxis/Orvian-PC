@@ -358,6 +358,16 @@ function hasActiveClientFilter(s: DriveState): boolean {
   );
 }
 
+let filteredTotalRecomputeTimer: number | null = null;
+
+function scheduleFilteredTotalRecompute() {
+  if (filteredTotalRecomputeTimer != null) return;
+  filteredTotalRecomputeTimer = window.setTimeout(() => {
+    filteredTotalRecomputeTimer = null;
+    void useDriveStore.getState().recomputeFilteredTotal();
+  }, 200);
+}
+
 let undoToastTimer: number | null = null;
 const pendingOrientations = new Map<number, VideoOrientation>();
 let orientationFlushTimer: number | null = null;
@@ -372,6 +382,7 @@ function flushPendingOrientations() {
   useDriveStore.setState((s) => ({
     videoOrientations: { ...s.videoOrientations, ...batch },
   }));
+  scheduleFilteredTotalRecompute();
 }
 
 function flushPendingVideoMeta() {
@@ -382,6 +393,7 @@ function flushPendingVideoMeta() {
   useDriveStore.setState((s) => ({
     videoMeta: { ...s.videoMeta, ...batch },
   }));
+  scheduleFilteredTotalRecompute();
 }
 
 const batchUploadPaths = new Map<string, string[]>();
@@ -468,6 +480,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     if (videoMetaFlushTimer != null) {
       window.clearTimeout(videoMetaFlushTimer);
       videoMetaFlushTimer = null;
+    }
+    if (filteredTotalRecomputeTimer != null) {
+      window.clearTimeout(filteredTotalRecomputeTimer);
+      filteredTotalRecomputeTimer = null;
     }
     try {
       window.localStorage.removeItem(DEFAULT_ROOT_STORAGE_KEY);
@@ -2209,6 +2225,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         set((s) => ({
           videoOrientations: { ...s.videoOrientations, ...resolved },
         }));
+        scheduleFilteredTotalRecompute();
       }
     } catch {
       // ignore transient thumbnail errors
@@ -2239,6 +2256,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         set((s) => ({
           videoMeta: { ...s.videoMeta, ...resolved },
         }));
+        scheduleFilteredTotalRecompute();
       }
     } catch {
       // ignore non-Tauri or transient probe errors
@@ -2271,7 +2289,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   clearSearch: () => {
     const { view, searchOrigin, breadcrumbs, rootFolder } = get();
     if (view !== 'search') {
-      set({ localFilter: '' });
+      if (get().localFilter) get().setLocalFilter('');
       return;
     }
     set({

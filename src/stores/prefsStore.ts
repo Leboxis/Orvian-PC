@@ -57,6 +57,29 @@ export function applyThemeAndAccent(prefs: UserPreferences) {
 let themeTransitionTimer: number | null = null;
 let videoAudioSaveTimer: number | null = null;
 let systemThemeListenerAttached = false;
+let prefsSaveQueue: Promise<void> | null = null;
+let lastPersistedPrefs: UserPreferences = DEFAULT_PREFS;
+
+function queuePrefsSave(prefs: UserPreferences): Promise<boolean> {
+  const save = prefsSaveQueue
+    ? prefsSaveQueue.then(async () => {
+        if (usePrefsStore.getState().prefs !== prefs) return false;
+        await api.savePreferences(prefs);
+        return true;
+      })
+    : api.savePreferences(prefs).then(() => true);
+  const settled = save.then(
+    (saved) => {
+      if (saved) lastPersistedPrefs = prefs;
+    },
+    () => {},
+  );
+  prefsSaveQueue = settled;
+  void settled.then(() => {
+    if (prefsSaveQueue === settled) prefsSaveQueue = null;
+  });
+  return save;
+}
 
 function ensureSystemThemeListener() {
   if (systemThemeListenerAttached || typeof window === 'undefined' || !window.matchMedia) return;
@@ -116,6 +139,7 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
             video_player: { ...DEFAULT_PREFS.video_player, ...loadedPrefs.video_player },
           }
         : DEFAULT_PREFS;
+      if (loadedPrefs) lastPersistedPrefs = merged;
       ensureSystemThemeListener();
       applyThemeAndAccent(merged);
       set({
@@ -136,9 +160,15 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
     applyThemeAndAccent(next);
     set({ prefs: next });
     try {
-      await api.savePreferences(next);
-    } catch {
-      // persisted on next successful write
+      await queuePrefsSave(next);
+    } catch (err) {
+      if (get().prefs === next) {
+        set({ prefs: lastPersistedPrefs });
+        applyThemeAndAccent(lastPersistedPrefs);
+      }
+      useDriveStore.getState().setApiError({
+        message: `Impossible d'enregistrer les préférences : ${err instanceof Error ? err.message : String(err)}`,
+      });
     }
   },
 
@@ -157,8 +187,10 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
     if (videoAudioSaveTimer != null) window.clearTimeout(videoAudioSaveTimer);
     videoAudioSaveTimer = window.setTimeout(() => {
       videoAudioSaveTimer = null;
-      void api.savePreferences(usePrefsStore.getState().prefs).catch(() => {
-        // persisted on next successful write
+      void queuePrefsSave(usePrefsStore.getState().prefs).catch((err) => {
+        useDriveStore.getState().setApiError({
+          message: `Impossible d'enregistrer les préférences : ${err instanceof Error ? err.message : String(err)}`,
+        });
       });
     }, 250);
   },

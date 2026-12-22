@@ -1044,6 +1044,117 @@
         );
     }
 
+    #[tokio::test]
+    async fn test_view_index_continues_when_duplicate_page_has_new_cursor() {
+        let server = MockServer::start().await;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(move |_req: &wiremock::Request| {
+                let call = calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                match call {
+                    0 => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "result": "success",
+                        "data": [{ "id": 1, "name": "a.txt", "type": "file" }],
+                        "cursor": "c2",
+                        "has_more": true
+                    })),
+                    1 => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "result": "success",
+                        "data": [{ "id": 1, "name": "a.txt", "type": "file" }],
+                        "cursor": "c3",
+                        "has_more": true
+                    })),
+                    _ => ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                        "result": "success",
+                        "data": [{ "id": 2, "name": "b.txt", "type": "file" }],
+                        "has_more": false
+                    })),
+                }
+            })
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        let (items, complete, _) = client
+            .ensure_view_index(&drive_query(1), None, false)
+            .await
+            .unwrap();
+
+        assert!(complete);
+        assert_eq!(items.iter().map(|item| item.id).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn test_view_index_is_incomplete_when_api_omits_next_cursor() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "result": "success",
+                "data": [{ "id": 1, "name": "a.txt", "type": "file" }],
+                "has_more": true
+            })))
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        let (_, complete, _) = client
+            .ensure_view_index(&drive_query(1), None, false)
+            .await
+            .unwrap();
+
+        assert!(!complete, "has_more=true without a cursor must not mark the index complete");
+    }
+
+    #[tokio::test]
+    async fn test_view_index_seed_without_cursor_is_not_complete() {
+        let server = MockServer::start().await;
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        let seed = vec![make_file_item(1, "a.txt")];
+
+        let (items, complete, _) = client
+            .ensure_view_index(&drive_query(1), Some((seed, None)), false)
+            .await
+            .unwrap();
+
+        assert_eq!(items.len(), 1);
+        assert!(!complete, "a seed used for continuation without a cursor is incomplete");
+        assert!(server.received_requests().await.unwrap_or_default().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_view_index_stops_incomplete_on_repeated_non_null_cursor() {
+        let server = MockServer::start().await;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        Mock::given(method("GET"))
+            .and(path("/3/drive/871043/files/1/files"))
+            .respond_with(move |_req: &wiremock::Request| {
+                calls_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "result": "success",
+                    "data": [{ "id": 1, "name": "a.txt", "type": "file" }],
+                    "cursor": "repeat",
+                    "has_more": true
+                }))
+            })
+            .mount(&server)
+            .await;
+
+        let client = KDriveClient::new(server.uri(), Some("tok".into())).unwrap();
+        let (items, complete, _) = client
+            .ensure_view_index(&drive_query(1), None, false)
+            .await
+            .unwrap();
+
+        assert_eq!(items.len(), 1);
+        assert!(!complete);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
     #[test]
     fn test_is_media_file_ignores_extensionless_media_names() {
         let make = |name: &str, kind: &str| FileItem {

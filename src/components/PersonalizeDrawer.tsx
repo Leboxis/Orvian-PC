@@ -250,10 +250,14 @@ function PersonalizeDrawerContent() {
               onSelect: () => {
                 void api
                   .authClearToken()
-                  .catch(() => {})
-                  .finally(() => {
+                  .then(() => {
                     useDriveStore.getState().setAuthenticated(false);
                     setOpen(false);
+                  })
+                  .catch((err) => {
+                    useDriveStore.getState().setApiError({
+                      message: `Impossible de se déconnecter : ${err instanceof Error ? err.message : String(err)}`,
+                    });
                   });
               },
             },

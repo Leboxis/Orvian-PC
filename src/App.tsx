@@ -213,10 +213,21 @@ export default function App() {
     st.startOptimisticTransfer(txId, firstName, 'upload', { localPaths: paths });
     void api
       .uploadLocalPaths(txId, paths, destId, st.handleTransferEvent)
-      .then(() =>
-        useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destId }),
-      )
-      .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)));
+      .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)))
+      .finally(async () => {
+        await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destId });
+        const refreshError = useDriveStore.getState().error;
+        if (refreshError) {
+          useDriveStore.getState().setApiError({
+            message: `Impossible de rafraîchir après l'envoi : ${refreshError}`,
+          });
+        }
+      })
+      .catch((err) =>
+        useDriveStore.getState().setApiError({
+          message: `Impossible de rafraîchir après l'envoi : ${toErrorMessage(err)}`,
+        }),
+      );
   }, []);
 
   const initiateUpload = useCallback(

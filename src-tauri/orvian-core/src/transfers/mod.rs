@@ -808,8 +808,8 @@ impl TransferManager {
         {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let mut opened = None;
-                for n in 1..1000 {
+                let mut n = 1u64;
+                loop {
                     let candidate = match ext {
                         Some(e) => dest_dir.join(format!("{stem} ({n}).{e}")),
                         None => dest_dir.join(format!("{stem} ({n})")),
@@ -822,16 +822,13 @@ impl TransferManager {
                     {
                         Ok(f) => {
                             target_path = candidate;
-                            opened = Some(f);
-                            break;
+                            break f;
                         }
-                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                            n += 1;
+                        }
                         Err(err) => return Err(AppError::from(err)),
                     }
-                }
-                match opened {
-                    Some(f) => f,
-                    None => tokio::fs::File::create(&target_path).await?,
                 }
             }
             Err(e) => return Err(AppError::from(e)),
@@ -1050,5 +1047,38 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_download_never_overwrites_after_1000_name_collisions() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/2/drive/871043/files/1/download"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"new".to_vec()))
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("report.txt");
+        std::fs::write(&original, b"keep").unwrap();
+        for n in 1..1000 {
+            std::fs::write(dir.path().join(format!("report ({n}).txt")), b"existing").unwrap();
+        }
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let mgr = TransferManager::new(client);
+        let saved = mgr
+            .download_items(
+                "tx-collisions".into(),
+                vec![(1, "report.txt".into(), false)],
+                dir.path().to_path_buf(),
+                |_| {},
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(saved, dir.path().join("report (1000).txt"));
+        assert_eq!(std::fs::read(&original).unwrap(), b"keep");
+        assert_eq!(std::fs::read(saved).unwrap(), b"new");
     }
 }

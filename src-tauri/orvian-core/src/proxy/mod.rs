@@ -1256,7 +1256,10 @@ async fn handle_media(
                         if tail_resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
                             && matches!(
                                 parse_content_range_bounds(tail_resp.headers()),
-                                Some((start, _, _)) if start == cached_len
+                                Some((start, end, total))
+                                    if start == cached_len
+                                        && end == eff_end
+                                        && total == entry.total_size
                             )
                         {
                             let head_stream = futures_util::stream::once(async move {
@@ -1867,6 +1870,53 @@ mod tests {
         assert_eq!(r2.status().as_u16(), 200);
         let b2 = r2.bytes().await.unwrap();
         assert_eq!(b2.as_ref(), full_data.as_slice());
+    }
+
+    #[tokio::test]
+    async fn test_proxy_head_cache_rejects_tail_with_wrong_end_or_total() {
+        let server = MockServer::start().await;
+        let full_data: Vec<u8> = (0u8..100).collect();
+        let full_ref = full_data.clone();
+        Mock::given(method("GET"))
+            .and(path("/2/drive/871043/files/2043/download"))
+            .and(header("authorization", "Bearer secret-tok"))
+            .respond_with(move |req: &wiremock::Request| {
+                let range = req.headers.get("range").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if range.starts_with("bytes=0-524287") {
+                    return ResponseTemplate::new(206)
+                        .insert_header("content-type", "video/mp4")
+                        .insert_header("content-range", "bytes 0-39/100")
+                        .insert_header("accept-ranges", "bytes")
+                        .set_body_bytes(full_ref[0..40].to_vec());
+                }
+                if range == "bytes=40-99" {
+                    return ResponseTemplate::new(206)
+                        .insert_header("content-type", "video/mp4")
+                        .insert_header("content-range", "bytes 40-89/100")
+                        .insert_header("accept-ranges", "bytes")
+                        .set_body_bytes(full_ref[40..90].to_vec());
+                }
+                ResponseTemplate::new(206)
+                    .insert_header("content-type", "video/mp4")
+                    .insert_header("content-range", "bytes 0-99/100")
+                    .insert_header("accept-ranges", "bytes")
+                    .set_body_bytes(full_ref.clone())
+            })
+            .mount(&server)
+            .await;
+
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("secret-tok".into())).unwrap());
+        let proxy = MediaProxy::start(client, std::env::temp_dir(), std::env::temp_dir()).await.unwrap();
+        proxy.prewarm_video(2043).await;
+
+        let resp = reqwest::Client::new()
+            .get(proxy.url_for_file(2043, "download"))
+            .header("Range", "bytes=0-")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 206);
+        assert_eq!(resp.bytes().await.unwrap().as_ref(), full_data.as_slice());
     }
 
     #[test]
