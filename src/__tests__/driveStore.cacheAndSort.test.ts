@@ -16,6 +16,7 @@ import {
   patchMemoryCacheFiles,
 } from '../stores/driveCache';
 import { useDriveStore } from '../stores/driveStore';
+import { usePrefsStore } from '../stores/prefsStore';
 import type { DriveState } from '../stores/driveTypes';
 import type { FileItem, PagedFiles } from '../lib/tauri';
 
@@ -497,6 +498,39 @@ describe('Lot 8 — cache, tri global, déconnexion et garde runRemoteSearch', (
 
       expect(useDriveStore.getState().localFilter).toBe('alpha');
       expect(useDriveStore.getState().selectedIds.size).toBe(0);
+    });
+  });
+
+  describe('Replacement de session', () => {
+    it('setSessionData efface les fichiers et le cache mémoire du compte précédent', () => {
+      resetStore({
+        profile: { id: 1, display_name: 'Ancien', email: 'old@example.com', avatar: null },
+        driveInfo: { id: 871043, name: 'Ancien Drive', size: 1000, used_size: 100 },
+        items: [makeFile(1, 'secret.txt')],
+        selectedIds: new Set([1]),
+      });
+      usePrefsStore.setState({
+        pinnedSpaces: [{ folder_id: 1, label: 'Ancien', color: '#fff', sort_order: 0 }],
+      });
+      memoryViewCache.set('folder:1:default:desc', {
+        files: [makeFile(1, 'secret.txt')],
+        cursor: null,
+        hasMore: false,
+        fetchedAt: Date.now(),
+      });
+
+      useDriveStore.getState().setSessionData(
+        { id: 2, display_name: 'Nouveau', email: 'new@example.com', avatar: null },
+        { id: 871043, name: 'Nouveau Drive', size: 2000, used_size: 200 },
+      );
+
+      const state = useDriveStore.getState();
+      expect(state.authenticated).toBe(true);
+      expect(state.profile?.id).toBe(2);
+      expect(state.items).toEqual([]);
+      expect(state.selectedIds.size).toBe(0);
+      expect(memoryViewCache.size).toBe(0);
+      expect(usePrefsStore.getState().pinnedSpaces).toEqual([]);
     });
   });
 });

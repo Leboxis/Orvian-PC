@@ -183,4 +183,77 @@ describe('Doublons & Nettoyage sub-tab in StorageView', () => {
     expect(useDriveStore.getState().undoStack.length).toBe(1);
     expect(useDriveStore.getState().undoStack[0].cancelIds).toEqual(['cancel-1']);
   });
+
+  it('affiche nom + taille comme candidat non supprimable sans comparaison de contenu', async () => {
+    const candidateReport: CleanupReport = {
+      ...sampleReport,
+      total_reclaimable_bytes: 0,
+      duplicate_groups: [
+        {
+          id: 'name-1',
+          match_kind: 'name_size',
+          similarity_pct: 0,
+          reclaimable_bytes: 0,
+          items: [
+            {
+              id: 401,
+              name: 'same.txt',
+              parent_id: 40,
+              parent_path: 'Mon Drive / A',
+              size: 42,
+              last_modified_at: 1700000200,
+              has_thumbnail: false,
+              mime_type: 'text/plain',
+              extension_type: 'text',
+              is_favorite: false,
+              hash: null,
+            },
+            {
+              id: 402,
+              name: 'SAME.txt',
+              parent_id: 41,
+              parent_path: 'Mon Drive / B',
+              size: 42,
+              last_modified_at: 1700000100,
+              has_thumbnail: false,
+              mime_type: 'text/plain',
+              extension_type: 'text',
+              is_favorite: false,
+              hash: null,
+            },
+          ],
+        },
+      ],
+      empty_folders: [],
+    };
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'scan_drive_cleanup') return candidateReport;
+      if (cmd === 'get_cached_cleanup_report') return null;
+      if (cmd === 'get_storage_analytics') {
+        return {
+          drive_size: 10000,
+          used_size: 4000,
+          analyzed_bytes: 4000,
+          analyzed_files: 10,
+          categories: [],
+          history: [],
+        };
+      }
+      return null;
+    });
+
+    render(<StorageView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Doublons & Nettoyage' }));
+    await screen.findByText('Aucune analyse récente');
+    fireEvent.click(screen.getByRole('button', { name: /Lancer l’analyse/i }));
+
+    expect(await screen.findByText('Candidat · contenu à vérifier')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Vérification requise' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Sélectionner same.txt' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Sélectionner SAME.txt' })).toBeDisabled();
+    expect(
+      screen.queryByRole('button', { name: /Sélectionner les copies/i }),
+    ).not.toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith('trash_items', expect.anything());
+  });
 });

@@ -58,8 +58,8 @@ function matchBadge(group: DuplicateGroup): { label: string; styleClass: string 
   }
   if (group.match_kind === 'name_size') {
     return {
-      label: 'Nom & taille',
-      styleClass: 'bg-[var(--badge-blue-bg)] text-[var(--badge-blue-ink)]',
+      label: 'Candidat · contenu à vérifier',
+      styleClass: 'bg-[var(--badge-amber-bg)] text-[var(--badge-amber-ink)]',
     };
   }
   return {
@@ -87,13 +87,19 @@ function recomputeReportAfterRemoval(report: CleanupReport, removedIds: Set<numb
     .map((group) => {
       const remaining = group.items.filter((it) => !removedIds.has(it.id));
       if (remaining.length < 2) return null;
-      const reclaimable = remaining.slice(1).reduce((acc, it) => acc + it.size, 0);
+      const reclaimable =
+        group.match_kind === 'name_size'
+          ? 0
+          : remaining.slice(1).reduce((acc, it) => acc + it.size, 0);
       return { ...group, items: remaining, reclaimable_bytes: reclaimable };
     })
     .filter((g): g is DuplicateGroup => g !== null);
 
   const nextEmpty = report.empty_folders.filter((f) => !removedIds.has(f.id));
-  const totalReclaimable = nextGroups.reduce((acc, g) => acc + g.reclaimable_bytes, 0);
+  const totalReclaimable = nextGroups.reduce(
+    (acc, g) => acc + (g.match_kind === 'name_size' ? 0 : g.reclaimable_bytes),
+    0,
+  );
   return {
     ...report,
     duplicate_groups: nextGroups,
@@ -128,6 +134,17 @@ export const CleanupView = memo(function CleanupView() {
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [confirmItems, setConfirmItems] = useState<{ id: number; name: string }[]>([]);
   const [trashing, setTrashing] = useState(false);
+
+  // Name + size is only a hint. Keep these IDs visible, but never selectable
+  // until their content has actually been compared.
+  const unverifiedDuplicateIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const group of report?.duplicate_groups ?? []) {
+      if (group.match_kind !== 'name_size') continue;
+      for (const item of group.items) ids.add(item.id);
+    }
+    return ids;
+  }, [report]);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -203,16 +220,21 @@ export const CleanupView = memo(function CleanupView() {
     void api.cancelCleanupScan().catch(() => {});
   }, []);
 
-  const toggleId = useCallback((id: number) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const toggleId = useCallback(
+    (id: number) => {
+      if (unverifiedDuplicateIds.has(id)) return;
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    },
+    [unverifiedDuplicateIds],
+  );
 
   const handleKeepNewestInGroup = useCallback((group: DuplicateGroup) => {
+    if (group.match_kind === 'name_size') return;
     setSelectedIds((prev) => {
       const next = new Set(prev);
       group.items.forEach((item, idx) => {
@@ -233,6 +255,7 @@ export const CleanupView = memo(function CleanupView() {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       for (const group of filteredGroups) {
+        if (group.match_kind === 'name_size') continue;
         group.items.forEach((item, idx) => {
           if (idx === 0) next.delete(item.id);
           else next.add(item.id);
@@ -302,10 +325,10 @@ export const CleanupView = memo(function CleanupView() {
     const targets: { id: number; name: string }[] = [];
     selectedIds.forEach((id) => {
       const info = itemLookup.get(id);
-      if (info) targets.push({ id, name: info.name });
+      if (info && !unverifiedDuplicateIds.has(id)) targets.push({ id, name: info.name });
     });
     if (targets.length > 0) setConfirmItems(targets);
-  }, [selectedIds, itemLookup]);
+  }, [selectedIds, itemLookup, unverifiedDuplicateIds]);
 
   const handleConfirmTrash = useCallback(async () => {
     if (trashing || confirmItems.length === 0) return;
@@ -357,7 +380,7 @@ export const CleanupView = memo(function CleanupView() {
               <span>Doublons & Nettoyage</span>
             </div>
             <p className="text-[12.5px] text-ink-secondary mt-1">
-              Détecte les fichiers identiques (hash, nom &amp; taille), les miniatures similaires (≥ 90 % + 2 mots communs) et les dossiers vides.
+              Détecte les empreintes identiques, les candidats nom &amp; taille à vérifier, les miniatures similaires (≥ 90 % + 2 mots communs) et les dossiers vides.
             </p>
           </div>
 
@@ -509,7 +532,7 @@ export const CleanupView = memo(function CleanupView() {
             </div>
             <div className="rounded-[14px] bg-surface border border-border-subtle px-4 py-3">
               <div className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-ink-muted">
-                Groupes de doublons
+                Groupes détectés
               </div>
               <div className="text-[20px] font-semibold tracking-[-0.02em] text-ink tabular-data mt-1">
                 {report.duplicate_groups.length}
@@ -577,7 +600,8 @@ export const CleanupView = memo(function CleanupView() {
               </button>
             </div>
 
-            {section === 'duplicates' && filteredGroups.length > 0 && (
+            {section === 'duplicates' &&
+              filteredGroups.some((group) => group.match_kind !== 'name_size') && (
               <button
                 type="button"
                 onClick={handleKeepNewestAll}
@@ -608,7 +632,7 @@ export const CleanupView = memo(function CleanupView() {
                     [
                       ['all', 'Tous', matchCounts.all],
                       ['hash', 'Hash exact', matchCounts.hash],
-                      ['name_size', 'Nom & taille', matchCounts.name_size],
+                      ['name_size', 'Candidats nom & taille', matchCounts.name_size],
                       ['visual', 'Visuels ≥ 90 %', matchCounts.visual],
                     ] as const
                   ).map(([key, label, count]) => (
@@ -650,18 +674,31 @@ export const CleanupView = memo(function CleanupView() {
                           </span>
                           <span className="text-[12px] text-ink-secondary tabular-data">
                             {group.items.length} fichiers ·{' '}
-                            <span className="font-semibold text-ink">
-                              {formatBytes(group.reclaimable_bytes)}
-                            </span>{' '}
-                            récupérables
+                            {group.match_kind === 'name_size' ? (
+                              <span className="font-semibold text-ink">à vérifier</span>
+                            ) : (
+                              <>
+                                <span className="font-semibold text-ink">
+                                  {formatBytes(group.reclaimable_bytes)}
+                                </span>{' '}récupérables
+                              </>
+                            )}
                           </span>
                         </div>
                         <button
                           type="button"
+                          disabled={group.match_kind === 'name_size'}
+                          title={
+                            group.match_kind === 'name_size'
+                              ? 'Comparez le contenu avant toute suppression'
+                              : undefined
+                          }
                           onClick={() => handleKeepNewestInGroup(group)}
-                          className="h-7 px-2.5 rounded-[8px] bg-surface border border-border-subtle hover:border-border-default text-[11.5px] font-medium text-ink-secondary hover:text-ink cursor-pointer transition-colors"
+                          className="h-7 px-2.5 rounded-[8px] bg-surface border border-border-subtle hover:border-border-default text-[11.5px] font-medium text-ink-secondary hover:text-ink cursor-pointer transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                         >
-                          Garder le plus récent
+                          {group.match_kind === 'name_size'
+                            ? 'Vérification requise'
+                            : 'Garder le plus récent'}
                         </button>
                       </div>
 
@@ -680,6 +717,12 @@ export const CleanupView = memo(function CleanupView() {
                                 type="checkbox"
                                 checked={checked}
                                 aria-label={`Sélectionner ${item.name}`}
+                                disabled={group.match_kind === 'name_size'}
+                                title={
+                                  group.match_kind === 'name_size'
+                                    ? 'Candidat non vérifié : contenu à comparer'
+                                    : undefined
+                                }
                                 onChange={() => toggleId(item.id)}
                                 className="accent-[var(--user-accent)] w-4 h-4 shrink-0 cursor-pointer"
                               />

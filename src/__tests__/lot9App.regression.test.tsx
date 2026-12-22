@@ -31,11 +31,18 @@ interface UploadHandlers {
   onImport: () => void;
 }
 
+interface DuplicateUploadHandlers {
+  onUploadAll: () => void;
+  onCancel: () => void;
+  nonDuplicateUploadStarted?: boolean;
+}
+
 let bulkHandlers: BulkHandlers | undefined;
 let contextHandlers: ContextHandlers | undefined;
 let confirmHandlers: ConfirmHandlers | undefined;
 let fileGridHandlers: FileGridHandlers | undefined;
 let uploadHandlers: UploadHandlers | undefined;
+let duplicateUploadHandlers: DuplicateUploadHandlers | undefined;
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
@@ -119,7 +126,10 @@ vi.mock('../components/FolderPickerModal', () => ({ FolderPickerModal: () => nul
 vi.mock('../components/PromptModal', () => ({ PromptModal: () => null }));
 vi.mock('../components/TokenOnboardingModal', () => ({ TokenOnboardingModal: () => null }));
 vi.mock('../components/ConfirmDuplicateUploadModal', () => ({
-  ConfirmDuplicateUploadModal: () => null,
+  ConfirmDuplicateUploadModal: (props: DuplicateUploadHandlers) => {
+    duplicateUploadHandlers = props;
+    return null;
+  },
 }));
 
 import App from '../App';
@@ -143,6 +153,8 @@ function makeFile(id: number, name: string): FileItem {
     categories: [],
   };
 }
+
+const emptyFolderPage = { files: [], cursor: null, has_more: false };
 
 function deferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -191,6 +203,7 @@ beforeEach(() => {
   confirmHandlers = undefined;
   fileGridHandlers = undefined;
   uploadHandlers = undefined;
+  duplicateUploadHandlers = undefined;
 
   useDriveStore.setState(initialDriveState, true);
   usePrefsStore.setState(initialPrefsState, true);
@@ -447,6 +460,7 @@ describe('Lot 9 — invalidation après upload', () => {
     });
     openDialogMock.mockResolvedValue(['/tmp/nouveau.txt']);
     invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_folder') return emptyFolderPage;
       if (cmd === 'upload_local_paths') return upload.promise;
       return null;
     });
@@ -487,6 +501,7 @@ describe('Lot 9 — invalidation après upload', () => {
     });
     openDialogMock.mockResolvedValue(['/tmp/premier.txt', '/tmp/second.txt']);
     invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'list_folder') return emptyFolderPage;
       if (cmd === 'upload_local_paths') throw new Error('connexion perdue');
       return null;
     });
@@ -519,7 +534,9 @@ describe('Lot 9 — invalidation après upload', () => {
       apiError: null,
     });
     openDialogMock.mockResolvedValue(['/tmp/nouveau.txt']);
-    invokeMock.mockResolvedValue(null);
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === 'list_folder' ? emptyFolderPage : null,
+    );
 
     await renderApp();
     const handlers = uploadHandlers;
@@ -532,5 +549,55 @@ describe('Lot 9 — invalidation après upload', () => {
     await waitFor(() => {
       expect(useDriveStore.getState().apiError?.message).toMatch(/index indisponible/);
     });
+  });
+
+  it('laisse partir les fichiers sans doublon pendant la confirmation', async () => {
+    const refreshAfterMutation = vi.fn().mockResolvedValue(undefined);
+    useDriveStore.setState({
+      items: [],
+      breadcrumbs: [{ id: 42, name: 'Destination' }],
+      refreshAfterMutation,
+    });
+    openDialogMock.mockResolvedValue(['/tmp/existant.txt', '/tmp/nouveau.txt']);
+    invokeMock.mockImplementation(
+      async (cmd: string, args?: { cursor?: string; paths?: string[] }) => {
+        if (cmd === 'list_folder') {
+          return {
+            files: [makeFile(1, 'existant.txt')],
+            cursor: 'page-2',
+            has_more: true,
+          };
+        }
+        if (cmd === 'list_folder_page') {
+          expect(args?.cursor).toBe('page-2');
+          return { files: [makeFile(2, 'autre.txt')], cursor: null, has_more: false };
+        }
+        if (cmd === 'upload_local_paths') return null;
+        return null;
+      },
+    );
+
+    await renderApp();
+    const handlers = uploadHandlers;
+    if (!handlers) throw new Error('UploadFab non initialisé');
+    await act(async () => {
+      handlers.onImport();
+      await Promise.resolve();
+    });
+
+    const uploadPaths = () =>
+      invokeMock.mock.calls
+        .filter(([cmd]) => cmd === 'upload_local_paths')
+        .map(([, args]) => (args as { paths: string[] }).paths);
+    await waitFor(() => expect(uploadPaths()).toEqual([['/tmp/nouveau.txt']]));
+    await waitFor(() => expect(duplicateUploadHandlers?.nonDuplicateUploadStarted).toBe(true));
+
+    await act(async () => {
+      duplicateUploadHandlers?.onUploadAll();
+      await Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(uploadPaths()).toEqual([['/tmp/nouveau.txt'], ['/tmp/existant.txt']]),
+    );
   });
 });

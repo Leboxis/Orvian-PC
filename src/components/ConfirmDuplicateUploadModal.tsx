@@ -10,6 +10,7 @@ interface ConfirmDuplicateUploadModalProps {
   onCancel: () => void;
   onUploadAll: () => void;
   onSkipDuplicates?: () => void;
+  nonDuplicateUploadStarted?: boolean;
 }
 
 export function ConfirmDuplicateUploadModal({
@@ -20,6 +21,7 @@ export function ConfirmDuplicateUploadModal({
   onCancel,
   onUploadAll,
   onSkipDuplicates,
+  nonDuplicateUploadStarted = false,
 }: ConfirmDuplicateUploadModalProps) {
   useEffect(() => {
     if (!open || duplicateNames.length === 0) return;
@@ -37,7 +39,8 @@ export function ConfirmDuplicateUploadModal({
 
   const isSingleDuplicate = duplicateNames.length === 1;
   const nonDuplicateCount = Math.max(0, totalCount - duplicateNames.length);
-  const canSkip = nonDuplicateCount > 0 && Boolean(onSkipDuplicates);
+  const canSkip =
+    !nonDuplicateUploadStarted && nonDuplicateCount > 0 && Boolean(onSkipDuplicates);
   const previewNames = duplicateNames.slice(0, 5);
   const extraCount = Math.max(0, duplicateNames.length - previewNames.length);
 
@@ -84,7 +87,8 @@ export function ConfirmDuplicateUploadModal({
                   <>
                     {' '}
                     ({nonDuplicateCount}{' '}
-                    {nonDuplicateCount > 1 ? 'nouveaux fichiers' : 'nouveau fichier'} sans conflit)
+                    {nonDuplicateCount > 1 ? 'nouveaux fichiers' : 'nouveau fichier'}{' '}
+                    {nonDuplicateUploadStarted ? 'déjà en cours d’envoi' : 'sans conflit'})
                   </>
                 )}
               </>
@@ -120,7 +124,7 @@ export function ConfirmDuplicateUploadModal({
               onClick={onCancel}
               className="h-9 rounded-[10px] bg-tray border border-border-default text-[13px] font-medium text-ink-secondary hover:text-ink hover:border-border-strong transition-colors active:scale-[0.98] cursor-pointer"
             >
-              Annuler
+              {nonDuplicateUploadStarted ? 'Fermer' : 'Annuler'}
             </button>
             <button
               type="button"
@@ -128,7 +132,7 @@ export function ConfirmDuplicateUploadModal({
               style={{ backgroundColor: 'var(--user-accent)' }}
               className="h-9 rounded-[10px] text-white text-[13px] font-medium hover:brightness-110 transition-all active:scale-[0.98] cursor-pointer"
             >
-              Importer quand même
+              {nonDuplicateUploadStarted ? 'Importer les doublons' : 'Importer quand même'}
             </button>
           </div>
           {canSkip && (

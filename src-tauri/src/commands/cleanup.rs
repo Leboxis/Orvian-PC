@@ -456,6 +456,9 @@ pub async fn scan_drive_cleanup(
     let duplicate_groups = build_duplicate_groups(all_files, &visual_hashes, min_sim);
     let total_reclaimable_bytes = duplicate_groups
         .iter()
+        // Name + size groups are unverified candidates and must not contribute
+        // to the space presented as safely reclaimable.
+        .filter(|g| g.match_kind != "name_size")
         .map(|g| g.reclaimable_bytes)
         .fold(0u64, u64::saturating_add);
 

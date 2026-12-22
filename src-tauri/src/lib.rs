@@ -157,6 +157,7 @@ pub fn run() {
                 upscaler,
                 subtitles,
                 local_thumb_sem,
+                folder_refreshes: Arc::new(crate::state::FolderRefreshRegistry::default()),
             });
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();

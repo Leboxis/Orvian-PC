@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { formatBytes, formatDate } from '../lib/format';
 
 const invokeMock = vi.fn();
@@ -82,7 +82,9 @@ describe('Task 6: Shell, Sidebar, Topbar & Token Onboarding', () => {
 
     const cb = listenCallbacks.get('auth-required');
     expect(cb).toBeDefined();
-    cb?.({ payload: null });
+    act(() => {
+      cb?.({ payload: null });
+    });
 
     expect(await screen.findByPlaceholderText(/Collez votre token API Infomaniak/i)).toBeInTheDocument();
   });

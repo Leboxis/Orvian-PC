@@ -88,12 +88,36 @@ pub enum PlannedEntry {
     },
 }
 
-pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError> {
+#[derive(Debug)]
+struct PlanIssue {
+    root_idx: usize,
+    path: PathBuf,
+    error: String,
+}
+
+impl PlanIssue {
+    fn app_error(&self) -> AppError {
+        AppError::Io(format!("Impossible de lire {}: {}", self.path.display(), self.error))
+    }
+}
+
+fn plan_local_tree_partial(roots: &[PathBuf]) -> (Vec<PlannedEntry>, Vec<PlanIssue>) {
+    let mut issues = Vec::new();
     let mut dirs: Vec<(usize, usize, PathBuf)> = Vec::new();
     let mut files: Vec<PlannedEntry> = Vec::new();
 
     for (root_idx, root) in roots.iter().enumerate() {
-        let meta = std::fs::metadata(root)?;
+        let meta = match std::fs::metadata(root) {
+            Ok(meta) => meta,
+            Err(error) => {
+                issues.push(PlanIssue {
+                    root_idx,
+                    path: root.clone(),
+                    error: error.to_string(),
+                });
+                continue;
+            }
+        };
         if meta.is_file() {
             let name = root
                 .file_name()
@@ -111,7 +135,18 @@ pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError>
         }
 
         let base_parent = root.parent().unwrap_or_else(|| Path::new(""));
-        for entry in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
+        for entry in WalkDir::new(root) {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    issues.push(PlanIssue {
+                        root_idx,
+                        path: error.path().unwrap_or(root).to_path_buf(),
+                        error: error.to_string(),
+                    });
+                    continue;
+                }
+            };
             let rel = entry
                 .path()
                 .strip_prefix(base_parent)
@@ -120,7 +155,17 @@ pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError>
             if entry.file_type().is_dir() {
                 dirs.push((entry.depth(), root_idx, rel));
             } else if entry.file_type().is_file() {
-                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let sz = match entry.metadata() {
+                    Ok(metadata) => metadata.len(),
+                    Err(error) => {
+                        issues.push(PlanIssue {
+                            root_idx,
+                            path: entry.path().to_path_buf(),
+                            error: error.to_string(),
+                        });
+                        continue;
+                    }
+                };
                 let name = entry.file_name().to_string_lossy().to_string();
                 let rel_parent = rel.parent().unwrap_or_else(|| Path::new("")).to_path_buf();
                 files.push(PlannedEntry::File {
@@ -140,11 +185,40 @@ pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError>
         .map(|(_, root_idx, rel_path)| PlannedEntry::Dir { root_idx, rel_path })
         .collect();
     plan.extend(files);
+    (plan, issues)
+}
+
+pub fn plan_local_tree(roots: &[PathBuf]) -> Result<Vec<PlannedEntry>, AppError> {
+    let (plan, issues) = plan_local_tree_partial(roots);
+    if let Some(issue) = issues.first() {
+        return Err(issue.app_error());
+    }
     Ok(plan)
 }
 
 pub fn should_use_session_upload(size: u64) -> bool {
     size > DIRECT_UPLOAD_THRESHOLD
+}
+
+fn combine_upload_errors(mut errors: Vec<AppError>) -> AppError {
+    if errors
+        .iter()
+        .any(|error| matches!(error, AppError::AuthRequired))
+    {
+        return AppError::AuthRequired;
+    }
+    if errors.len() == 1 {
+        return errors.remove(0);
+    }
+    let details = errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    AppError::Io(format!(
+        "{} envois ont échoué ; les autres fichiers ont été traités : {details}",
+        errors.len()
+    ))
 }
 
 pub fn sanitize_filename(name: &str) -> String {
@@ -301,9 +375,34 @@ impl TransferManager {
         F: Fn(TransferEvent) + Send + Sync + 'static,
     {
         let paths_for_plan = paths.clone();
-        let plan = tokio::task::spawn_blocking(move || plan_local_tree(&paths_for_plan))
-            .await
-            .map_err(|e| AppError::Io(format!("Planification d'envoi interrompue: {e}")))??;
+        let (plan, plan_issues) =
+            tokio::task::spawn_blocking(move || plan_local_tree_partial(&paths_for_plan))
+                .await
+                .map_err(|e| AppError::Io(format!("Planification d'envoi interrompue: {e}")))?;
+        let mut errors: Vec<AppError> = Vec::new();
+        for (issue_idx, issue) in plan_issues.into_iter().enumerate() {
+            let issue_id = format!("{transfer_id}#plan-{}-{}", issue.root_idx, issue_idx);
+            let issue_name = issue
+                .path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Fichier illisible")
+                .to_string();
+            per_file_emitted.store(true, Ordering::Relaxed);
+            (emit.as_ref())(TransferEvent::Started {
+                id: issue_id.clone(),
+                name: issue_name,
+                kind: "upload".into(),
+                total: 0,
+                local_path: Some(issue.path.to_string_lossy().to_string()),
+            });
+            let error = issue.app_error();
+            (emit.as_ref())(TransferEvent::Failed {
+                id: issue_id,
+                error: error.to_string(),
+            });
+            errors.push(error);
+        }
         let mut dir_map: HashMap<(usize, PathBuf), u64> = HashMap::new();
         let mut planned_files = Vec::new();
 
@@ -347,6 +446,9 @@ impl TransferManager {
         }
 
         if planned_files.is_empty() {
+            if !errors.is_empty() {
+                return Err(combine_upload_errors(errors));
+            }
             let label = paths
                 .first()
                 .and_then(|p| p.file_name())
@@ -678,28 +780,23 @@ impl TransferManager {
             });
         }
 
-        let mut first_err: Option<AppError> = None;
         while let Some(joined) = file_tasks.join_next().await {
             match joined {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => {
-                    cancel.cancel();
-                    if first_err.is_none() || matches!(e, AppError::AuthRequired) {
-                        first_err = Some(e);
-                    }
-                }
-                Err(e) => {
-                    cancel.cancel();
-                    if first_err.is_none() {
-                        first_err = Some(AppError::Network(e.to_string()));
-                    }
-                }
+                Ok(Err(e)) => errors.push(e),
+                Err(e) => errors.push(AppError::Network(e.to_string())),
             }
         }
-        if let Some(e) = first_err {
-            return Err(e);
+        // Only an explicit cancellation stops the batch. Individual failures
+        // are reported after every other file has had a chance to finish.
+        if cancel.is_cancelled() {
+            return Err(AppError::Cancelled);
         }
-        Ok(())
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(combine_upload_errors(errors))
+        }
     }
 
     pub async fn download_items<F>(
@@ -968,6 +1065,116 @@ mod tests {
         assert!(mgr.cancel("tx-cancel"));
         let res = handle.await.unwrap();
         assert!(matches!(res, Err(AppError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn test_upload_continues_after_an_unreadable_root() {
+        struct CountingResponder {
+            calls: Arc<AtomicU64>,
+        }
+        impl wiremock::Respond for CountingResponder {
+            fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "result": "success",
+                    "data": { "id": 88, "name": "good.txt", "type": "file" }
+                }))
+            }
+        }
+
+        let server = MockServer::start().await;
+        let calls = Arc::new(AtomicU64::new(0));
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload"))
+            .respond_with(CountingResponder { calls: calls.clone() })
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.txt");
+        let missing = dir.path().join("missing.txt");
+        std::fs::write(&good, b"good").unwrap();
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let mgr = TransferManager::new(client);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_for_callback = events.clone();
+        let result = mgr
+            .upload_paths(
+                "tx-partial-plan".into(),
+                vec![missing, good],
+                1,
+                "rename".into(),
+                move |event| events_for_callback.lock().unwrap().push(event),
+            )
+            .await;
+
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(events.lock().unwrap().iter().any(|event| matches!(
+            event,
+            TransferEvent::Completed { id, .. }
+                if id == "tx-partial-plan" || id.starts_with("tx-partial-plan#")
+        )));
+    }
+
+    #[tokio::test]
+    async fn test_file_error_does_not_cancel_other_files() {
+        struct PartialResponder;
+        impl wiremock::Respond for PartialResponder {
+            fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+                let query = request.url.query().unwrap_or("");
+                if query.contains("file_name=bad.txt") {
+                    ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                        "error": { "code": "invalid_file", "description": "bad file" }
+                    }))
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_delay(std::time::Duration::from_millis(250))
+                        .set_body_json(serde_json::json!({
+                            "result": "success",
+                            "data": { "id": 89, "name": "good.txt", "type": "file" }
+                        }))
+                }
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/3/drive/871043/upload"))
+            .respond_with(PartialResponder)
+            .expect(2)
+            .mount(&server)
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let good = dir.path().join("good.txt");
+        let bad = dir.path().join("bad.txt");
+        std::fs::write(&good, b"good").unwrap();
+        std::fs::write(&bad, b"bad").unwrap();
+        let client = Arc::new(KDriveClient::new(server.uri(), Some("tok".into())).unwrap());
+        let mgr = TransferManager::new(client);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let events_for_callback = events.clone();
+        let result = mgr
+            .upload_paths(
+                "tx-partial-file".into(),
+                vec![good, bad],
+                1,
+                "rename".into(),
+                move |event| events_for_callback.lock().unwrap().push(event),
+            )
+            .await;
+
+        assert!(result.is_err());
+        let events = events.lock().unwrap();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TransferEvent::Completed { id, .. } if id.starts_with("tx-partial-file#")
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            TransferEvent::Failed { id, .. } if id.starts_with("tx-partial-file#")
+        )));
     }
 
     #[test]

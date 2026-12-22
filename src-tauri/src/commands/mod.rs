@@ -33,6 +33,21 @@ pub(super) fn handle_auth_err<T>(app: &AppHandle, res: Result<T, AppError>) -> R
     res
 }
 
+/// Clear every account-scoped cache before replacing or removing a token.
+/// Preferences are intentionally retained by `CacheDb::clear_user_data`.
+fn clear_session_caches(state: &AppState) -> Result<(), AppError> {
+    invalidate_storage_analytics_cache();
+    invalidate_cleanup_report_cache();
+    state.db.clear_user_data()?;
+    state.thumbs.clear()?;
+    state.upscaler.clear_cache();
+    state.subtitles.cancel_all();
+    state.subtitles.clear_cache();
+    state.client.invalidate_shuffle_cache();
+    state.folder_refreshes.clear();
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct AuthStatus {
     pub authenticated: bool,
@@ -98,25 +113,22 @@ pub async fn auth_save_token(
     let probe = KDriveClient::new(state.client.base_url().to_string(), Some(trimmed.clone()))?;
     let profile = probe.get_profile().await?;
     let drive = probe.get_drive_info().await?;
+    // A token can be replaced after an auth-required event without going
+    // through auth_clear_token. Never let the previous account's disk cache
+    // survive that path.
+    clear_session_caches(&state)?;
     auth::set_token(&trimmed)?;
     state.client.set_token(Some(trimmed));
-    invalidate_storage_analytics_cache();
-    invalidate_cleanup_report_cache();
-    let _ = state.db.clear_storage_analytics();
     Ok((profile, drive))
 }
 
 #[tauri::command]
 pub async fn auth_clear_token(state: State<'_, AppState>) -> Result<(), AppError> {
+    // Fail before deleting the credential if the account-scoped data cannot
+    // be cleared, so the UI cannot believe logout succeeded while data remains.
+    clear_session_caches(&state)?;
     auth::delete_token()?;
     state.client.set_token(None);
-    invalidate_storage_analytics_cache();
-    invalidate_cleanup_report_cache();
-    let _ = state.db.clear_user_data();
-    let _ = state.thumbs.clear();
-    state.upscaler.clear_cache();
-    state.subtitles.cancel_all();
-    state.subtitles.clear_cache();
     Ok(())
 }
 
@@ -140,6 +152,7 @@ pub async fn get_drive_info(
 /// instead of silently truncating large folders or doing 50 small requests.
 const MAX_DIRECTORY_PAGES: usize = 10;
 const DEFAULT_PAGE_LIMIT: u32 = 1000;
+const FOLDER_REFRESH_TTL: std::time::Duration = std::time::Duration::from_secs(45);
 
 fn attach_or_spawn_view_index(
     app: &AppHandle,
@@ -279,58 +292,65 @@ pub async fn list_folder(
     if !force_refresh {
         let cached = state.db.get_directory_files(dir_id, &order_by, desc)?;
         if !cached.is_empty() {
-            let client = state.client.clone();
-            let db = state.db.clone();
-            let app_bg = app.clone();
-            let ob = order_by.clone();
-            let od = order_dir.clone();
-            let cached_snapshot = cached.clone();
-            tokio::spawn(async move {
-                let started = std::time::Instant::now();
-                let save_default_order = ob.is_empty() || ob == "default";
-                match fetch_all_directory_pages(&client, dir_id, &ob, &od).await {
-                    Ok(fresh) => {
-                        let complete = !fresh.has_more;
-                        let key = format!("drive:{dir_id}");
-                        client.seed_view_index(&key, fresh.files.clone(), complete);
-                        let _ = app_bg.emit(
-                            "view-total-updated",
-                            ViewTotalSummary {
-                                key,
-                                total: fresh.files.len(),
-                                complete,
-                                elapsed_ms: started.elapsed().as_millis() as u64,
-                            },
-                        );
-                        let _ = db.upsert_directory_files_with_order(
-                            dir_id,
-                            &fresh.files,
-                            complete,
-                            save_default_order,
-                        );
-                        if !fresh.has_more {
-                            let _ = db.set_directory_cursor(dir_id, &ob, &od, None);
-                        } else if cached_snapshot.len() <= fresh.files.len() {
-                            let _ = db.set_directory_cursor(
-                                dir_id,
-                                &ob,
-                                &od,
-                                fresh.cursor.as_deref(),
+            let refresh_key = format!("folder:{dir_id}:{order_by}:{order_dir}");
+            let permit = state
+                .folder_refreshes
+                .try_start(refresh_key, FOLDER_REFRESH_TTL, true);
+            if let Some(permit) = permit {
+                let client = state.client.clone();
+                let db = state.db.clone();
+                let app_bg = app.clone();
+                let ob = order_by.clone();
+                let od = order_dir.clone();
+                let cached_snapshot = cached.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let started = std::time::Instant::now();
+                    let save_default_order = ob.is_empty() || ob == "default";
+                    match fetch_all_directory_pages(&client, dir_id, &ob, &od).await {
+                        Ok(fresh) => {
+                            let complete = !fresh.has_more;
+                            let key = format!("drive:{dir_id}");
+                            client.seed_view_index(&key, fresh.files.clone(), complete);
+                            let _ = app_bg.emit(
+                                "view-total-updated",
+                                ViewTotalSummary {
+                                    key,
+                                    total: fresh.files.len(),
+                                    complete,
+                                    elapsed_ms: started.elapsed().as_millis() as u64,
+                                },
                             );
+                            let _ = db.upsert_directory_files_with_order(
+                                dir_id,
+                                &fresh.files,
+                                complete,
+                                save_default_order,
+                            );
+                            if !fresh.has_more {
+                                let _ = db.set_directory_cursor(dir_id, &ob, &od, None);
+                            } else if cached_snapshot.len() <= fresh.files.len() {
+                                let _ = db.set_directory_cursor(
+                                    dir_id,
+                                    &ob,
+                                    &od,
+                                    fresh.cursor.as_deref(),
+                                );
+                            }
+                            let normalized = db
+                                .get_directory_files(dir_id, &ob, desc)
+                                .unwrap_or(fresh.files);
+                            if should_emit_folder_updated(&cached_snapshot, &normalized, complete) {
+                                let _ = app_bg.emit("folder-updated", dir_id);
+                            }
                         }
-                        let normalized = db
-                            .get_directory_files(dir_id, &ob, desc)
-                            .unwrap_or(fresh.files);
-                        if should_emit_folder_updated(&cached_snapshot, &normalized, complete) {
-                            let _ = app_bg.emit("folder-updated", dir_id);
+                        Err(AppError::AuthRequired) => {
+                            let _ = app_bg.emit("auth-required", ());
                         }
+                        Err(_) => {}
                     }
-                    Err(AppError::AuthRequired) => {
-                        let _ = app_bg.emit("auth-required", ());
-                    }
-                    Err(_) => {}
-                }
-            });
+                });
+            }
             let next_cursor = state.db.get_directory_cursor(dir_id, &order_by, &order_dir)?;
             let has_more = next_cursor.is_some();
             let mut res = PagedFiles::from_page(cached.clone(), next_cursor, has_more, None);
@@ -375,49 +395,56 @@ pub async fn list_folder(
         page1.total_count = Some(page1.files.len());
         page1.total_complete = Some(true);
     } else if page1.cursor.is_some() {
-        let client = state.client.clone();
-        let db = state.db.clone();
-        let app_bg = app.clone();
-        let ob = order_by.clone();
-        let od = order_dir.clone();
-        let all = page1.files.clone();
-        let cur = page1.cursor.clone();
-        tokio::spawn(async move {
-            let started = std::time::Instant::now();
-            let save_default_order = ob.is_empty() || ob == "default";
-            if let Ok(full) =
-                fetch_remaining_directory_pages(&client, dir_id, &ob, &od, all, cur, true).await
-            {
-                let complete = !full.has_more;
-                client.seed_view_index(&key, full.files.clone(), complete);
-                let _ = app_bg.emit(
-                    "view-total-updated",
-                    ViewTotalSummary {
-                        key,
-                        total: full.files.len(),
+        let refresh_key = format!("folder:{dir_id}:{order_by}:{order_dir}");
+        let permit = state
+            .folder_refreshes
+            .try_start(refresh_key, FOLDER_REFRESH_TTL, false);
+        if let Some(permit) = permit {
+            let client = state.client.clone();
+            let db = state.db.clone();
+            let app_bg = app.clone();
+            let ob = order_by.clone();
+            let od = order_dir.clone();
+            let all = page1.files.clone();
+            let cur = page1.cursor.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let started = std::time::Instant::now();
+                let save_default_order = ob.is_empty() || ob == "default";
+                if let Ok(full) =
+                    fetch_remaining_directory_pages(&client, dir_id, &ob, &od, all, cur, true).await
+                {
+                    let complete = !full.has_more;
+                    client.seed_view_index(&key, full.files.clone(), complete);
+                    let _ = app_bg.emit(
+                        "view-total-updated",
+                        ViewTotalSummary {
+                            key,
+                            total: full.files.len(),
+                            complete,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        },
+                    );
+                    let _ = db.upsert_directory_files_with_order(
+                        dir_id,
+                        &full.files,
                         complete,
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                    },
-                );
-                let _ = db.upsert_directory_files_with_order(
-                    dir_id,
-                    &full.files,
-                    complete,
-                    save_default_order,
-                );
-                let _ = db.set_directory_cursor(
-                    dir_id,
-                    &ob,
-                    &od,
-                    if full.has_more {
-                        full.cursor.as_deref()
-                    } else {
-                        None
-                    },
-                );
-                let _ = app_bg.emit("folder-updated", dir_id);
-            }
-        });
+                        save_default_order,
+                    );
+                    let _ = db.set_directory_cursor(
+                        dir_id,
+                        &ob,
+                        &od,
+                        if full.has_more {
+                            full.cursor.as_deref()
+                        } else {
+                            None
+                        },
+                    );
+                    let _ = app_bg.emit("folder-updated", dir_id);
+                }
+            });
+        }
     }
     Ok(page1)
 }
@@ -1510,7 +1537,13 @@ pub async fn upload_local_paths(
             })
             .await,
     );
-    if res.is_ok() {
+    // A batch can return an error after some files succeeded. Invalidate in
+    // that case too, so the UI never hides those successful uploads.
+    let may_have_succeeded = !matches!(
+        &res,
+        Err(AppError::AuthRequired | AppError::Cancelled)
+    );
+    if may_have_succeeded {
         let _ = state.db.invalidate_directory_files(dest_dir_id);
         let _ = state.db.invalidate_special_views();
         let _ = app.emit("special-view-updated", "recents");
