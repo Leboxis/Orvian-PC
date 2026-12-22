@@ -33,7 +33,6 @@ Vérifié sur le vrai serveur kDrive d'Infomaniak (dossier de 5 995 fichiers) :
 
 ## Feuille de route (à faire)
 
-- **Navigation par onglets** — ouvrir plusieurs dossiers en onglets (comme un navigateur), pour copier/déplacer entre dossiers sans naviguer en zigzag.
 - **Couleur de dossier personnalisée** — un clic droit sur un dossier → palette de couleurs. Le modèle `FileItem` expose déjà `color` et l'API kDrive supporte la couleur des dossiers ; reste à brancher l'UI et la commande d'update.
 - **Statistiques du Drive** — une page « Espace » avec répartition par type (photos/vidéos/documents), évolution dans le temps et plus gros dossiers, plus dynamique que le simple compteur actuel.
 - **Export d'une sélection en ZIP** — `build_archive` est déjà implémenté côté Rust (`orvian-core`) : brancher l'action « Télécharger en ZIP » dans la sélection multiple/BulkActionBar et suivre la tâche asynchrone (`poll_async_task`).
@@ -74,5 +73,7 @@ Vérifié sur le vrai serveur kDrive d'Infomaniak (dossier de 5 995 fichiers) :
 | **Préférences & paramètres du Drive** (`GET/PATCH /2/drive/preferences`, `GET/PUT .../settings/*`) | Régler la durée de conservation de la corbeille, les options de liens ou d'Office depuis les paramètres d'Orvian. | **Faible (confort)** — Centralise les réglages dans l'app mais reste une action occasionnelle. |
 
 ## Statut
+
+- **Navigation par onglets** — ouvrir plusieurs dossiers en onglets, avec état de navigation indépendant et réglages dans la personnalisation.
 
 Projet en développement actif. Branche de travail courante : `vibe/filter-reset-button-285ed7` (PR #1 : bouton de réinitialisation des filtres + cache shuffle).

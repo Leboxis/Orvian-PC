@@ -92,6 +92,9 @@ export interface UserPreferences {
   conflict_policy: 'rename' | 'version' | 'error' | string;
   download_dir: string;
   thumb_cache_mb: number;
+  tabs_enabled: boolean;
+  tabs_folder_behavior: 'current' | 'new' | string;
+  tabs_show_close: boolean;
   shortcuts: Record<string, string>;
   video_player: VideoPlayerPrefs;
 }

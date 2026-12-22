@@ -12,6 +12,7 @@ import { ContextMenu } from './components/ContextMenu';
 import { FileGrid } from './components/FileGrid';
 import { FileList } from './components/FileList';
 import { FileUploadOverlay } from './components/FileUploadOverlay';
+import { NavigationTabBar } from './components/NavigationTabBar';
 import { FolderColorModal } from './components/FolderColorModal';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { PromptModal } from './components/PromptModal';
@@ -19,6 +20,7 @@ import { classifyPreview } from './lib/format';
 import { matchesSearchQuery, parseSearchQuery } from './lib/searchQuery';
 import { prewarmVideoImmediate, warmProxySessionInfo } from './lib/videoPrewarm';
 import { useAutoLoadFilteredEmpty } from './hooks/useAutoLoadFilteredEmpty';
+import { useNavigationTabs } from './hooks/useNavigationTabs';
 
 const PersonalizeDrawer = lazy(() =>
   import('./components/PersonalizeDrawer').then((m) => ({ default: m.PersonalizeDrawer })),
@@ -145,6 +147,20 @@ export default function App() {
   >(null);
 
   const doubleClickAction = usePrefsStore((s) => s.prefs.double_click_action);
+  const tabsEnabled = usePrefsStore((s) => s.prefs.tabs_enabled !== false);
+  const tabsFolderBehavior = usePrefsStore(
+    (s) => s.prefs.tabs_folder_behavior ?? 'current',
+  );
+  const tabsShowClose = usePrefsStore((s) => s.prefs.tabs_show_close !== false);
+  const {
+    tabs: navigationTabs,
+    activeTabId: activeNavigationTabId,
+    openInNewTab,
+    openRootInNewTab,
+    activateTab: activateNavigationTab,
+    closeTab: closeNavigationTab,
+    reorderTabs: reorderNavigationTabs,
+  } = useNavigationTabs(tabsEnabled);
   const personalizeOpen = usePrefsStore((s) => s.personalizeOpen);
   const loadPrefs = usePrefsStore((s) => s.loadPrefs);
   const pinFolder = usePrefsStore((s) => s.pinFolder);
@@ -533,7 +549,7 @@ export default function App() {
   }, [initiateUpload, setAuthenticated]);
 
   const handleOpenItem = useCallback(
-    (item: FileItem) => {
+    (item: FileItem, options?: { newTab?: boolean }) => {
       const st = useDriveStore.getState();
       const inTrashNow =
         st.view === 'trash' ||
@@ -541,7 +557,12 @@ export default function App() {
           (st.searchScope === 'trash' ||
             (st.searchScope === 'folder' && st.searchOrigin?.view === 'trash')));
       if (item.type === 'dir') {
-        if (inTrashNow) {
+        if (options?.newTab || (tabsEnabled && tabsFolderBehavior === 'new')) {
+          openInNewTab(
+            { id: item.id, name: item.name },
+            { inTrash: inTrashNow },
+          );
+        } else if (inTrashNow) {
           void openTrashFolder(item.id, item.name);
         } else {
           void openFolder(item.id, item.name);
@@ -564,6 +585,9 @@ export default function App() {
     [
       doubleClickAction,
       handleTransferEvent,
+      openInNewTab,
+      tabsEnabled,
+      tabsFolderBehavior,
       openFolder,
       openQuickLook,
       openTrashFolder,
@@ -781,6 +805,31 @@ export default function App() {
       // A modal owns the keyboard while open: grid shortcuts must stay inert behind it.
       if (st.modalOpen) return;
 
+      if (tabsEnabled && (e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          const currentIndex = navigationTabs.findIndex(
+            (tab) => tab.id === activeNavigationTabId,
+          );
+          const direction = e.shiftKey ? -1 : 1;
+          const nextIndex =
+            (currentIndex + direction + navigationTabs.length) % navigationTabs.length;
+          const next = navigationTabs[nextIndex];
+          if (next) activateNavigationTab(next.id);
+          return;
+        }
+        if (!e.shiftKey && e.key.toLowerCase() === 't') {
+          e.preventDefault();
+          openRootInNewTab();
+          return;
+        }
+        if (!e.shiftKey && e.key.toLowerCase() === 'w') {
+          e.preventDefault();
+          closeNavigationTab(activeNavigationTabId);
+          return;
+        }
+      }
+
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         void store.undoLastAction();
@@ -861,14 +910,26 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [goUp, handleNewFolder, handleOpenItem, openQuickLook, selectOnly]);
+  }, [
+    activateNavigationTab,
+    activeNavigationTabId,
+    closeNavigationTab,
+    goUp,
+    handleNewFolder,
+    handleOpenItem,
+    navigationTabs,
+    openQuickLook,
+    openRootInNewTab,
+    selectOnly,
+    tabsEnabled,
+  ]);
 
   const dropTargetName =
     view === 'drive'
       ? (breadcrumbs[breadcrumbs.length - 1]?.name ?? rootFolder.name)
       : rootFolder.name;
 
-  const activeScrollKey =
+  const activeViewScrollKey =
     view === 'drive'
       ? `drive:${breadcrumbs[breadcrumbs.length - 1]?.id ?? rootFolder.id}`
       : view === 'trash'
@@ -880,6 +941,10 @@ export default function App() {
             : view === 'search'
               ? `search:${searchScope}:${searchDirectoryId ?? ''}:${searchQuery}`
               : view;
+  const activeScrollKey = tabsEnabled
+    ? `${activeNavigationTabId}:${activeViewScrollKey}`
+    : activeViewScrollKey;
+  const navigationKey = tabsEnabled ? activeNavigationTabId : 'single-navigation';
 
   return (
     <div
@@ -893,11 +958,30 @@ export default function App() {
       >
         <Sidebar onNewFolder={handleNewFolder} />
         <div className="flex-1 flex flex-col min-w-0 bg-canvas relative">
-          <Topbar />
-          {view !== 'storage' && (
-            <SubHeaderBar onEmptyTrash={handleOpenEmptyTrash} visibleCount={visibleItems.length} />
+          <Topbar key={`topbar:${navigationKey}`} />
+          {tabsEnabled && authenticated && (
+            <NavigationTabBar
+              tabs={navigationTabs}
+              activeTabId={activeNavigationTabId}
+              categories={categories}
+              showCloseButtons={tabsShowClose}
+              onActivate={activateNavigationTab}
+              onClose={closeNavigationTab}
+              onNewTab={openRootInNewTab}
+              onReorder={reorderNavigationTabs}
+            />
           )}
-          <main className="flex-1 min-h-0 overflow-hidden px-6 pb-4">
+          {view !== 'storage' && (
+            <SubHeaderBar
+              key={`subheader:${navigationKey}`}
+              onEmptyTrash={handleOpenEmptyTrash}
+              visibleCount={visibleItems.length}
+            />
+          )}
+          <main
+            key={`main:${navigationKey}`}
+            className="flex-1 min-h-0 overflow-hidden px-6 pb-4"
+          >
             {view === 'storage' ? (
               <Suspense fallback={null}>
                 <StorageView />
@@ -928,6 +1012,7 @@ export default function App() {
                 error={error}
                 onRetry={handleRetryCurrent}
                 onOpenItem={handleOpenItem}
+                newTabEnabled={tabsEnabled}
                 onContextMenu={handleContextMenu}
                 onDropMove={handleDropMove}
                 onEndReached={handleEndReached}
@@ -942,6 +1027,7 @@ export default function App() {
                 error={error}
                 onRetry={handleRetryCurrent}
                 onOpenItem={handleOpenItem}
+                newTabEnabled={tabsEnabled}
                 onContextMenu={handleContextMenu}
                 onDropMove={handleDropMove}
                 onEndReached={handleEndReached}

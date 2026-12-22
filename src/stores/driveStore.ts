@@ -542,6 +542,11 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     });
   },
 
+  invalidatePendingRequests: () => {
+    viewRequestSeq += 1;
+    isPaginated = false;
+  },
+
   setSessionData: (profile, driveInfo) =>
     set({ authenticated: true, authChecked: true, profile, driveInfo }),
 
@@ -1351,6 +1356,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         if (parsed.branches.length > 1) {
           const branchCursors = decodeSearchBranchCursors(nextCursor);
           if (!branchCursors || branchCursors.length !== parsed.branches.length) {
+            if (reqSeq !== viewRequestSeq) return;
             set({ loadingMore: false, error: 'Curseur de recherche OU invalide.' });
             return;
           }
@@ -2420,7 +2426,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       }
       return out;
     } finally {
-      set({ resolvingSelection: false });
+      if (reqSeq === viewRequestSeq) set({ resolvingSelection: false });
     }
   },
   setFocusedId: (focusedId) => set({ focusedId }),
@@ -2499,7 +2505,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     } catch {
       // ignore if folder has no media
     } finally {
-      set({ pickingRandom: false });
+      if (reqSeq === viewRequestSeq) set({ pickingRandom: false });
     }
   },
 

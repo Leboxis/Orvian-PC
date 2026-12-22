@@ -165,6 +165,7 @@ export interface DriveState {
   apiError: ApiErrorToast | null;
 
   setAuthenticated: (auth: boolean) => void;
+  invalidatePendingRequests: () => void;
   setSessionData: (profile: UserProfile, drive: DriveInfo) => void;
   bootstrap: () => Promise<void>;
   resolveDefaultRoot: () => Promise<void>;

@@ -183,6 +183,17 @@ function PersonalizeDrawerContent() {
               detail: `${prefs.card_width}px · ${prefs.card_aspect}`,
               to: 'grid',
             },
+            {
+              id: 'tabs',
+              label: 'Navigation par onglets',
+              detail:
+                prefs.tabs_enabled === false
+                  ? 'Désactivés'
+                  : prefs.tabs_folder_behavior === 'new'
+                    ? 'Nouvel onglet'
+                    : 'Onglet courant',
+              to: 'tabs',
+            },
             ...(pinnedSpaces.length > 0
               ? [
                   {
@@ -415,6 +426,51 @@ function PersonalizeDrawerContent() {
               onSelect: () => void updatePrefs({ show_extension: !prefs.show_extension }),
             },
           ],
+        },
+      ],
+    },
+
+    tabs: {
+      title: 'Navigation par onglets',
+      sections: [
+        {
+          title: 'Affichage',
+          rows: [
+            {
+              id: 'tabs-enabled',
+              label: 'Activer les onglets de navigation',
+              checked: prefs.tabs_enabled !== false,
+              onSelect: () =>
+                void updatePrefs({ tabs_enabled: prefs.tabs_enabled === false }),
+            },
+            {
+              id: 'tabs-show-close',
+              label: 'Afficher les boutons de fermeture',
+              checked: prefs.tabs_show_close !== false,
+              onSelect: () =>
+                void updatePrefs({ tabs_show_close: prefs.tabs_show_close === false }),
+            },
+          ],
+          footer: 'Ctrl+T : nouvel onglet · Ctrl+W : fermer · Ctrl+Tab : circuler.',
+        },
+        {
+          title: 'Ouverture des dossiers depuis une liste',
+          rows: (
+            [
+              ['current', 'Dans l’onglet courant'],
+              ['new', 'Dans un nouvel onglet'],
+            ] as const
+          ).map(([value, label]) => ({
+            id: `tabs-folder-${value}`,
+            label,
+            selected:
+              value === 'new'
+                ? prefs.tabs_folder_behavior === 'new'
+                : prefs.tabs_folder_behavior !== 'new',
+            onSelect: () => void updatePrefs({ tabs_folder_behavior: value }),
+          })),
+          footer:
+            'Ctrl/Cmd+clic ou clic molette sur un dossier ouvre aussi un nouvel onglet lorsque les onglets sont activés.',
         },
       ],
     },

@@ -19,7 +19,8 @@ interface FileGridProps {
   scrollKey?: string;
   error?: string | null;
   onRetry?: () => void;
-  onOpenItem: (item: FileItem) => void;
+  onOpenItem: (item: FileItem, options?: { newTab?: boolean }) => void;
+  newTabEnabled?: boolean;
   onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
   onDropMove: (destDirId: number, draggedId: number | null) => void;
   onEndReached?: () => void;
@@ -35,6 +36,7 @@ export const FileGrid = memo(function FileGrid({
   error,
   onRetry,
   onOpenItem,
+  newTabEnabled = false,
   onContextMenu,
   onDropMove,
   onEndReached,
@@ -260,6 +262,12 @@ export const FileGrid = memo(function FileGrid({
     (id: number, e: MouseEvent) => {
       e.stopPropagation();
       const curItems = itemsRef.current;
+      const item = curItems.find((i) => i.id === id);
+      if (newTabEnabled && item?.type === 'dir' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        onOpenItem(item, { newTab: true });
+        return;
+      }
       if (e.shiftKey) {
         selectRange(
           id,
@@ -272,10 +280,21 @@ export const FileGrid = memo(function FileGrid({
         return;
       }
       selectOnly(id);
-      const item = curItems.find((i) => i.id === id);
       if (item) onOpenItem(item);
     },
-    [onOpenItem, selectOnly, selectRange, toggleSelect],
+    [newTabEnabled, onOpenItem, selectOnly, selectRange, toggleSelect],
+  );
+
+  const handleCardAuxClick = useCallback(
+    (id: number, e: MouseEvent) => {
+      if (e.button !== 1 || !newTabEnabled) return;
+      const item = itemsRef.current.find((i) => i.id === id);
+      if (item?.type !== 'dir') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenItem(item, { newTab: true });
+    },
+    [newTabEnabled, onOpenItem],
   );
 
   const handleCardDoubleClick = useCallback(() => {
@@ -438,6 +457,7 @@ export const FileGrid = memo(function FileGrid({
                     selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
                     focused={focusedId === item.id}
                     onClick={handleCardClick}
+                    onAuxClick={handleCardAuxClick}
                     onDoubleClick={handleCardDoubleClick}
                     onContextMenu={handleCardContextMenu}
                     onDropMove={onDropMove}

@@ -217,4 +217,27 @@ describe('Task 9: PersonalizeDrawer (StackPanel)', () => {
     expect(useDriveStore.getState().authenticated).toBe(true);
     expect(usePrefsStore.getState().personalizeOpen).toBe(true);
   });
+
+  it('personnalise et sauvegarde le comportement des onglets', async () => {
+    render(<PersonalizeDrawer />);
+    fireEvent.click(screen.getByRole('button', { name: /Navigation par onglets/i }));
+    fireEvent.click(screen.getByRole('switch', { name: /Activer les onglets/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Dans un nouvel onglet/i }));
+
+    await waitFor(() => {
+      expect(usePrefsStore.getState().prefs.tabs_enabled).toBe(false);
+      expect(usePrefsStore.getState().prefs.tabs_folder_behavior).toBe('new');
+    });
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        'save_preferences',
+        expect.objectContaining({
+          prefs: expect.objectContaining({
+            tabs_enabled: false,
+            tabs_folder_behavior: 'new',
+          }),
+        }),
+      );
+    });
+  });
 });

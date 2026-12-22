@@ -36,6 +36,7 @@ export interface FileCardProps {
   selected: boolean;
   focused: boolean;
   onClick: (id: number, e: MouseEvent) => void;
+  onAuxClick?: (id: number, e: MouseEvent) => void;
   onDoubleClick: (id: number) => void;
   onContextMenu: (id: number, e: MouseEvent) => void;
   onDropMove?: (destDirId: number, draggedId: number | null) => void;
@@ -107,6 +108,7 @@ export const FileCard = memo(function FileCard({
   selected,
   focused,
   onClick,
+  onAuxClick,
   onDoubleClick,
   onContextMenu,
   onDropMove,
@@ -195,6 +197,7 @@ export const FileCard = memo(function FileCard({
           : undefined
       }
       onClick={(e) => onClick(id, e)}
+      onAuxClick={(e) => onAuxClick?.(id, e)}
       onDoubleClick={() => onDoubleClick(id)}
       onMouseEnter={
         isDir && onHoverDir

@@ -72,6 +72,9 @@ pub struct UserPreferences {
     pub conflict_policy: String,
     pub download_dir: String,
     pub thumb_cache_mb: u64,
+    pub tabs_enabled: bool,
+    pub tabs_folder_behavior: String,
+    pub tabs_show_close: bool,
     pub shortcuts: std::collections::HashMap<String, String>,
     pub video_player: VideoPlayerPrefs,
 }
@@ -98,6 +101,9 @@ impl Default for UserPreferences {
             conflict_policy: "rename".into(),
             download_dir: String::new(),
             thumb_cache_mb: 512,
+            tabs_enabled: true,
+            tabs_folder_behavior: "current".into(),
+            tabs_show_close: true,
             shortcuts,
             video_player: VideoPlayerPrefs::default(),
         }

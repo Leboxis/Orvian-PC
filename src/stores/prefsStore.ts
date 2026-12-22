@@ -17,6 +17,9 @@ export const DEFAULT_PREFS: UserPreferences = {
   conflict_policy: 'rename',
   download_dir: '',
   thumb_cache_mb: 512,
+  tabs_enabled: true,
+  tabs_folder_behavior: 'current',
+  tabs_show_close: true,
   shortcuts: {
     search: 'Ctrl+K',
     quicklook: 'Space',

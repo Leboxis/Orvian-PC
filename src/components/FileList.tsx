@@ -66,6 +66,7 @@ interface FileListRowProps {
   dragOver: boolean;
   canDrop: boolean;
   onRowClick: (item: FileItem, e: MouseEvent) => void;
+  onRowAuxClick: (item: FileItem, e: MouseEvent) => void;
   onRowDoubleClick: (item: FileItem) => void;
   onRowContextMenu: (item: FileItem, e: MouseEvent) => void;
   onDragOverDir: (dirId: number) => void;
@@ -83,6 +84,7 @@ const FileListRow = memo(function FileListRow({
   dragOver,
   canDrop,
   onRowClick,
+  onRowAuxClick,
   onRowDoubleClick,
   onRowContextMenu,
   onDragOverDir,
@@ -151,6 +153,7 @@ const FileListRow = memo(function FileListRow({
         e.stopPropagation();
         onRowClick(item, e);
       }}
+      onAuxClick={(e) => onRowAuxClick(item, e)}
       onDoubleClick={() => onRowDoubleClick(item)}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -227,7 +230,8 @@ interface FileListProps {
   scrollKey?: string;
   error?: string | null;
   onRetry?: () => void;
-  onOpenItem: (item: FileItem) => void;
+  onOpenItem: (item: FileItem, options?: { newTab?: boolean }) => void;
+  newTabEnabled?: boolean;
   onContextMenu: (item: FileItem, pos: { x: number; y: number }) => void;
   onDropMove?: (destDirId: number, draggedId: number | null) => void;
   onEndReached?: () => void;
@@ -242,6 +246,7 @@ export const FileList = memo(function FileList({
   error,
   onRetry,
   onOpenItem,
+  newTabEnabled = false,
   onContextMenu,
   onDropMove,
   onEndReached,
@@ -357,6 +362,11 @@ export const FileList = memo(function FileList({
 
   const handleRowClick = useCallback(
     (item: FileItem, e: MouseEvent) => {
+      if (newTabEnabled && item.type === 'dir' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        onOpenItem(item, { newTab: true });
+        return;
+      }
       if (e.shiftKey) {
         selectRange(
           item.id,
@@ -371,7 +381,17 @@ export const FileList = memo(function FileList({
       selectOnly(item.id);
       onOpenItem(item);
     },
-    [onOpenItem, selectOnly, selectRange, toggleSelect],
+    [newTabEnabled, onOpenItem, selectOnly, selectRange, toggleSelect],
+  );
+
+  const handleRowAuxClick = useCallback(
+    (item: FileItem, e: MouseEvent) => {
+      if (e.button !== 1 || !newTabEnabled || item.type !== 'dir') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenItem(item, { newTab: true });
+    },
+    [newTabEnabled, onOpenItem],
   );
 
   const handleRowDoubleClick = useCallback(() => {
@@ -517,6 +537,7 @@ export const FileList = memo(function FileList({
                     canDrop={Boolean(onDropMove)}
                     priority
                     onRowClick={handleRowClick}
+                    onRowAuxClick={handleRowAuxClick}
                     onRowDoubleClick={handleRowDoubleClick}
                     onRowContextMenu={handleRowContextMenu}
                     onDragOverDir={setDragOverId}
