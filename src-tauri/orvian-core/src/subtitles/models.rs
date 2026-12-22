@@ -17,36 +17,52 @@ pub struct AssetSpec {
     pub sha256: &'static str,
 }
 
-pub const WHISPER_MODEL: AssetSpec = AssetSpec {
-    rel_path: "ggml-large-v3.bin",
-    label: "Whisper Large-v3",
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin",
-    expected_bytes: 3_095_033_483,
-    sha256: "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+pub const COHERE_MODEL: AssetSpec = AssetSpec {
+    rel_path: "cohere-transcribe-2-nano-q8_0.gguf",
+    label: "Cohere Transcribe 2 Nano Q8",
+    url: "https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF/resolve/e6ea048e799a67d0d41085ccb48d72f34a6aaecb/cohere-transcribe-2-nano-q8_0.gguf",
+    expected_bytes: 504_498_240,
+    sha256: "190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037",
+};
+
+pub const LANGUAGE_MODEL: AssetSpec = AssetSpec {
+    rel_path: "ecapa-lid-107-f16.gguf",
+    label: "ECAPA language detection",
+    url: "https://huggingface.co/cstr/ecapa-lid-107-GGUF/resolve/4b58255b784cb053591bf10991ef80ff5cc032fb/ecapa-lid-107-f16.gguf",
+    expected_bytes: 42_838_944,
+    sha256: "59db30ba67cec2f36304f794420779c181124332246f75fc66c349f184110340",
 };
 
 pub const TRANSLATOR_MODEL: AssetSpec = AssetSpec {
-    rel_path: "Hy-MT3-7B-Q4_K_M.gguf",
-    label: "Hy-MT3 7B",
-    url: "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf",
-    expected_bytes: 5_145_531_232,
-    sha256: "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+    rel_path: "Hy-MT3-1.8B-Q8_0.gguf",
+    label: "Hy-MT3 1.8B Q8",
+    url: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q8_0.gguf",
+    expected_bytes: 1_908_528_448,
+    sha256: "03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8",
 };
 
-pub const WHISPER_RUNTIME_ZIP: AssetSpec = AssetSpec {
-    rel_path: "bin/whisper.zip",
-    label: "moteur Whisper CUDA",
-    url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip",
-    expected_bytes: 735_571_214,
-    sha256: "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039",
+pub const CRISPASR_RUNTIME_ZIP: AssetSpec = AssetSpec {
+    rel_path: "bin/crispasr-0.8.61-cuda13.zip",
+    label: "moteur CrispASR CUDA 13",
+    url: "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.61/crispasr-windows-x86_64-cuda13.zip",
+    expected_bytes: 615_309_198,
+    sha256: "3de98a08ba70cc2f4ff89faba7c421eda56b12bd042307db2f2483b4cd316009",
 };
 
 pub const LLAMA_RUNTIME_ZIP: AssetSpec = AssetSpec {
-    rel_path: "bin/llama.zip",
-    label: "moteur Hy-MT3 Vulkan",
-    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13584/llama-b13584-bin-win-vulkan-x64.zip",
-    expected_bytes: 31_125_428,
-    sha256: "7d4e626f47b5e200819ab21745386cd745dbcf0e8fc5015418ee30740eb5cf0f",
+    rel_path: "bin/llama-b13584-cuda13.zip",
+    label: "moteur Hy-MT3 CUDA 13",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13584/llama-b13584-bin-win-cuda-13.5-x64.zip",
+    expected_bytes: 239_833_341,
+    sha256: "3517d60026fdd97df5e972770d32ac14096fe00934a475dadf09d3ad52d573cd",
+};
+
+pub const LLAMA_CUDA_RUNTIME_ZIP: AssetSpec = AssetSpec {
+    rel_path: "bin/llama-b13584-cudart-cuda13.zip",
+    label: "runtime NVIDIA CUDA 13",
+    url: "https://github.com/ggml-org/llama.cpp/releases/download/b13584/cudart-llama-bin-win-cuda-13.5-x64.zip",
+    expected_bytes: 426_314_199,
+    sha256: "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba",
 };
 
 struct PartFileGuard {
@@ -306,4 +322,115 @@ where
             zip_spec.label
         ))
     })
+}
+
+const LLAMA_CUDA_DLLS: [&str; 3] = ["cublas64_13.dll", "cublasLt64_13.dll", "cudart64_13.dll"];
+
+fn find_ready_llama_runtime(bin_dir: &Path, exe_name: &str) -> Option<PathBuf> {
+    let exe = find_file_recursive(bin_dir, exe_name)?;
+    LLAMA_CUDA_DLLS
+        .iter()
+        .all(|dll| find_file_recursive(bin_dir, dll).is_some())
+        .then_some(exe)
+}
+
+async fn extract_llama_cuda_runtime(
+    zip_path: &Path,
+    bin_dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), AppError> {
+    let staging = bin_dir.with_extension(format!("cuda-runtime.{}", std::process::id()));
+    let _ = tokio::fs::remove_dir_all(&staging).await;
+    let result = async {
+        extract_zip(zip_path, &staging, cancel).await?;
+        for dll in LLAMA_CUDA_DLLS {
+            let source = find_file_recursive(&staging, dll).ok_or_else(|| {
+                AppError::Io(format!("Runtime CUDA incomplet : {dll} est introuvable."))
+            })?;
+            let target = bin_dir.join(dll);
+            let _ = tokio::fs::remove_file(&target).await;
+            tokio::fs::rename(source, target).await?;
+        }
+        Ok(())
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&staging).await;
+    result
+}
+
+pub async fn ensure_llama_runtime_binary<F>(
+    models_dir: &Path,
+    subdir: &str,
+    exe_name: &str,
+    zip_spec: &AssetSpec,
+    cuda_zip_spec: &AssetSpec,
+    http: &reqwest::Client,
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<PathBuf, AppError>
+where
+    F: Fn(u8) + Send + Sync,
+{
+    let bin_dir = models_dir.join("bin").join(subdir);
+    if let Some(exe) = find_ready_llama_runtime(&bin_dir, exe_name) {
+        on_progress(100);
+        return Ok(exe);
+    }
+
+    let exe = ensure_runtime_binary(
+        models_dir,
+        subdir,
+        exe_name,
+        zip_spec,
+        http,
+        cancel,
+        |pct| on_progress(pct / 2),
+    )
+    .await?;
+    let cuda_zip = ensure_asset_downloaded(
+        models_dir,
+        cuda_zip_spec,
+        http,
+        cancel,
+        |pct| on_progress(50u8.saturating_add(pct / 2)),
+    )
+    .await?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(AppError::Cancelled);
+    }
+    extract_llama_cuda_runtime(&cuda_zip, &bin_dir, cancel).await?;
+    let _ = tokio::fs::remove_file(&cuda_zip).await;
+    let _ = tokio::fs::remove_file(sha_marker_path(&cuda_zip)).await;
+
+    find_ready_llama_runtime(&bin_dir, exe_name)
+        .map(|_| exe)
+        .ok_or_else(|| {
+            AppError::Io(format!(
+                "Installation de {} incomplète : exécutable ou DLL CUDA 13 manquante.",
+                zip_spec.label
+            ))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn llama_runtime_requires_executable_and_all_cuda_dlls() {
+        let temp = tempfile::tempdir().unwrap();
+        let bin_dir = temp.path().join("llama");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let exe = bin_dir.join("llama-server.exe");
+        std::fs::write(&exe, b"exe").unwrap();
+        for dll in &LLAMA_CUDA_DLLS[..2] {
+            std::fs::write(bin_dir.join(dll), b"dll").unwrap();
+        }
+        assert!(find_ready_llama_runtime(&bin_dir, "llama-server.exe").is_none());
+        std::fs::write(bin_dir.join(LLAMA_CUDA_DLLS[2]), b"dll").unwrap();
+        assert_eq!(
+            find_ready_llama_runtime(&bin_dir, "llama-server.exe"),
+            Some(exe)
+        );
+    }
 }

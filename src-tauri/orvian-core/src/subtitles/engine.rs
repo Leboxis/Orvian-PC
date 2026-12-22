@@ -1,12 +1,11 @@
 use crate::error::AppError;
 use crate::proxy::{resolve_ffmpeg_binary, MediaProxy};
 use crate::subtitles::models::{
-    ensure_asset_downloaded, ensure_runtime_binary, LLAMA_RUNTIME_ZIP, TRANSLATOR_MODEL,
-    WHISPER_MODEL, WHISPER_RUNTIME_ZIP,
+    ensure_asset_downloaded, ensure_llama_runtime_binary, ensure_runtime_binary, COHERE_MODEL,
+    CRISPASR_RUNTIME_ZIP, LANGUAGE_MODEL, LLAMA_CUDA_RUNTIME_ZIP, LLAMA_RUNTIME_ZIP, TRANSLATOR_MODEL,
 };
 use crate::subtitles::vtt::{
-    parse_vtt_metadata, parse_whisper_json, parse_whisper_progress, render_vtt, wrap_subtitle_line,
-    Cue,
+    parse_crispasr_vtt, parse_vtt_metadata, render_vtt, wrap_subtitle_line, Cue, VttMetadata,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -20,12 +19,22 @@ use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::Semaphore;
 
-const MODEL_LABEL_WHISPER: &str = "Whisper Large-v3";
-const MODEL_LABEL_HYBRID: &str = "Whisper Large-v3 + Hy-MT3 7B";
+const MODEL_LABEL_COHERE: &str = "Cohere Transcribe 2 Nano Q8";
+const MODEL_LABEL_HYBRID: &str = "Cohere Transcribe 2 Nano Q8 + Hy-MT3 1.8B Q8";
+const MODEL_LABEL_TRANSLATOR: &str = "Hy-MT3 1.8B Q8";
 const SEG_DELIMITER: &str = "<<<ORVIAN_SEG>>>";
 const TRANSLATE_BATCH_SIZE: usize = 8;
 const TRANSLATE_BATCH_MAX_CHARS: usize = 1200;
 const SUBTITLE_LINE_MAX_CHARS: usize = 46;
+
+fn is_current_cache(meta: &VttMetadata) -> bool {
+    let expected = if meta.translated {
+        MODEL_LABEL_HYBRID
+    } else {
+        MODEL_LABEL_COHERE
+    };
+    meta.model_name == expected
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubtitleInfo {
@@ -135,7 +144,7 @@ impl SubtitleManager {
             return None;
         }
         let meta = parse_vtt_metadata(&content);
-        if meta.cue_count == 0 {
+        if meta.cue_count == 0 || !is_current_cache(&meta) {
             return None;
         }
         Some(SubtitleInfo {
@@ -150,7 +159,10 @@ impl SubtitleManager {
 
     pub fn get_cached_vtt(&self, file_id: u64) -> Option<String> {
         let content = std::fs::read_to_string(self.vtt_path(file_id)).ok()?;
-        content.trim_start().starts_with("WEBVTT").then_some(content)
+        if !content.trim_start().starts_with("WEBVTT") {
+            return None;
+        }
+        is_current_cache(&parse_vtt_metadata(&content)).then_some(content)
     }
 
     pub fn clear_cache(&self) {
@@ -287,33 +299,53 @@ impl SubtitleManager {
         tokio::fs::create_dir_all(&self.cache_dir).await?;
         tokio::fs::create_dir_all(&self.models_dir).await?;
 
-        // 1. Ensure Whisper runtime + Large-v3 model are ready locally.
-        let whisper_exe = ensure_runtime_binary(
+        let crispasr_exe = ensure_runtime_binary(
             &self.models_dir,
-            "whisper",
-            "whisper-cli.exe",
-            &WHISPER_RUNTIME_ZIP,
-            &self.http,
-            cancel,
-            |pct| {
-                if pct < 100 {
-                    emit("downloading_model", pct / 5, &format!("Moteur Whisper… {pct}%"), None, None);
-                }
-            },
-        )
-        .await?;
-
-        let whisper_model = ensure_asset_downloaded(
-            &self.models_dir,
-            &WHISPER_MODEL,
+            "crispasr-0.8.61-cuda13",
+            "crispasr.exe",
+            &CRISPASR_RUNTIME_ZIP,
             &self.http,
             cancel,
             |pct| {
                 if pct < 100 {
                     emit(
                         "downloading_model",
-                        pct,
-                        &format!("Téléchargement de Whisper Large-v3… {pct}%"),
+                        pct / 10,
+                        &format!("Moteur CrispASR… {pct}%"),
+                        None,
+                        None,
+                    );
+                }
+            },
+        )
+        .await?;
+
+        let cohere_model =
+            ensure_asset_downloaded(&self.models_dir, &COHERE_MODEL, &self.http, cancel, |pct| {
+                if pct < 100 {
+                    let overall = 10u8.saturating_add((u16::from(pct) * 80 / 100) as u8);
+                    emit(
+                        "downloading_model",
+                        overall,
+                        &format!("Téléchargement de Cohere Transcribe 2 Nano Q8… {pct}%"),
+                        None,
+                        None,
+                    );
+                }
+            })
+            .await?;
+
+        let language_model = ensure_asset_downloaded(
+            &self.models_dir,
+            &LANGUAGE_MODEL,
+            &self.http,
+            cancel,
+            |pct| {
+                if pct < 100 {
+                    emit(
+                        "downloading_model",
+                        90u8.saturating_add(pct / 10),
+                        &format!("Téléchargement de la détection de langue… {pct}%"),
                         None,
                         None,
                     );
@@ -326,16 +358,15 @@ impl SubtitleManager {
             return Err(AppError::Cancelled);
         }
 
-        // 2. Extract 16 kHz mono WAV via loopback proxy (Bearer never exposed in CLI args).
         emit("extracting_audio", 5, "Extraction de l'audio…", None, None);
         let work_dir = std::env::temp_dir().join("orvian_subtitles");
         tokio::fs::create_dir_all(&work_dir).await?;
         let stamp = format!("{}_{}_{}", file_id, std::process::id(), rand::random::<u32>());
         let wav_path = work_dir.join(format!("{stamp}.wav"));
         let out_prefix = work_dir.join(format!("{stamp}_out"));
-        let json_path = work_dir.join(format!("{stamp}_out.json"));
+        let source_vtt_path = work_dir.join(format!("{stamp}_out.vtt"));
         let _temp_guard = TempPathGuard {
-            paths: vec![wav_path.clone(), json_path.clone()],
+            paths: vec![wav_path.clone(), source_vtt_path.clone()],
         };
 
         extract_audio_wav(proxy, file_id, &wav_path, cancel).await?;
@@ -343,23 +374,28 @@ impl SubtitleManager {
             return Err(AppError::Cancelled);
         }
 
-        // 3. Transcribe with Whisper Large-v3 (exits before translation so 100% VRAM is freed).
-        emit("transcribing", 10, "Transcription (Whisper Large-v3)…", None, None);
-        let (detected_lang, mut cues) =
-            run_whisper_transcribe(&whisper_exe, &whisper_model, &wav_path, &out_prefix, &json_path, cancel, |pct| {
-                // Map 0..100% whisper progress onto 10..60% overall when translating may follow.
-                let overall = 10u8.saturating_add((u16::from(pct) * 48 / 100) as u8);
-                emit(
-                    "transcribing",
-                    overall,
-                    &format!("Transcription (Whisper Large-v3)… {pct}%"),
-                    None,
-                    None,
-                );
-            })
-            .await?;
+        emit("transcribing", 8, "Détection de la langue…", None, None);
+        let detected_lang =
+            run_crispasr_detect_language(&crispasr_exe, &language_model, &wav_path, cancel).await?;
 
-        // Free audio wav as soon as Whisper is done.
+        emit(
+            "transcribing",
+            10,
+            "Transcription (Cohere Transcribe 2 Nano Q8)…",
+            None,
+            None,
+        );
+        let mut cues = run_crispasr_transcribe(
+            &crispasr_exe,
+            &cohere_model,
+            &wav_path,
+            &out_prefix,
+            &source_vtt_path,
+            &detected_lang,
+            cancel,
+        )
+        .await?;
+
         let _ = tokio::fs::remove_file(&wav_path).await;
 
         if cues.is_empty() {
@@ -371,13 +407,14 @@ impl SubtitleManager {
             for cue in &mut cues {
                 cue.text = wrap_subtitle_line(&cue.text, SUBTITLE_LINE_MAX_CHARS);
             }
-            (false, MODEL_LABEL_WHISPER)
+            (false, MODEL_LABEL_COHERE)
         } else {
-            let llama_exe = ensure_runtime_binary(
+            let llama_exe = ensure_llama_runtime_binary(
                 &self.models_dir,
-                "llama",
+                "llama-b13584-cuda13",
                 "llama-server.exe",
                 &LLAMA_RUNTIME_ZIP,
+                &LLAMA_CUDA_RUNTIME_ZIP,
                 &self.http,
                 cancel,
                 |pct| {
@@ -404,7 +441,7 @@ impl SubtitleManager {
                         emit(
                             "downloading_translator",
                             pct,
-                            &format!("Téléchargement de Hy-MT3 7B… {pct}%"),
+                            &format!("Téléchargement de Hy-MT3 1.8B Q8… {pct}%"),
                             None,
                             None,
                         );
@@ -417,18 +454,31 @@ impl SubtitleManager {
                 return Err(AppError::Cancelled);
             }
 
-            emit("translating", 60, "Traduction en français (Hy-MT3 7B)…", None, None);
+            emit(
+                "translating",
+                60,
+                &format!("Traduction en français ({MODEL_LABEL_TRANSLATOR})…"),
+                None,
+                None,
+            );
             let total = cues.len().max(1);
-            translate_cues_with_llama(&llama_exe, &translator_model, &mut cues, &self.http, cancel, |done| {
-                let pct = 60u8.saturating_add(((done * 38) / total) as u8).min(98);
-                emit(
-                    "translating",
-                    pct,
-                    &format!("Traduction FR ({done}/{total})…"),
-                    None,
-                    None,
-                );
-            })
+            translate_cues_with_llama(
+                &llama_exe,
+                &translator_model,
+                &mut cues,
+                &self.http,
+                cancel,
+                |done| {
+                    let pct = 60u8.saturating_add(((done * 38) / total) as u8).min(98);
+                    emit(
+                        "translating",
+                        pct,
+                        &format!("Traduction FR ({done}/{total})…"),
+                        None,
+                        None,
+                    );
+                },
+            )
             .await?;
             (true, MODEL_LABEL_HYBRID)
         };
@@ -538,47 +588,86 @@ async fn extract_audio_wav(
     }
 }
 
-async fn run_whisper_transcribe<F>(
-    whisper_exe: &Path,
-    model_path: &Path,
-    wav_path: &Path,
-    out_prefix: &Path,
-    json_path: &Path,
-    cancel: &AtomicBool,
-    on_progress: F,
-) -> Result<(String, Vec<Cue>), AppError>
-where
-    F: Fn(u8) + Send + Sync,
-{
-    let mut cmd = Command::new(whisper_exe);
+fn parse_crispasr_language(output: &str) -> Option<String> {
+    output.lines().find_map(|line| {
+        let rest = line.trim().strip_prefix("lang=")?;
+        let language = rest.split('\t').next()?.trim();
+        if language.is_empty()
+            || language.eq_ignore_ascii_case("auto")
+            || language.len() > 16
+            || !language
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return None;
+        }
+        Some(language.to_ascii_lowercase())
+    })
+}
+
+fn crispasr_command(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x08000000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    if let Some(dir) = whisper_exe.parent() {
+    if let Some(dir) = exe.parent() {
         cmd.current_dir(dir);
     }
-    cmd.kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .arg("-m")
-        .arg(model_path)
-        .arg("-f")
-        .arg(wav_path)
-        .args(["-l", "auto", "-oj", "-of"])
-        .arg(out_prefix)
-        .args(["-pp", "-bs", "5", "-bo", "5"]);
+    cmd.kill_on_drop(true).stdin(Stdio::null());
+    cmd
+}
 
+async fn run_crispasr_process(
+    cmd: &mut Command,
+    cancel: &AtomicBool,
+    capture_stdout: bool,
+    operation: &str,
+) -> Result<String, AppError> {
     let mut child = cmd
+        .stdout(if capture_stdout {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| AppError::Io(format!("Lancement de Whisper échoué : {e}")))?;
-    let mut stderr = child.stderr.take();
-    let mut tail = String::new();
-    let mut line_buf = String::new();
-    let mut last_pct: u8 = 0;
-    let mut buf = [0u8; 4096];
+        .map_err(|e| AppError::Io(format!("Lancement de {operation} échoué : {e}")))?;
+
+    let stdout = child.stdout.take();
+    let stdout_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(mut output) = stdout {
+            output.read_to_end(&mut buf).await?;
+        }
+        Ok::<String, std::io::Error>(String::from_utf8_lossy(&buf).to_string())
+    });
+
+    let stderr = child.stderr.take();
+    let stderr_task = tokio::spawn(async move {
+        let mut tail = String::new();
+        if let Some(mut stderr) = stderr {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let chunk = String::from_utf8_lossy(&buf[..n]);
+                tail.push_str(&chunk);
+                if tail.len() > 8192 {
+                    let keep = tail.len() - 4096;
+                    let safe = tail
+                        .char_indices()
+                        .find(|(idx, _)| *idx >= keep)
+                        .map(|(idx, _)| idx)
+                        .unwrap_or(0);
+                    tail.drain(..safe);
+                }
+            }
+        }
+        tail
+    });
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -586,69 +675,87 @@ where
             let _ = child.wait().await;
             return Err(AppError::Cancelled);
         }
-        if let Some(ref mut s) = stderr {
-            match tokio::time::timeout(Duration::from_millis(150), s.read(&mut buf)).await {
-                Ok(Ok(0)) => {
-                    if let Some(pct) = parse_whisper_progress(&line_buf) {
-                        if pct > last_pct {
-                            last_pct = pct;
-                            on_progress(pct);
-                        }
-                    }
-                    stderr = None;
-                }
-                Ok(Ok(n)) => {
-                    let chunk = String::from_utf8_lossy(&buf[..n]);
-                    line_buf.push_str(&chunk);
-                    if let Some(last_nl) = line_buf.rfind(['\r', '\n']) {
-                        let complete = &line_buf[..=last_nl];
-                        if let Some(pct) = parse_whisper_progress(complete) {
-                            if pct > last_pct {
-                                last_pct = pct;
-                                on_progress(pct);
-                            }
-                        }
-                        line_buf.drain(..=last_nl);
-                    }
-                    if line_buf.len() > 2048 {
-                        let keep = line_buf.len() - 512;
-                        let safe = line_buf
-                            .char_indices()
-                            .find(|(idx, _)| *idx >= keep)
-                            .map(|(idx, _)| idx)
-                            .unwrap_or(0);
-                        line_buf.drain(..safe);
-                    }
-                    tail.push_str(&chunk);
-                    if tail.len() > 8192 {
-                        let keep_from = tail.len() - 4096;
-                        let safe = tail
-                            .char_indices()
-                            .find(|(idx, _)| *idx >= keep_from)
-                            .map(|(idx, _)| idx)
-                            .unwrap_or(0);
-                        tail.drain(..safe);
-                    }
-                }
-                Ok(Err(_)) => stderr = None,
-                Err(_) => {}
-            }
-        } else {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
         if let Some(status) = child.try_wait()? {
+            let stdout = stdout_task
+                .await
+                .map_err(|e| AppError::Io(format!("Lecture de {operation} impossible : {e}")))??;
+            let stderr = stderr_task.await.map_err(|e| {
+                AppError::Io(format!("Lecture des logs de {operation} impossible : {e}"))
+            })?;
             if !status.success() {
-                let msg = tail.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
-                return Err(AppError::Io(format!("Transcription Whisper échouée : {msg}")));
+                let detail = stderr
+                    .lines()
+                    .rev()
+                    .take(6)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                return Err(AppError::Io(if detail.is_empty() {
+                    format!("{operation} échouée ({status}).")
+                } else {
+                    format!("{operation} échouée ({status}) : {detail}")
+                }));
             }
-            break;
+            return Ok(stdout);
         }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
 
-    let raw_json = tokio::fs::read_to_string(json_path)
+async fn run_crispasr_detect_language(
+    exe: &Path,
+    model_path: &Path,
+    wav_path: &Path,
+    cancel: &AtomicBool,
+) -> Result<String, AppError> {
+    let mut cmd = crispasr_command(exe);
+    cmd.arg("--detect-language")
+        .arg("--lid-backend")
+        .arg("ecapa")
+        .arg("--lid-model")
+        .arg(model_path)
+        .arg("-f")
+        .arg(wav_path);
+    let output =
+        run_crispasr_process(&mut cmd, cancel, true, "Détection de la langue CrispASR").await?;
+    parse_crispasr_language(&output).ok_or_else(|| {
+        AppError::Io("La détection de langue CrispASR n'a renvoyé aucun code valide.".into())
+    })
+}
+
+async fn run_crispasr_transcribe(
+    exe: &Path,
+    model_path: &Path,
+    wav_path: &Path,
+    out_prefix: &Path,
+    vtt_path: &Path,
+    language: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<Cue>, AppError> {
+    let mut cmd = crispasr_command(exe);
+    cmd.arg("--backend")
+        .arg("cohere_v2")
+        .arg("--gpu-backend")
+        .arg("cuda")
+        .arg("-m")
+        .arg(model_path)
+        .arg("-f")
+        .arg(wav_path)
+        .arg("-l")
+        .arg(language)
+        .arg("-ovtt")
+        .arg("-of")
+        .arg(out_prefix)
+        .arg("-ml")
+        .arg("92")
+        .arg("--split-on-punct");
+    run_crispasr_process(&mut cmd, cancel, false, "Transcription Cohere").await?;
+    let raw_vtt = tokio::fs::read_to_string(vtt_path)
         .await
-        .map_err(|e| AppError::Io(format!("Fichier JSON Whisper introuvable : {e}")))?;
-    parse_whisper_json(&raw_json)
+        .map_err(|e| AppError::Io(format!("Fichier VTT CrispASR introuvable : {e}")))?;
+    parse_crispasr_vtt(&raw_vtt)
 }
 
 async fn pick_free_loopback_port() -> Result<u16, AppError> {
@@ -756,7 +863,9 @@ async fn spawn_llama_server(
     }
 
     guard.shutdown().await;
-    Err(AppError::Io("Délai dépassé au chargement de Hy-MT3 7B.".into()))
+    Err(AppError::Io(format!(
+        "Délai dépassé au chargement de {MODEL_LABEL_TRANSLATOR}."
+    )))
 }
 
 async fn call_llama_translate(
@@ -769,7 +878,7 @@ async fn call_llama_translate(
     let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
     let body = json!({
         "messages": [{ "role": "user", "content": prompt }],
-        "temperature": 0.2,
+        "temperature": 0.7,
         "top_p": 0.6,
         "top_k": 20,
         "repeat_penalty": 1.05,
@@ -910,5 +1019,37 @@ mod tests {
         assert_eq!(ok, vec!["Bonjour.", "Comment allez-vous ?", "Très bien."]);
         assert!(split_translated_batch("Bonjour. <<<ORVIAN_SEG>>> Très bien.", 3).is_none());
         assert!(split_translated_batch("Bonjour. <<<ORVIAN_SEG>>>   <<<ORVIAN_SEG>>> OK", 3).is_none());
+    }
+
+    #[test]
+    fn parses_crispasr_language_output() {
+        assert_eq!(
+            parse_crispasr_language("lang=en\tconfidence=0.870357\tsource=ecapa\tfile=jfk.wav\n"),
+            Some("en".into())
+        );
+        assert_eq!(
+            parse_crispasr_language("lang=FR-fp\n"),
+            Some("fr-fp".into())
+        );
+        assert_eq!(parse_crispasr_language("lang=auto\n"), None);
+        assert_eq!(parse_crispasr_language("no language here\n"), None);
+    }
+
+    #[test]
+    fn cache_accepts_only_the_current_models() {
+        let metadata = |model_name: &str, translated: bool| VttMetadata {
+            source_language: Some("en".into()),
+            translated,
+            cue_count: 2,
+            model_name: model_name.into(),
+        };
+        assert!(is_current_cache(&metadata(MODEL_LABEL_COHERE, false)));
+        assert!(is_current_cache(&metadata(MODEL_LABEL_HYBRID, true)));
+        assert!(!is_current_cache(&metadata(
+            "Whisper Large-v3 + Hy-MT3 7B",
+            true
+        )));
+        assert!(!is_current_cache(&metadata(MODEL_LABEL_HYBRID, false)));
+        assert!(!is_current_cache(&metadata("", false)));
     }
 }

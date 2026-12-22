@@ -40,7 +40,7 @@ const imageItem: FileItem = {
 
 const sampleVtt = `WEBVTT
 
-NOTE orvian-lang=en orvian-translated=true orvian-cues=2 orvian-model=Whisper_Large-v3+Hy-MT3_7B
+NOTE orvian-lang=en orvian-translated=true orvian-cues=2 orvian-model=Cohere_Transcribe_2_Nano_Q8_+_Hy-MT3_1.8B_Q8
 
 1
 00:00:00.500 --> 00:00:03.000
@@ -171,7 +171,7 @@ describe('AI French subtitles', () => {
       file_name: 'demo.mp4',
       stage: 'transcribing',
       percent: 42,
-      detail: 'Transcription (Whisper Large-v3)… 42%',
+      detail: 'Transcription (Cohere Transcribe 2 Nano Q8)…',
       error: null,
       info: null,
     });
@@ -181,7 +181,7 @@ describe('AI French subtitles', () => {
     expect(layer.className).toContain('z-40');
     expect(layer.className).not.toContain('z-50');
     expect(screen.getByText('demo.mp4')).toBeInTheDocument();
-    expect(screen.getByText(/42%/)).toBeInTheDocument();
+    expect(layer.querySelector('[style*="scaleX(0.42)"]')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Annuler la génération des sous-titres/i }));
     expect(invokeMock).toHaveBeenCalledWith('cancel_subtitle_job', { fileId: 700 });
@@ -196,7 +196,7 @@ describe('AI French subtitles', () => {
           source_language: 'en',
           translated: true,
           cue_count: 2,
-          model_name: 'Whisper Large-v3 + Hy-MT3 7B',
+          model_name: 'Cohere Transcribe 2 Nano Q8 + Hy-MT3 1.8B Q8',
         };
       }
       if (cmd === 'get_subtitle_vtt') {

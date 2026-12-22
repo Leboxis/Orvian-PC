@@ -1,41 +1,10 @@
 use crate::error::AppError;
-use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cue {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct WhisperJson {
-    #[serde(default)]
-    result: WhisperResultMeta,
-    #[serde(default)]
-    transcription: Vec<WhisperSegment>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct WhisperResultMeta {
-    #[serde(default)]
-    language: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct WhisperSegment {
-    #[serde(default)]
-    offsets: WhisperOffsets,
-    #[serde(default)]
-    text: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct WhisperOffsets {
-    #[serde(default)]
-    from: i64,
-    #[serde(default)]
-    to: i64,
 }
 
 fn is_non_speech_artifact(text: &str) -> bool {
@@ -66,26 +35,59 @@ fn normalize_cue_text(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Parses `whisper-cli -oj` JSON into `(detected_language, cleaned_cues)`.
-pub fn parse_whisper_json(raw_json: &str) -> Result<(String, Vec<Cue>), AppError> {
-    let parsed: WhisperJson = serde_json::from_str(raw_json)
-        .map_err(|e| AppError::Io(format!("Sortie Whisper JSON invalide : {e}")))?;
-    let lang = parsed.result.language.trim().to_ascii_lowercase();
-    let mut cues: Vec<Cue> = Vec::new();
+fn parse_vtt_timestamp(raw: &str) -> Option<u64> {
+    let mut parts = raw.trim().split(':');
+    let hours = parts.next()?.parse::<u64>().ok()?;
+    let minutes = parts.next()?.parse::<u64>().ok()?;
+    let seconds_and_millis = parts.next()?;
+    if parts.next().is_some() || minutes >= 60 {
+        return None;
+    }
+    let (seconds, millis) = seconds_and_millis
+        .split_once('.')
+        .or_else(|| seconds_and_millis.split_once(','))?;
+    let seconds = seconds.parse::<u64>().ok()?;
+    if seconds >= 60 || millis.len() != 3 || !millis.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let millis = millis.parse::<u64>().ok()?;
+    Some(((hours * 60 + minutes) * 60 + seconds) * 1000 + millis)
+}
+
+pub fn parse_crispasr_vtt(raw_vtt: &str) -> Result<Vec<Cue>, AppError> {
+    if !raw_vtt.trim_start().starts_with("WEBVTT") {
+        return Err(AppError::Io("Sortie VTT CrispASR invalide.".into()));
+    }
+
+    let lines: Vec<&str> = raw_vtt.lines().collect();
+    let mut cues = Vec::new();
     let mut last_norm = String::new();
     let mut repeat_run = 0usize;
+    let mut index = 0usize;
 
-    for seg in parsed.transcription {
-        let start_ms = seg.offsets.from.max(0) as u64;
-        let end_ms = seg.offsets.to.max(0) as u64;
-        if end_ms <= start_ms {
+    while index < lines.len() {
+        let Some((start, end)) = lines[index].trim().split_once(" --> ") else {
+            index += 1;
+            continue;
+        };
+        let start_ms = parse_vtt_timestamp(start).ok_or_else(|| {
+            AppError::Io(format!("Horodatage CrispASR invalide : {}", start.trim()))
+        })?;
+        let end_ms = parse_vtt_timestamp(end).ok_or_else(|| {
+            AppError::Io(format!("Horodatage CrispASR invalide : {}", end.trim()))
+        })?;
+        index += 1;
+
+        let mut text_lines = Vec::new();
+        while index < lines.len() && !lines[index].trim().is_empty() {
+            text_lines.push(lines[index].trim());
+            index += 1;
+        }
+        let text = normalize_cue_text(&text_lines.join(" "));
+        if end_ms <= start_ms || is_non_speech_artifact(&text) {
             continue;
         }
-        let text = normalize_cue_text(&seg.text);
-        if is_non_speech_artifact(&text) {
-            continue;
-        }
-        // Suppress common Whisper hallucination loops (identical cue repeated 3+ times).
+
         let key = text.to_lowercase();
         if key == last_norm {
             repeat_run += 1;
@@ -102,22 +104,8 @@ pub fn parse_whisper_json(raw_json: &str) -> Result<(String, Vec<Cue>), AppError
             text,
         });
     }
-    Ok((lang, cues))
-}
 
-/// Parses `whisper_print_progress_callback: progress =  42%` lines from stderr.
-pub fn parse_whisper_progress(chunk: &str) -> Option<u8> {
-    let mut latest = None;
-    for part in chunk.split(['\r', '\n']) {
-        if let Some(idx) = part.find("progress =") {
-            let rest = part[idx + "progress =".len()..].trim();
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(pct) = digits.parse::<u8>() {
-                latest = Some(pct.min(100));
-            }
-        }
-    }
-    latest
+    Ok(cues)
 }
 
 /// Soft-wraps subtitle text into at most two balanced lines for comfortable reading.
@@ -210,7 +198,7 @@ pub fn parse_vtt_metadata(vtt: &str) -> VttMetadata {
     let mut source_language = None;
     let mut translated = false;
     let mut cue_count = None;
-    let mut model_name = String::from("Whisper Large-v3");
+    let mut model_name = String::new();
 
     for line in vtt.lines().take(12) {
         let trimmed = line.trim();
@@ -250,30 +238,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_whisper_json_filters_artifacts_and_hallucinations() {
-        let sample = r#"{
-            "result": { "language": "EN" },
-            "transcription": [
-                { "offsets": { "from": 0, "to": 1200 }, "text": "  [BLANK_AUDIO] " },
-                { "offsets": { "from": 1200, "to": 3500 }, "text": " Hello   world. " },
-                { "offsets": { "from": 3500, "to": 5000 }, "text": "♪ ♪" },
-                { "offsets": { "from": 5000, "to": 6000 }, "text": "Thank you." },
-                { "offsets": { "from": 6000, "to": 7000 }, "text": "Thank you." },
-                { "offsets": { "from": 7000, "to": 8000 }, "text": "Thank you." },
-                { "offsets": { "from": 9000, "to": 9000 }, "text": "Zero length" }
-            ]
-        }"#;
-        let (lang, cues) = parse_whisper_json(sample).unwrap();
-        assert_eq!(lang, "en");
-        assert_eq!(cues.len(), 3);
-        assert_eq!(cues[0].text, "Hello world.");
-        assert_eq!(cues[1].text, "Thank you.");
-        assert_eq!(cues[2].text, "Thank you.");
+    fn parses_crispasr_vtt_and_filters_artifacts() {
+        let sample = "WEBVTT\n\n00:00:00.320 --> 00:00:09.620\nAnd so, my fellow Americans,\nask not what your country can do\n\n00:00:09.620 --> 00:00:10.480\nfor your country.\n\n00:00:10.480 --> 00:00:11.000\n[BLANK_AUDIO]\n\n00:00:11.000 --> 00:00:11.000\nZero length\n";
+        let cues = parse_crispasr_vtt(sample).unwrap();
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].start_ms, 320);
+        assert_eq!(cues[0].end_ms, 9620);
+        assert_eq!(
+            cues[0].text,
+            "And so, my fellow Americans, ask not what your country can do"
+        );
+        assert_eq!(cues[1].text, "for your country.");
+    }
+
+    #[test]
+    fn suppresses_repeated_crispasr_hallucinations() {
+        let sample = "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nThank you.\n\n00:00:01.000 --> 00:00:02.000\nThank you.\n\n00:00:02.000 --> 00:00:03.000\nThank you.\n\n00:00:03.000 --> 00:00:04.000\nThank you.\n";
+        let cues = parse_crispasr_vtt(sample).unwrap();
+        assert_eq!(cues.len(), 2);
+    }
+
+    #[test]
+    fn rejects_invalid_crispasr_output() {
+        assert!(parse_crispasr_vtt("not webvtt").is_err());
+        assert!(parse_crispasr_vtt("WEBVTT\n\n00:00:00.000 --> invalid\nText\n").is_err());
     }
 
     #[test]
     fn wraps_long_french_subtitle_into_two_balanced_lines() {
-        let text = "Aujourd'hui nous allons tester notre nouveau générateur de sous-titres IA local.";
+        let text =
+            "Aujourd'hui nous allons tester notre nouveau générateur de sous-titres IA local.";
         let wrapped = wrap_subtitle_line(text, 44);
         let lines: Vec<&str> = wrapped.lines().collect();
         assert_eq!(lines.len(), 2);
@@ -295,7 +289,12 @@ mod tests {
                 text: "Ceci est rapide et précis.".into(),
             },
         ];
-        let vtt = render_vtt(&cues, "en", true, "Whisper_Large-v3+Hy-MT3-7B");
+        let vtt = render_vtt(
+            &cues,
+            "en",
+            true,
+            "Cohere_Transcribe_2_Nano_Q8_+_Hy-MT3_1.8B_Q8",
+        );
         assert!(vtt.starts_with("WEBVTT\n\n"));
         assert!(vtt.contains("00:00:01.200 --> 00:00:03.450"));
         assert!(vtt.contains("00:01:01.500 --> 01:01:01.005"));
@@ -303,19 +302,15 @@ mod tests {
         assert_eq!(meta.source_language.as_deref(), Some("en"));
         assert!(meta.translated);
         assert_eq!(meta.cue_count, 2);
-        assert_eq!(meta.model_name, "Whisper Large-v3+Hy-MT3-7B");
+        assert_eq!(
+            meta.model_name,
+            "Cohere Transcribe 2 Nano Q8 + Hy-MT3 1.8B Q8"
+        );
     }
 
     #[test]
-    fn parses_whisper_progress_lines() {
-        assert_eq!(
-            parse_whisper_progress("whisper_print_progress_callback: progress =  5%"),
-            Some(5)
-        );
-        assert_eq!(
-            parse_whisper_progress("foo\rwhisper_print_progress_callback: progress = 100%"),
-            Some(100)
-        );
-        assert_eq!(parse_whisper_progress("unrelated log"), None);
+    fn legacy_metadata_has_no_current_model_name() {
+        let meta = parse_vtt_metadata("WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nBonjour\n");
+        assert!(meta.model_name.is_empty());
     }
 }
