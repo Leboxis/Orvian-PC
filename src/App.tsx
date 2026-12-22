@@ -58,10 +58,13 @@ async function fetchFreshFolderItems(
   destId: number,
   orderBy: string,
   orderDir: string,
-): Promise<FileItem[]> {
+): Promise<FileItem[] | null> {
   // Do not use the displayed or cached page as proof that a name is absent.
   // Follow the server cursor until the directory check is complete.
   const first = await api.listFolder(destId, orderBy, orderDir, true);
+  // A missing index is not an empty directory. Let the server apply its
+  // conflict policy instead of showing a popup based on incomplete data.
+  if (first === null || first === undefined) return null;
   const items = [...first.files];
   let cursor = first.cursor;
   let hasMore = first.has_more;
@@ -269,13 +272,18 @@ export default function App() {
           ? (st.breadcrumbs.at(-1)?.name ?? st.rootFolder.name)
           : st.rootFolder.name;
 
-      let existingItems: FileItem[];
+      let existingItems: FileItem[] | null;
       try {
         existingItems = await fetchFreshFolderItems(destId, st.sortBy, st.sortDir);
       } catch (err) {
         useDriveStore.getState().setApiError({
           message: `Impossible de vérifier les doublons avant l'envoi : ${toErrorMessage(err)}`,
         });
+        return;
+      }
+
+      if (existingItems === null) {
+        executeUpload(paths, destId, prefix);
         return;
       }
 

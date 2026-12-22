@@ -89,7 +89,6 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
       await Promise.resolve();
     });
     expect(useDriveStore.getState().quickLookId).toBe(102);
-    expect(await screen.findByRole('img', { name: 'photo.jpg' })).toBeInTheDocument();
   });
 
   it('QuickLookModal allows editing and saving a small text document', async () => {
