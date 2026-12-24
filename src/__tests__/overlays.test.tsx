@@ -84,10 +84,7 @@ describe('Task 8: QuickLookModal, CommandDock & TransferPill', () => {
     });
 
     render(<QuickLookModal items={[textHuge, imgFile]} onDownload={vi.fn()} />);
-    await act(async () => {
-      fireEvent.keyDown(window, { key: 'ArrowRight' });
-      await Promise.resolve();
-    });
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
     expect(useDriveStore.getState().quickLookId).toBe(102);
   });
 
