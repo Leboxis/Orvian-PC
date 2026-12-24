@@ -100,12 +100,12 @@ export const NavigationTabBar = memo(function NavigationTabBar({
   return (
     <div
       data-testid="navigation-tab-bar"
-      className="h-10 shrink-0 px-3 pt-1.5 flex items-end gap-1 border-b border-border-subtle bg-canvas select-none"
+      className="h-10 shrink-0 px-3 flex items-center gap-1.5 border-b border-border-subtle bg-canvas select-none"
     >
       <div
         role="tablist"
         aria-label="Onglets de navigation"
-        className="flex flex-1 min-w-0 items-end gap-1 overflow-x-auto overflow-y-hidden"
+        className="flex min-w-0 items-center gap-1 overflow-x-auto overflow-y-hidden"
       >
         {tabs.map((tab, index) => {
           const active = tab.id === activeTabId;
@@ -118,10 +118,10 @@ export const NavigationTabBar = memo(function NavigationTabBar({
               onDragStart={(event) => handleDragStart(event, tab.id)}
               onDragOver={handleDragOver}
               onDrop={(event) => handleDrop(event, tab.id)}
-              className={`group flex h-8 min-w-28 max-w-52 flex-1 items-center rounded-t-[9px] border border-b-0 transition-colors ${
+              className={`group flex h-7 w-32 shrink-0 items-center rounded-[9px] border transition-colors ${
                 active
                   ? 'bg-surface border-border-default text-ink'
-                  : 'bg-tray/60 border-transparent text-ink-secondary hover:bg-surface-hover hover:text-ink'
+                  : 'bg-tray/60 border-border-subtle text-ink-secondary hover:bg-surface-hover hover:text-ink'
               }`}
             >
               <button
@@ -135,7 +135,9 @@ export const NavigationTabBar = memo(function NavigationTabBar({
                 onClick={() => onActivate(tab.id)}
                 onAuxClick={(event) => handleAuxClick(event, tab.id)}
                 onKeyDown={(event) => handleTabKeyDown(event, index)}
-                className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--user-accent)] cursor-pointer"
+                className={`flex h-full min-w-0 flex-1 items-center gap-1.5 ${
+                  showCloseButtons ? 'pl-2.5 pr-1' : 'px-2.5'
+                } text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-[var(--user-accent)] cursor-pointer`}
               >
                 <TabIcon tab={tab} />
                 <span className="truncate text-[11.5px] font-medium">{title}</span>
@@ -147,7 +149,9 @@ export const NavigationTabBar = memo(function NavigationTabBar({
                   title={tabs.length === 1 ? 'Le dernier onglet reste ouvert' : `Fermer ${title}`}
                   disabled={tabs.length === 1}
                   onClick={() => onClose(tab.id)}
-                  className="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] text-ink-muted opacity-60 hover:bg-surface-active hover:text-ink hover:opacity-100 disabled:opacity-0 disabled:pointer-events-none cursor-pointer"
+                  className={`mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] text-ink-muted hover:bg-surface-active hover:text-ink hover:opacity-100 disabled:opacity-0 disabled:pointer-events-none cursor-pointer transition-opacity ${
+                    active ? 'opacity-60' : 'opacity-0 group-hover:opacity-60 group-focus-within:opacity-60'
+                  }`}
                 >
                   <IconX size={12} stroke={1.8} />
                 </button>
@@ -161,7 +165,7 @@ export const NavigationTabBar = memo(function NavigationTabBar({
         aria-label="Nouvel onglet"
         title="Nouvel onglet (Ctrl+T)"
         onClick={onNewTab}
-        className="mb-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] text-ink-secondary hover:bg-surface-hover hover:text-ink transition-colors cursor-pointer"
+        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] text-ink-secondary hover:bg-surface-hover hover:text-ink transition-colors cursor-pointer"
       >
         <IconPlus size={15} stroke={1.8} />
       </button>
