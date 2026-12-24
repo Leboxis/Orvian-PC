@@ -266,6 +266,7 @@ export const FileList = memo(function FileList({
   const excludedIds = useDriveStore((s) => s.excludedIds);
   const revealItemId = useDriveStore((s) => s.revealItemId);
   const loading = useDriveStore((s) => s.loading);
+  const authChecked = useDriveStore((s) => s.authChecked);
   const videoMeta = useDriveStore((s) => s.videoMeta);
   const fetchVideoMetadata = useDriveStore((s) => s.fetchVideoMetadata);
   const sortBy = useDriveStore((s) => s.sortBy);
@@ -438,7 +439,7 @@ export const FileList = memo(function FileList({
   if (items.length === 0) {
     return (
       <div className="h-full flex flex-col items-center justify-center text-ink-muted gap-2">
-        {loading || (hasMore && loadingMore) ? (
+        {!authChecked || loading || (hasMore && loadingMore) ? (
           <>
             <span className="h-6 w-6 rounded-full border-2 border-border-default border-t-[var(--user-accent)] animate-spin" />
             {hasMore && loadingMore && (
@@ -455,7 +456,7 @@ export const FileList = memo(function FileList({
             </span>
           </>
         )}
-        {!loading && !loadingMore && hasMore && onEndReached && (
+        {authChecked && !loading && !loadingMore && hasMore && onEndReached && (
           <button
             type="button"
             onClick={onEndReached}
