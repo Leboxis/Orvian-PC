@@ -573,6 +573,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       set({
         authenticated: true,
         authChecked: true,
+        loading: true,
         profile,
         driveInfo,
         categories: categories ?? [],
@@ -589,6 +590,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         set({
           authenticated: true,
           authChecked: true,
+          loading: false,
           apiError: {
             message: `Impossible de joindre kDrive : ${msg}`,
             retry: () => void get().bootstrap(),

@@ -234,6 +234,75 @@ describe('navigation par onglets', () => {
     expect(onReorder).toHaveBeenCalledWith('tab-a', 'tab-b');
   });
 
+  it('réorganise les onglets en cliquant-maintenant puis en glissant', () => {
+    const snapshot = captureNavigationTabSnapshot(useDriveStore.getState());
+    const tabs = [
+      { id: 'tab-a', snapshot },
+      {
+        id: 'tab-b',
+        snapshot: {
+          ...snapshot,
+          breadcrumbs: [
+            { id: 1, name: 'Mon Drive' },
+            { id: 4002, name: 'Projets' },
+          ],
+        },
+      },
+    ];
+    const onReorder = vi.fn();
+    render(
+      <NavigationTabBar
+        tabs={tabs}
+        activeTabId="tab-a"
+        categories={[]}
+        showCloseButtons
+        onActivate={vi.fn()}
+        onClose={vi.fn()}
+        onNewTab={vi.fn()}
+        onReorder={onReorder}
+      />,
+    );
+
+    const tabA = screen.getByRole('tab', { name: 'Mon Drive' }).parentElement!;
+    const tabB = screen.getByRole('tab', { name: 'Projets' }).parentElement!;
+    vi.spyOn(tabA, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      right: 128,
+      width: 128,
+      top: 0,
+      bottom: 28,
+      height: 28,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(tabB, 'getBoundingClientRect').mockReturnValue({
+      left: 132,
+      right: 260,
+      width: 128,
+      top: 0,
+      bottom: 28,
+      height: 28,
+      x: 132,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    fireEvent(
+      tabA,
+      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: 60 }),
+    );
+    fireEvent(
+      tabA,
+      new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 210 }),
+    );
+    fireEvent(
+      tabA,
+      new MouseEvent('pointerup', { bubbles: true, cancelable: true, clientX: 210 }),
+    );
+    expect(onReorder).toHaveBeenCalledWith('tab-a', 'tab-b');
+  });
+
   it('ouvre un dossier dans un nouvel onglet avec Ctrl+clic ou le clic molette', () => {
     const folder: FileItem = {
       id: 4002,

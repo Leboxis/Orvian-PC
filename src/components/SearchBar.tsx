@@ -181,42 +181,38 @@ export function SearchBar() {
           <IconX size={13} stroke={1.75} />
         </button>
       )}
-      <div
-        role="group"
-        aria-label="Portée de la recherche"
-        className="flex items-center p-0.5 rounded-full bg-canvas/80 border border-border-subtle shrink-0"
+      <button
+        type="button"
+        aria-label={
+          isFolderScope
+            ? `Portée de la recherche : ${folderLabel} (cliquer pour tout le Drive)`
+            : `Portée de la recherche : tout le Drive (cliquer pour ${folderLabel})`
+        }
+        title={
+          isFolderScope
+            ? `Recherche dans ${folderLabel} — cliquer pour rechercher dans tout le Drive`
+            : `Recherche dans tout le Drive — cliquer pour limiter à ${folderLabel}`
+        }
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => selectScope(isFolderScope ? 'all' : 'folder')}
+        className={`h-[26px] flex items-center gap-1 px-2.5 rounded-full border text-[11px] font-medium transition-colors active:scale-95 cursor-pointer shrink-0 ${
+          isFolderScope
+            ? 'bg-surface border-border-subtle text-ink hover:bg-surface-hover'
+            : 'bg-[color-mix(in_srgb,var(--user-accent)_16%,transparent)] border-[color-mix(in_srgb,var(--user-accent)_40%,transparent)] text-[var(--user-accent)] hover:bg-[color-mix(in_srgb,var(--user-accent)_22%,transparent)]'
+        }`}
       >
-        <button
-          type="button"
-          aria-pressed={isFolderScope}
-          title={`Rechercher uniquement dans ${folderLabel}`}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => selectScope('folder')}
-          className={`h-[26px] flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-            isFolderScope
-              ? 'bg-[var(--user-accent)] text-white shadow-xs'
-              : 'text-ink-muted hover:text-ink'
-          }`}
-        >
-          <IconFolder size={12} stroke={1.9} />
-          <span>{folderLabel}</span>
-        </button>
-        <button
-          type="button"
-          aria-pressed={!isFolderScope}
-          title="Rechercher dans tout le Drive"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => selectScope('all')}
-          className={`h-[26px] flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-            !isFolderScope
-              ? 'bg-[var(--user-accent)] text-white shadow-xs'
-              : 'text-ink-muted hover:text-ink'
-          }`}
-        >
-          <IconWorld size={12} stroke={1.9} />
-          <span>Drive</span>
-        </button>
-      </div>
+        {isFolderScope ? (
+          <>
+            <IconFolder size={12} stroke={1.9} />
+            <span>{folderLabel}</span>
+          </>
+        ) : (
+          <>
+            <IconWorld size={12} stroke={1.9} />
+            <span>Drive</span>
+          </>
+        )}
+      </button>
     </div>
   );
 }

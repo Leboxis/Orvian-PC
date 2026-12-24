@@ -70,6 +70,24 @@ describe('Critical bug regression proofs', () => {
     expect(useDriveStore.getState().authenticated).toBe(false);
   });
 
+  it('bootstrap sets loading true before resolveDefaultRoot completes to avoid empty-folder flash', async () => {
+    vi.spyOn(api, 'authStatus').mockResolvedValue({ authenticated: true, drive_id: 871043 });
+    vi.spyOn(api, 'getProfile').mockResolvedValue({ id: 1, display_name: 'Test', email: 't@example.com', avatar: null });
+    vi.spyOn(api, 'getDriveInfo').mockResolvedValue({ id: 871043, name: 'kDrive', size: 0, used_size: 0 });
+    vi.spyOn(api, 'listCategories').mockResolvedValue([]);
+    vi.spyOn(api, 'getTrashCount').mockResolvedValue({ count: 0, files: 0, directories: 0 });
+    const resolveSpy = vi
+      .spyOn(useDriveStore.getState(), 'resolveDefaultRoot')
+      .mockImplementation(async () => {
+        expect(useDriveStore.getState().loading).toBe(true);
+      });
+
+    useDriveStore.setState({ authenticated: false, authChecked: false, loading: false, items: [] });
+    await useDriveStore.getState().bootstrap();
+
+    expect(resolveSpy).toHaveBeenCalledOnce();
+  });
+
   it('virtual selectAll resolves unloaded items and respects exclusions', async () => {
     const page1 = [
       { id: 1, name: 'a.jpg', type: 'file', has_thumbnail: true, is_favorite: true, categories: [] },
