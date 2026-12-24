@@ -74,10 +74,10 @@ pub fn is_visual_candidate(item: &CleanupFileItem) -> bool {
     )
 }
 
-/// Returns the IDs of files that already match an exact `hash` or `name + size` group.
+/// Returns only IDs backed by an identical content hash.
+/// A matching name and size is not proof that two files have the same content.
 pub fn exact_duplicate_ids(files: &[CleanupFileItem]) -> HashSet<u64> {
     let mut by_hash: HashMap<String, Vec<u64>> = HashMap::new();
-    let mut by_name_size: HashMap<(String, u64), Vec<u64>> = HashMap::new();
     let mut grouped = HashSet::new();
 
     for item in files {
@@ -89,19 +89,6 @@ pub fn exact_duplicate_ids(files: &[CleanupFileItem]) -> HashSet<u64> {
         }
     }
     for ids in by_hash.values() {
-        if ids.len() >= 2 {
-            grouped.extend(ids.iter().copied());
-        }
-    }
-
-    for item in files {
-        if item.size == 0 || grouped.contains(&item.id) {
-            continue;
-        }
-        let key = (item.name.trim().to_lowercase(), item.size);
-        by_name_size.entry(key).or_default().push(item.id);
-    }
-    for ids in by_name_size.values() {
         if ids.len() >= 2 {
             grouped.extend(ids.iter().copied());
         }
@@ -226,8 +213,9 @@ pub fn has_min_common_words(a: &HashSet<String>, b: &HashSet<String>, min_words:
 
 /// Groups duplicate files across 3 tiers without duplicating any file across groups:
 /// 1. Exact content `hash` (`size > 0`)
-/// 2. Exact case-insensitive `name + size` (`size > 0`)
+/// 2. Unverified case-insensitive `name + size` candidates (`size > 0`)
 /// 3. Visual thumbnail dHash similarity `>= min_similarity_pct` AND >= 2 meaningful common words
+/// Name/size candidates are display-only: their content has not been compared.
 pub fn build_duplicate_groups(
     files: Vec<CleanupFileItem>,
     visual_hashes: &HashMap<u64, u64>,
@@ -279,10 +267,20 @@ pub fn build_duplicate_groups(
         });
     }
 
-    // Phase 2: Name (case-insensitive) + exact size
+    // Phase 2: Name (case-insensitive) + exact size. These are candidates,
+    // not verified duplicates; do not claim 100% similarity or reclaimable space.
     let mut by_name_size: HashMap<(String, u64), Vec<u64>> = HashMap::new();
     for item in by_id.values() {
-        if item.size == 0 {
+        if item.size == 0
+            || item
+                .hash
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some()
+        {
+            // Hash matches were handled in phase 1. A known but unmatched hash
+            // must not be paired again using only its name and size.
             continue;
         }
         let key = (item.name.trim().to_lowercase(), item.size);
@@ -307,13 +305,12 @@ pub fn build_duplicate_groups(
             continue;
         }
         sort_group_items(&mut items);
-        let reclaimable_bytes = items.iter().skip(1).map(|i| i.size).fold(0u64, u64::saturating_add);
         seq += 1;
         groups.push(DuplicateGroup {
             id: format!("name-{seq}"),
             match_kind: "name_size".into(),
-            similarity_pct: 100,
-            reclaimable_bytes,
+            similarity_pct: 0,
+            reclaimable_bytes: 0,
             items,
         });
     }
@@ -506,7 +503,7 @@ mod tests {
             // Hash duplicate (different names, same hash)
             make_item(1, "photo_orig.png", 1000, 100, Some("xxh3:aaa")),
             make_item(2, "photo_renamed.png", 1000, 300, Some("xxh3:aaa")),
-            // Name + size duplicate (no hash)
+            // Name + size candidate only (no content hash)
             make_item(3, "Report.PDF", 500, 200, None),
             make_item(4, "report.pdf", 500, 400, None),
             // Visual duplicate (>= 90% AND >= 2 meaningful common words: vacances, plage)
@@ -547,7 +544,7 @@ mod tests {
             }
         }
 
-        // Sorted by reclaimable_bytes DESC: visual (2000) > hash (1000) > name_size (500)
+        // Sorted by reclaimable_bytes DESC: visual (2000) > hash (1000) > unverified candidate (0)
         assert_eq!(groups[0].match_kind, "visual");
         assert_eq!(groups[0].items[0].id, 6); // newest kept at index 0
         assert_eq!(groups[0].reclaimable_bytes, 2000);
@@ -560,8 +557,32 @@ mod tests {
 
         assert_eq!(groups[2].match_kind, "name_size");
         assert_eq!(groups[2].items[0].id, 4);
-        assert_eq!(groups[2].reclaimable_bytes, 500);
-        assert_eq!(groups[2].similarity_pct, 100);
+        assert_eq!(groups[2].reclaimable_bytes, 0);
+        assert_eq!(groups[2].similarity_pct, 0);
+    }
+
+    #[test]
+    fn name_size_without_hash_is_not_an_exact_duplicate() {
+        let files = vec![
+            make_item(1, "same.txt", 42, 100, None),
+            make_item(2, "SAME.txt", 42, 200, None),
+        ];
+
+        assert!(exact_duplicate_ids(&files).is_empty());
+        let groups = build_duplicate_groups(files, &HashMap::new(), 90);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].match_kind, "name_size");
+        assert_eq!(groups[0].similarity_pct, 0);
+        assert_eq!(groups[0].reclaimable_bytes, 0);
+
+        let different_content = vec![
+            make_item(3, "same.txt", 42, 100, Some("xxh3:a")),
+            make_item(4, "SAME.txt", 42, 200, Some("xxh3:b")),
+        ];
+        assert!(
+            build_duplicate_groups(different_content, &HashMap::new(), 90).is_empty(),
+            "different known content hashes must not become name/size candidates"
+        );
     }
 
     #[test]

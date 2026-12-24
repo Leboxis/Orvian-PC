@@ -547,8 +547,12 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     isPaginated = false;
   },
 
-  setSessionData: (profile, driveInfo) =>
-    set({ authenticated: true, authChecked: true, profile, driveInfo }),
+  setSessionData: (profile, driveInfo) => {
+    // Token onboarding also handles token replacement after an auth-required
+    // event. Reset all account-scoped memory before exposing the new session.
+    get().setAuthenticated(false);
+    set({ authenticated: true, authChecked: true, profile, driveInfo });
+  },
 
   bootstrap: async () => {
     const startSeq = viewRequestSeq;

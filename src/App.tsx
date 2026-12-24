@@ -56,6 +56,34 @@ function baseName(p: string): string {
   return parts[parts.length - 1] || p;
 }
 
+async function fetchFreshFolderItems(
+  destId: number,
+  orderBy: string,
+  orderDir: string,
+): Promise<FileItem[] | null> {
+  // Do not use the displayed or cached page as proof that a name is absent.
+  // Follow the server cursor until the directory check is complete.
+  const first = await api.listFolder(destId, orderBy, orderDir, true);
+  // A missing index is not an empty directory. Let the server apply its
+  // conflict policy instead of showing a popup based on incomplete data.
+  if (first === null || first === undefined) return null;
+  const items = [...first.files];
+  let cursor = first.cursor;
+  let hasMore = first.has_more;
+  const seenCursors = new Set<string>();
+  while (hasMore) {
+    if (!cursor || seenCursors.has(cursor)) {
+      throw new Error('la pagination du dossier est incomplète ou invalide');
+    }
+    seenCursors.add(cursor);
+    const page = await api.listFolderPage(destId, cursor, orderBy, orderDir, 1000);
+    items.push(...page.files);
+    cursor = page.cursor;
+    hasMore = page.has_more;
+  }
+  return items;
+}
+
 function newTransferId(prefix: string): string {
   const rnd =
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -217,6 +245,7 @@ export default function App() {
     targetFolderName: string;
     allPaths: string[];
     nonDuplicatePaths: string[];
+    duplicatePaths: string[];
     duplicateNames: string[];
     prefix: 'drop' | 'up';
   } | null>(null);
@@ -259,48 +288,54 @@ export default function App() {
           ? (st.breadcrumbs.at(-1)?.name ?? st.rootFolder.name)
           : st.rootFolder.name;
 
-      let existingItems: FileItem[] = [];
-      if (st.view === 'drive') {
-        existingItems = st.items;
-      } else {
-        try {
-          const cached = await api.getCachedFolder(destId, st.sortBy, st.sortDir);
-          if (cached?.files) {
-            existingItems = cached.files;
-          } else {
-            const page = await api.listFolder(destId, st.sortBy, st.sortDir, false);
-            existingItems = page.files;
-          }
-        } catch {
-          existingItems = [];
-        }
-      }
-
-      const existingNames = new Set(existingItems.map((item) => item.name.trim().toLowerCase()));
-      const duplicateNames: string[] = [];
-      const nonDuplicatePaths: string[] = [];
-      for (const p of paths) {
-        const name = baseName(p);
-        if (existingNames.has(name.trim().toLowerCase())) {
-          duplicateNames.push(name);
-        } else {
-          nonDuplicatePaths.push(p);
-        }
-      }
-
-      if (duplicateNames.length > 0) {
-        setPendingDuplicateUpload({
-          destId,
-          targetFolderName,
-          allPaths: paths,
-          nonDuplicatePaths,
-          duplicateNames,
-          prefix,
+      let existingItems: FileItem[] | null;
+      try {
+        existingItems = await fetchFreshFolderItems(destId, st.sortBy, st.sortDir);
+      } catch (err) {
+        useDriveStore.getState().setApiError({
+          message: `Impossible de vérifier les doublons avant l'envoi : ${toErrorMessage(err)}`,
         });
         return;
       }
 
-      executeUpload(paths, destId, prefix);
+      if (existingItems === null) {
+        executeUpload(paths, destId, prefix);
+        return;
+      }
+
+      const existingNames = new Set(existingItems.map((item) => item.name.trim().toLowerCase()));
+      const duplicateNames: string[] = [];
+      const duplicatePaths: string[] = [];
+      const nonDuplicatePaths: string[] = [];
+      for (const p of paths) {
+        const name = baseName(p);
+        const normalizedName = name.trim().toLowerCase();
+        if (existingNames.has(normalizedName)) {
+          duplicateNames.push(name);
+          duplicatePaths.push(p);
+        } else {
+          nonDuplicatePaths.push(p);
+          // Also detect two roots with the same basename in this batch.
+          existingNames.add(normalizedName);
+        }
+      }
+
+      if (duplicateNames.length === 0) {
+        executeUpload(paths, destId, prefix);
+        return;
+      }
+
+      // Never hold healthy files hostage to the duplicate confirmation.
+      executeUpload(nonDuplicatePaths, destId, prefix);
+      setPendingDuplicateUpload({
+        destId,
+        targetFolderName,
+        allPaths: paths,
+        nonDuplicatePaths,
+        duplicatePaths,
+        duplicateNames,
+        prefix,
+      });
     },
     [executeUpload],
   );
@@ -1712,21 +1747,16 @@ export default function App() {
         duplicateNames={pendingDuplicateUpload?.duplicateNames ?? []}
         totalCount={pendingDuplicateUpload?.allPaths.length ?? 0}
         onCancel={() => setPendingDuplicateUpload(null)}
+        nonDuplicateUploadStarted={
+          (pendingDuplicateUpload?.nonDuplicatePaths.length ?? 0) > 0
+        }
         onUploadAll={() => {
           if (!pendingDuplicateUpload) return;
-          const { allPaths, destId, prefix } = pendingDuplicateUpload;
+          const { duplicatePaths, destId, prefix } = pendingDuplicateUpload;
           setPendingDuplicateUpload(null);
-          executeUpload(allPaths, destId, prefix);
+          executeUpload(duplicatePaths, destId, prefix);
         }}
-        onSkipDuplicates={
-          pendingDuplicateUpload && pendingDuplicateUpload.nonDuplicatePaths.length > 0
-            ? () => {
-                const { nonDuplicatePaths, destId, prefix } = pendingDuplicateUpload;
-                setPendingDuplicateUpload(null);
-                executeUpload(nonDuplicatePaths, destId, prefix);
-              }
-            : undefined
-        }
+        onSkipDuplicates={() => setPendingDuplicateUpload(null)}
       />
 
       {authChecked && !authenticated && <TokenOnboardingModal />}

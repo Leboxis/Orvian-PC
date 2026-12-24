@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { api, type CacheStats, type PinnedSpace, type UserPreferences } from '../lib/tauri';
 import { clearLoadedThumbs } from '../lib/thumbState';
+import { getCacheGeneration, registerSessionResetHook } from './driveCache';
 import { useDriveStore } from './driveStore';
 
 export const DEFAULT_PREFS: UserPreferences = {
@@ -128,12 +129,16 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
   setPersonalizeOpen: (personalizeOpen) => set({ personalizeOpen }),
 
   loadPrefs: async () => {
+    const generation = getCacheGeneration();
     try {
       const [loadedPrefs, spaces, stats] = await Promise.all([
         api.getPreferences().catch(() => null),
         api.getPinnedSpaces().catch(() => []),
         api.getCacheStats().catch(() => ({ disk_bytes: 0, limit_mb: 512 })),
       ]);
+      // A slow response from the previous account must not repopulate the
+      // new session after the session-reset hook has cleared it.
+      if (generation !== getCacheGeneration()) return;
       const merged: UserPreferences = loadedPrefs
         ? {
             ...DEFAULT_PREFS,
@@ -154,7 +159,7 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
         .getState()
         .setViewMode(merged.default_view === 'list' ? 'list' : 'grid');
     } catch {
-      applyThemeAndAccent(DEFAULT_PREFS);
+      if (generation === getCacheGeneration()) applyThemeAndAccent(DEFAULT_PREFS);
     }
   },
 
@@ -245,3 +250,11 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
     await get().refreshCacheStats();
   },
 }));
+
+registerSessionResetHook(() => {
+  usePrefsStore.setState((state) => ({
+    pinnedSpaces: [],
+    cacheStats: { disk_bytes: 0, limit_mb: state.prefs.thumb_cache_mb },
+    personalizeOpen: false,
+  }));
+});

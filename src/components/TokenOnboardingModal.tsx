@@ -3,6 +3,7 @@ import { IconLoader2, IconShieldLock } from '@tabler/icons-react';
 import orvianLogo from '../assets/orvian-logo.png';
 import { api } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
+import { usePrefsStore } from '../stores/prefsStore';
 
 export function TokenOnboardingModal() {
   const [token, setToken] = useState('');
@@ -10,6 +11,7 @@ export function TokenOnboardingModal() {
   const [error, setError] = useState<string | null>(null);
   const setSessionData = useDriveStore((s) => s.setSessionData);
   const resolveDefaultRoot = useDriveStore((s) => s.resolveDefaultRoot);
+  const loadPrefs = usePrefsStore((s) => s.loadPrefs);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -22,6 +24,7 @@ export function TokenOnboardingModal() {
     try {
       const [profile, drive] = await api.authSaveToken(token.trim());
       setSessionData(profile, drive);
+      await loadPrefs();
       const cats = await api.listCategories().catch(() => []);
       useDriveStore.setState({ categories: cats ?? [] });
       await resolveDefaultRoot();
