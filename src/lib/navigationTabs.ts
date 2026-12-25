@@ -134,9 +134,7 @@ export function navigationTabTitle(
     case 'trash':
       return snapshot.trashBreadcrumbs.at(-1)?.name ?? 'Corbeille';
     case 'search':
-      return snapshot.searchQuery.trim()
-        ? `Recherche : ${snapshot.searchQuery.trim()}`
-        : 'Recherche';
+      return snapshot.searchQuery.trim() || 'Recherche';
     case 'categories': {
       if (snapshot.activeCategoryIds.length === 0) return 'Catégories';
       const names = snapshot.activeCategoryIds

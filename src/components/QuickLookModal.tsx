@@ -397,7 +397,12 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
 
   if (isVideo) {
     return (
-      <div className="fixed inset-0 z-50 bg-black flex items-center justify-center">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={item.name}
+        className="fixed inset-0 z-50 bg-black flex items-center justify-center"
+      >
         {loading && !info ? (
           <IconLoader2 size={28} stroke={1.75} className="animate-spin text-white/70" />
         ) : loadError && !info ? (
@@ -458,7 +463,12 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
 
   if (kind === 'image') {
     return (
-      <div className="fixed inset-0 z-50 bg-black flex items-center justify-center">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={item.name}
+        className="fixed inset-0 z-50 bg-black flex items-center justify-center"
+      >
         {loading && !info ? (
           <IconLoader2 size={28} stroke={1.75} className="animate-spin text-white/70" />
         ) : loadError && !info ? (
@@ -521,6 +531,9 @@ function QuickLookModalContent({ items, onDownload }: QuickLookModalProps) {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={item.name}
       onClick={() => openQuickLook(null)}
       className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-6"
     >

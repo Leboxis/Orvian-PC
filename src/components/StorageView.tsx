@@ -236,6 +236,7 @@ const StorageOverview = memo(function StorageOverview() {
   const [hoveredCat, setHoveredCat] = useState<string | null>(null);
   const [selectedCat, setSelectedCat] = useState<string>('all');
   const cacheStats = usePrefsStore((s) => s.cacheStats);
+  const driveInfo = useDriveStore((s) => s.driveInfo);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -283,15 +284,14 @@ const StorageOverview = memo(function StorageOverview() {
     useDriveStore.setState({ quickLookId: file.id, quickLookAdHoc: file });
   }, []);
 
-  const usedPct =
-    data && data.drive_size > 0
-      ? Math.min(100, (data.used_size / data.drive_size) * 100)
-      : 0;
-  const freeBytes = data ? Math.max(0, data.drive_size - data.used_size) : 0;
-  const unaccountedBytes = data ? Math.max(0, data.used_size - data.analyzed_bytes) : 0;
+  const liveUsedSize = driveInfo && driveInfo.size > 0 ? driveInfo.used_size : (data?.used_size ?? 0);
+  const liveDriveSize = driveInfo && driveInfo.size > 0 ? driveInfo.size : (data?.drive_size ?? 0);
+  const usedPct = liveDriveSize > 0 ? Math.min(100, (liveUsedSize / liveDriveSize) * 100) : 0;
+  const freeBytes = Math.max(0, liveDriveSize - liveUsedSize);
+  const unaccountedBytes = data ? Math.max(0, liveUsedSize - data.analyzed_bytes) : 0;
   const coveragePct =
-    data && data.used_size > 0
-      ? Math.min(100, Math.round((data.analyzed_bytes / data.used_size) * 100))
+    data && liveUsedSize > 0
+      ? Math.min(100, Math.round((data.analyzed_bytes / liveUsedSize) * 100))
       : null;
 
   const nonEmptyCategories = useMemo(
@@ -361,10 +361,10 @@ const StorageOverview = memo(function StorageOverview() {
               </div>
               <div className="flex items-baseline gap-2.5 mt-1.5">
                 <span className="text-[32px] font-semibold tracking-[-0.03em] text-ink tabular-data leading-none">
-                  {formatBytes(data.used_size)}
+                  {formatBytes(liveUsedSize)}
                 </span>
                 <span className="text-[14px] text-ink-muted tabular-data">
-                  sur {formatBytes(data.drive_size)} ({usedPct.toFixed(1).replace('.', ',')}%)
+                  sur {formatBytes(liveDriveSize)} ({usedPct.toFixed(1).replace('.', ',')}%)
                 </span>
               </div>
             </div>
@@ -398,8 +398,8 @@ const StorageOverview = memo(function StorageOverview() {
             <div className="h-2.5 w-full rounded-full bg-surface-active overflow-hidden flex gap-[2px]">
               {nonEmptyCategories.map((cat) => {
                 const widthPct =
-                  data.drive_size > 0
-                    ? (cat.total_bytes / data.drive_size) * 100
+                  liveDriveSize > 0
+                    ? (cat.total_bytes / liveDriveSize) * 100
                     : data.analyzed_bytes > 0
                       ? (cat.total_bytes / data.analyzed_bytes) * 100
                       : 0;

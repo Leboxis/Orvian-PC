@@ -1079,7 +1079,7 @@ export default function App() {
         </div>
       </div>
 
-      {authenticated && (
+      {authenticated && view !== 'storage' && view !== 'trash' && (
         <UploadFab onImport={handleImport} reducedMotion={Boolean(reducedMotion)} />
       )}
 

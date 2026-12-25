@@ -78,7 +78,7 @@ export const Topbar = memo(function Topbar() {
       className="h-14 shrink-0 pl-4 pr-3 border-b border-border-subtle grid grid-cols-[1fr_auto_1fr] items-center gap-3 bg-canvas select-none"
     >
       <div
-        className="flex items-center gap-2 min-w-0 text-[13px] justify-self-start"
+        className="flex items-center gap-2 min-w-0 max-w-full pr-2 text-[13px] justify-self-start"
         data-tauri-drag-region="false"
       >
         <button

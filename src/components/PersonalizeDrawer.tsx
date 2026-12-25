@@ -711,6 +711,9 @@ function PersonalizeDrawerContent() {
       className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[3px] flex items-center justify-center p-4"
     >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Réglages"
         initial={reducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={

@@ -241,29 +241,36 @@ export const FileCard = memo(function FileCard({
             className="transition-transform duration-120 group-hover:scale-105"
           />
         ) : shouldAttemptThumb && !imgErr ? (
-          <img
-            ref={imgRef}
-            src={thumbKey}
-            alt={name}
-            loading="lazy"
-            decoding="async"
-            onLoad={(e) => {
-              markThumbLoaded(thumbKey);
-              setImgLoaded(true);
-              if (previewKind === 'video') {
-                const { naturalWidth, naturalHeight } = e.currentTarget;
-                if (naturalWidth > 0 && naturalHeight > 0) {
-                  useDriveStore
-                    .getState()
-                    .recordVideoOrientation(id, naturalWidth, naturalHeight);
+          <>
+            {!imgLoaded && (
+              <span className="opacity-55 pointer-events-none">
+                <FileGlyph name={name} />
+              </span>
+            )}
+            <img
+              ref={imgRef}
+              src={thumbKey}
+              alt={name}
+              loading="lazy"
+              decoding="async"
+              onLoad={(e) => {
+                markThumbLoaded(thumbKey);
+                setImgLoaded(true);
+                if (previewKind === 'video') {
+                  const { naturalWidth, naturalHeight } = e.currentTarget;
+                  if (naturalWidth > 0 && naturalHeight > 0) {
+                    useDriveStore
+                      .getState()
+                      .recordVideoOrientation(id, naturalWidth, naturalHeight);
+                  }
                 }
-              }
-            }}
-            onError={() => setImgErr(true)}
-            className={`w-full h-full object-cover transition-opacity duration-150 ${
-              imgLoaded ? 'opacity-100' : 'opacity-0'
-            }`}
-          />
+              }}
+              onError={() => setImgErr(true)}
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-150 ${
+                imgLoaded ? 'opacity-100' : 'opacity-0'
+              }`}
+            />
+          </>
         ) : (
           <FileGlyph name={name} />
         )}
