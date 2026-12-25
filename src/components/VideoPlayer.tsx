@@ -155,17 +155,29 @@ export function VideoPlayer({
     void api
       .getSubtitleVtt(fileId)
       .then((raw) => {
-        if (cancelled || !raw) return;
+        if (cancelled) return;
+        if (!raw) {
+          if (autoEnableSubtitlesRef.current) {
+            autoEnableSubtitlesRef.current = false;
+            setAutoEnableSubtitles(false);
+          }
+          return;
+        }
         const parsed = parseVtt(raw);
         setSubtitleCues(parsed);
         setSubtitlesLoadedFor(fileId);
-        if (autoEnableSubtitlesRef.current && parsed.length > 0) {
+        if (autoEnableSubtitlesRef.current) {
           autoEnableSubtitlesRef.current = false;
           setAutoEnableSubtitles(false);
-          setSubtitlesEnabled(true);
+          if (parsed.length > 0) setSubtitlesEnabled(true);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled && autoEnableSubtitlesRef.current) {
+          autoEnableSubtitlesRef.current = false;
+          setAutoEnableSubtitles(false);
+        }
+      })
       .finally(() => {
         if (vttFetchInflightRef.current === fileId) {
           vttFetchInflightRef.current = null;
@@ -222,15 +234,19 @@ export function VideoPlayer({
   // Bind src and start playback strictly inside a committed effect on a connected
   // DOM node so speculative/discarded React Suspense renders can never spawn a
   // detached ghost <video> playing audio in the background.
+  const shouldAutoPlayRef = useRef(true);
+
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !v.isConnected || !activeSrc) return;
+    const autoPlay = shouldAutoPlayRef.current;
+    shouldAutoPlayRef.current = true;
     v.pause();
     v.src = activeSrc;
     v.muted = mutedRef.current;
     v.volume = volumeRef.current;
     v.playbackRate = speedRef.current;
-    void v.play()?.catch(() => {});
+    if (autoPlay) void v.play()?.catch(() => {});
   }, [activeSrc]);
 
   // Release the media pipeline only on actual unmount (avoids redundant double v.load() when switching videos).
@@ -307,12 +323,16 @@ export function VideoPlayer({
       const v = videoRef.current;
       if (!v) return;
       if (isTranscodeStream) {
+        shouldAutoPlayRef.current = !v.paused;
         pendingTranscodeSeekRef.current = true;
         v.pause();
-        const base = activeSrc.replace(/&start=[^&]*/g, '');
+        const base = activeSrc.replace(/([?&])start=[^&]*(&?)/g, (_, p, s) =>
+          s ? p : '',
+        );
+        const sep = base.includes('?') ? '&' : '?';
         setSeekOffset(clamped);
         setCurrentTime(clamped);
-        setActiveSrc(`${base}&start=${clamped.toFixed(2)}`);
+        setActiveSrc(`${base}${sep}start=${clamped.toFixed(2)}`);
         return;
       }
       try {
@@ -438,8 +458,14 @@ export function VideoPlayer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
       if (e.key === ' ' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
         togglePlay();
@@ -773,12 +799,18 @@ export function VideoPlayer({
             aria-valuemax={Math.round(duration || 0)}
             aria-valuenow={Math.round(currentTime)}
             onPointerDown={(e) => {
+              if (e.button !== 0) return;
               e.preventDefault();
+              const pointerId = e.pointerId;
               scrubCleanupRef.current?.();
               setIsSeeking(true);
               seekFromPointerRef.current(e.clientX, false);
-              const move = (ev: PointerEvent) => seekFromPointerRef.current(ev.clientX, false);
+              const move = (ev: PointerEvent) => {
+                if (ev.pointerId !== pointerId) return;
+                seekFromPointerRef.current(ev.clientX, false);
+              };
               const finish = (ev: PointerEvent, commit: boolean) => {
+                if (ev.pointerId !== pointerId) return;
                 setIsSeeking(false);
                 if (commit) seekFromPointerRef.current(ev.clientX, true);
                 cleanup();

@@ -634,6 +634,7 @@ impl KDriveClient {
                 }
                 Ok(_) => {}
                 Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
+                Err(e) if cursor.is_some() => return Err(e),
                 Err(e) => {
                     failures += 1;
                     last_err = Some(e);

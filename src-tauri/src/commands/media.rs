@@ -56,6 +56,16 @@ pub async fn get_video_metadata(
         let app_bg = app.clone();
         let sem = probe_semaphore().clone();
         tokio::spawn(async move {
+            struct InflightProbeGuard(u64);
+            impl Drop for InflightProbeGuard {
+                fn drop(&mut self) {
+                    inflight_probes()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&self.0);
+                }
+            }
+            let _guard = InflightProbeGuard(fid);
             let _permit = sem.acquire_owned().await;
             if let Some(meta) = proxy.probe_video_meta(fid).await {
                 let _ = db.set_video_meta(fid, &meta);
@@ -67,10 +77,6 @@ pub async fn get_video_metadata(
                     },
                 );
             }
-            inflight_probes()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&fid);
         });
     }
 

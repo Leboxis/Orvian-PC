@@ -236,7 +236,7 @@ pub fn sanitize_filename(name: &str) -> String {
             }
         })
         .collect();
-    let trimmed = cleaned.trim().trim_end_matches('.');
+    let trimmed = cleaned.trim().trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if trimmed.is_empty() {
         return "download".to_string();
     }

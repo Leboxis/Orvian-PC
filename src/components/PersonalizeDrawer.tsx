@@ -81,6 +81,30 @@ function PersonalizeDrawerContent() {
     };
   }, []);
 
+  const clearPendingPrefKey = useCallback((key: keyof NonNullable<typeof pendingPrefsPatchRef.current>) => {
+    const pending = pendingPrefsPatchRef.current;
+    if (!pending || !(key in pending)) return;
+    const next = { ...pending };
+    delete next[key];
+    if (Object.keys(next).length === 0) {
+      pendingPrefsPatchRef.current = null;
+      if (prefsDebounceRef.current != null) {
+        window.clearTimeout(prefsDebounceRef.current);
+        prefsDebounceRef.current = null;
+      }
+    } else {
+      pendingPrefsPatchRef.current = next;
+    }
+  }, []);
+
+  const cancelPendingSpacesSave = useCallback(() => {
+    if (spacesDebounceRef.current != null) {
+      window.clearTimeout(spacesDebounceRef.current);
+      spacesDebounceRef.current = null;
+    }
+    pendingSpacesRef.current = null;
+  }, []);
+
   const debouncedUpdatePrefs = useCallback(
     (patch: Parameters<typeof updatePrefs>[0]) => {
       pendingPrefsPatchRef.current = { ...(pendingPrefsPatchRef.current ?? {}), ...patch };
@@ -315,7 +339,10 @@ function PersonalizeDrawerContent() {
                         key={hex}
                         type="button"
                         aria-label={`Accent ${hex}`}
-                        onClick={() => void updatePrefs({ accent: hex })}
+                        onClick={() => {
+                          clearPendingPrefKey('accent');
+                          void updatePrefs({ accent: hex });
+                        }}
                         className={`w-7 h-7 rounded-full cursor-pointer transition-transform active:scale-90 ${
                           prefs.accent.toLowerCase() === hex.toLowerCase()
                             ? 'ring-2 ring-offset-2 ring-offset-[var(--bg-tray)] ring-white'
@@ -506,7 +533,10 @@ function PersonalizeDrawerContent() {
                   <button
                     type="button"
                     aria-label={`Retirer ${sp.label}`}
-                    onClick={() => void unpinFolder(sp.folder_id)}
+                    onClick={() => {
+                      cancelPendingSpacesSave();
+                      void unpinFolder(sp.folder_id);
+                    }}
                     className="text-ink-muted hover:text-rose-400 cursor-pointer"
                   >
                     <IconTrash size={14} stroke={1.75} />

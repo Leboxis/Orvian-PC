@@ -260,7 +260,9 @@ export default function App() {
       .uploadLocalPaths(txId, paths, destId, st.handleTransferEvent)
       .catch((err) => useDriveStore.getState().failTransfer(txId, toErrorMessage(err)))
       .finally(async () => {
+        if (!useDriveStore.getState().authenticated) return;
         await useDriveStore.getState().refreshAfterMutation({ invalidateFolderId: destId });
+        if (!useDriveStore.getState().authenticated) return;
         const refreshError = useDriveStore.getState().error;
         if (refreshError) {
           useDriveStore.getState().setApiError({
@@ -909,38 +911,41 @@ export default function App() {
         const prevIdx = idx < 0 ? 0 : Math.max(0, idx - step);
         const prev = st.visibleItems[prevIdx];
         if (prev) selectOnly(prev.id);
-      } else if (e.key === 'F2' && noMods && st.view !== 'trash' && store.focusedId != null) {
-        e.preventDefault();
-        const item = st.visibleItems.find((i) => i.id === store.focusedId);
-        if (!item) return;
-        setPromptModal({ mode: 'rename', item: { id: item.id, name: item.name } });
-      } else if (
-        (e.ctrlKey || e.metaKey) &&
-        e.shiftKey &&
-        st.view !== 'trash' &&
-        e.key.toLowerCase() === 'n'
-      ) {
-        e.preventDefault();
-        handleNewFolder();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
-        e.preventDefault();
-        store.selectAll(st.visibleItems);
-      } else if (e.key === 'Escape' && (store.selectedIds.size > 0 || store.selectAllMode)) {
-        store.clearSelection();
-      } else if (e.key === 'Delete' && (store.selectedIds.size > 0 || store.selectAllMode)) {
-        void store.resolveSelectedItems(st.visibleItems).then((resolved) => {
-          const targets = resolved.map((i) => ({ id: i.id, name: i.name }));
-          if (targets.length > 0) {
-            setPendingTrash({
-              items: targets,
-              permanent:
-                st.view === 'trash' ||
-                (st.view === 'search' &&
-                  (store.searchScope === 'trash' ||
-                    (store.searchScope === 'folder' && store.searchOrigin?.view === 'trash'))),
-            });
-          }
-        });
+      } else {
+        const inTrash =
+          st.view === 'trash' ||
+          (st.view === 'search' &&
+            (store.searchScope === 'trash' ||
+              (store.searchScope === 'folder' && store.searchOrigin?.view === 'trash')));
+        if (e.key === 'F2' && noMods && !inTrash && store.focusedId != null) {
+          e.preventDefault();
+          const item = st.visibleItems.find((i) => i.id === store.focusedId);
+          if (!item) return;
+          setPromptModal({ mode: 'rename', item: { id: item.id, name: item.name } });
+        } else if (
+          (e.ctrlKey || e.metaKey) &&
+          e.shiftKey &&
+          !inTrash &&
+          e.key.toLowerCase() === 'n'
+        ) {
+          e.preventDefault();
+          handleNewFolder();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+          e.preventDefault();
+          store.selectAll(st.visibleItems);
+        } else if (e.key === 'Escape' && (store.selectedIds.size > 0 || store.selectAllMode)) {
+          store.clearSelection();
+        } else if (e.key === 'Delete' && (store.selectedIds.size > 0 || store.selectAllMode)) {
+          void store.resolveSelectedItems(st.visibleItems).then((resolved) => {
+            const targets = resolved.map((i) => ({ id: i.id, name: i.name }));
+            if (targets.length > 0) {
+              setPendingTrash({
+                items: targets,
+                permanent: inTrash,
+              });
+            }
+          });
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1473,8 +1478,15 @@ export default function App() {
                 useDriveStore.getState().optimisticFavorite(ids, nextFav);
                 const req =
                   ids.length > 1
-                    ? api.setItemsFavorite(ids, nextFav)
-                    : api.toggleFavorite(ctxMenu.item.id, nextFav);
+                    ? api.setItemsFavorite(ids, nextFav).then((res) => {
+                        if (res?.failed?.length) {
+                          useDriveStore.getState().setApiError({
+                            message: `${res.failed.length} élément(s) n'ont pas pu être mis à jour.`,
+                          });
+                          void useDriveStore.getState().refreshCurrent();
+                        }
+                      })
+                    : api.toggleFavorite(ids[0], nextFav);
                 void req.catch((err) => {
                   useDriveStore.getState().setApiError({
                     message: `Impossible de modifier les favoris : ${toErrorMessage(err)}`,
@@ -1504,7 +1516,7 @@ export default function App() {
                 const req =
                   ids.length > 1
                     ? api.setItemsCategory(ids, catId, assign)
-                    : api.setItemCategory(ctxMenu.item.id, catId, assign);
+                    : api.setItemCategory(ids[0], catId, assign);
                 void req.catch((err) => {
                   useDriveStore.getState().setApiError({
                     message: `Impossible d'appliquer la catégorie : ${toErrorMessage(err)}`,

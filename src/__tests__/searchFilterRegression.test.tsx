@@ -41,6 +41,7 @@ describe('recherche et pagination — régressions UI', () => {
     invokeMock.mockReset();
     useDriveStore.setState({
       view: 'drive',
+      authChecked: true,
       items: [],
       loading: false,
       loadingMore: false,

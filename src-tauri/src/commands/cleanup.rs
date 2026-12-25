@@ -82,6 +82,7 @@ fn cleanup_report_cache() -> &'static Mutex<Option<CleanupReport>> {
 }
 
 pub(super) fn invalidate_cleanup_report_cache() {
+    cancel_active_cleanup_token(active_cleanup_cancel());
     if let Ok(mut guard) = cleanup_report_cache().lock() {
         *guard = None;
     }
@@ -115,6 +116,7 @@ struct DirScanOutcome {
     files: Vec<CleanupFileItem>,
     total_entries: usize,
     failed: bool,
+    page_truncated: bool,
     error: Option<AppError>,
 }
 
@@ -216,6 +218,7 @@ pub async fn scan_drive_cleanup(
                             files: Vec::new(),
                             total_entries: 0,
                             failed: true,
+                            page_truncated: false,
                             error: None,
                         };
                     }
@@ -227,6 +230,7 @@ pub async fn scan_drive_cleanup(
                 let mut files = Vec::new();
                 let mut total_entries: usize = 0;
                 let mut failed = false;
+                let mut page_truncated = false;
                 let mut error: Option<AppError> = None;
                 let mut pages = 0u32;
 
@@ -237,6 +241,7 @@ pub async fn scan_drive_cleanup(
                     }
                     pages += 1;
                     if pages > 50 {
+                        page_truncated = true;
                         break;
                     }
                     match client
@@ -292,6 +297,7 @@ pub async fn scan_drive_cleanup(
                     files,
                     total_entries,
                     failed,
+                    page_truncated,
                     error,
                 }
             });
@@ -321,6 +327,9 @@ pub async fn scan_drive_cleanup(
         }
 
         scanned_dirs += 1;
+        if outcome.page_truncated {
+            truncated = true;
+        }
 
         if !outcome.failed {
             if !outcome.task.is_root && outcome.total_entries == 0 {

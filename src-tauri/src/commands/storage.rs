@@ -357,7 +357,7 @@ pub async fn save_upscaled_local(
 }
 
 fn sanitize_upscaled_filename(name: &str) -> Result<String, AppError> {
-    let trimmed = name.trim().trim_end_matches('.');
+    let trimmed = name.trim().trim_end_matches(|c: char| c == '.' || c.is_whitespace());
     if trimmed.is_empty()
         || trimmed == "."
         || trimmed == ".."

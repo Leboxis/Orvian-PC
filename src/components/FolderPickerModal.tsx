@@ -7,7 +7,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { motion, useReducedMotion } from 'motion/react';
-import { api, type FileItem } from '../lib/tauri';
+import { api, type FileItem, type PagedFiles } from '../lib/tauri';
 
 interface FolderPickerModalProps {
   open: boolean;
@@ -37,7 +37,14 @@ export function FolderPickerModal({
   const [error, setError] = useState<string | null>(null);
   const reducedMotion = useReducedMotion();
 
-  const excludedSet = useMemo(() => new Set(excludedIds), [excludedIds]);
+  const excludedKey = useMemo(
+    () => (excludedIds.length === 0 ? '' : [...excludedIds].sort((a, b) => a - b).join(',')),
+    [excludedIds],
+  );
+  const excludedSet = useMemo(
+    () => new Set(excludedKey ? excludedKey.split(',').map(Number) : []),
+    [excludedKey],
+  );
   const currentDir = trail[trail.length - 1] ?? rootFolder;
 
   useEffect(() => {
@@ -52,23 +59,34 @@ export function FolderPickerModal({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void api
-      .listFolder(currentDir.id, 'name', 'asc')
-      .then((page) => {
-        if (cancelled) return;
-        const dirs = (page?.files ?? []).filter(
-          (f) => f.type === 'dir' && !excludedSet.has(f.id),
-        );
-        setFolders(dirs);
-      })
-      .catch((err) => {
+    void (async () => {
+      try {
+        const dirs: FileItem[] = [];
+        const seen = new Set<number>();
+        let cursor: string | null = null;
+        for (let i = 0; i < 20; i++) {
+          const page: PagedFiles = cursor
+            ? await api.listFolderPage(currentDir.id, cursor, 'name', 'asc')
+            : await api.listFolder(currentDir.id, 'name', 'asc');
+          if (cancelled) return;
+          for (const f of page?.files ?? []) {
+            if (f.type === 'dir' && !excludedSet.has(f.id) && !seen.has(f.id)) {
+              seen.add(f.id);
+              dirs.push(f);
+            }
+          }
+          if (!page?.has_more || !page.cursor || page.cursor === cursor) break;
+          cursor = page.cursor;
+        }
+        if (!cancelled) setFolders(dirs);
+      } catch (err) {
         if (cancelled) return;
         setError(err instanceof Error ? err.message : String(err));
         setFolders([]);
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };

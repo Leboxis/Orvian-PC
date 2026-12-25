@@ -90,6 +90,10 @@ export function ContextMenu({
 
   useEffect(() => {
     const close = () => onCloseRef.current();
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
+      onCloseRef.current();
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -99,12 +103,12 @@ export function ContextMenu({
     };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', close, true);
+    window.addEventListener('scroll', onScroll, true);
     window.addEventListener('blur', close);
     return () => {
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('blur', close);
     };
   }, []);

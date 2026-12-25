@@ -86,7 +86,16 @@ export const NavigationTabBar = memo(function NavigationTabBar({
   const prevCountRef = useRef(tabs.length);
   const dragRef = useRef<PointerDragState | null>(null);
   const suppressClickRef = useRef(false);
+  const suppressResetTimerRef = useRef<number | null>(null);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (suppressResetTimerRef.current != null) {
+        window.clearTimeout(suppressResetTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const added = tabs.length > prevCountRef.current;
@@ -120,6 +129,10 @@ export const NavigationTabBar = memo(function NavigationTabBar({
     if (event.button !== 0 || tabs.length < 2) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('[data-tab-close="true"]')) return;
+    if (suppressResetTimerRef.current != null) {
+      window.clearTimeout(suppressResetTimerRef.current);
+      suppressResetTimerRef.current = null;
+    }
     suppressClickRef.current = false;
     dragRef.current = {
       id,
@@ -170,6 +183,17 @@ export const NavigationTabBar = memo(function NavigationTabBar({
         // Ignore if capture was already released.
       }
       setDraggingId(null);
+      if (event.type === 'pointercancel') {
+        suppressClickRef.current = false;
+      } else {
+        if (suppressResetTimerRef.current != null) {
+          window.clearTimeout(suppressResetTimerRef.current);
+        }
+        suppressResetTimerRef.current = window.setTimeout(() => {
+          suppressResetTimerRef.current = null;
+          suppressClickRef.current = false;
+        }, 0);
+      }
     }
     dragRef.current = null;
   };

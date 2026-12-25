@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { api, type SubtitleInfo, type SubtitleProgressEvent, type SubtitleStage } from '../lib/tauri';
 import { registerSessionResetHook } from './driveCache';
 
+let resetSeq = 0;
+
 export interface SubtitleJob {
   fileId: number;
   fileName: string;
@@ -73,6 +75,7 @@ export const useSubtitleStore = create<SubtitleState>((set, get) => ({
   },
 
   startGeneration: async (fileId, fileName) => {
+    const seq = resetSeq;
     const existing = get().jobs[fileId];
     if (existing && isSubtitleJobRunning(existing.stage)) {
       return null;
@@ -95,6 +98,7 @@ export const useSubtitleStore = create<SubtitleState>((set, get) => ({
     }));
     try {
       const cached = await api.startSubtitleGeneration(fileId, fileName);
+      if (seq !== resetSeq) return null;
       if (cached) {
         get().applyProgress({
           file_id: fileId,
@@ -109,6 +113,7 @@ export const useSubtitleStore = create<SubtitleState>((set, get) => ({
       }
       return null;
     } catch (err) {
+      if (seq !== resetSeq) return null;
       const msg = err instanceof Error ? err.message : String(err);
       get().applyProgress({
         file_id: fileId,
@@ -144,7 +149,10 @@ export const useSubtitleStore = create<SubtitleState>((set, get) => ({
     });
   },
 
-  reset: () => set({ jobs: {}, ready: {} }),
+  reset: () => {
+    resetSeq += 1;
+    set({ jobs: {}, ready: {} });
+  },
 }));
 
 registerSessionResetHook(() => useSubtitleStore.getState().reset());

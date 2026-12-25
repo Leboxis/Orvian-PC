@@ -255,10 +255,34 @@ async fn extract_zip(zip_path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> R
         .spawn()
         .map_err(|e| AppError::Io(format!("Extraction ZIP impossible (tar) : {e}")))?;
 
+    let stderr_task = child.stderr.take().map(|mut err| {
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            const MAX_STDERR_BYTES: usize = 64 * 1024;
+            let mut collected = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match err.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let remaining = MAX_STDERR_BYTES.saturating_sub(collected.len());
+                        if remaining > 0 {
+                            collected.extend_from_slice(&chunk[..n.min(remaining)]);
+                        }
+                    }
+                }
+            }
+            collected
+        })
+    });
+
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.start_kill();
             let _ = child.wait().await;
+            if let Some(task) = stderr_task {
+                task.abort();
+            }
             let _ = tokio::fs::remove_dir_all(&staging).await;
             return Err(AppError::Cancelled);
         }
@@ -269,17 +293,19 @@ async fn extract_zip(zip_path: &Path, dest_dir: &Path, cancel: &AtomicBool) -> R
     };
 
     if !status.success() {
-        let mut stderr_buf = Vec::new();
-        if let Some(mut err) = child.stderr.take() {
-            use tokio::io::AsyncReadExt;
-            let _ = err.read_to_end(&mut stderr_buf).await;
-        }
+        let stderr_buf = match stderr_task {
+            Some(task) => task.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
         let _ = tokio::fs::remove_dir_all(&staging).await;
         let stderr = String::from_utf8_lossy(&stderr_buf);
         return Err(AppError::Io(format!(
             "Extraction ZIP échouée : {}",
             stderr.trim()
         )));
+    }
+    if let Some(task) = stderr_task {
+        task.abort();
     }
 
     if dest_dir.exists() {

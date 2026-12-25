@@ -44,6 +44,7 @@ fn clear_session_caches(state: &AppState) -> Result<(), AppError> {
     state.subtitles.cancel_all();
     state.subtitles.clear_cache();
     state.client.invalidate_shuffle_cache();
+    state.proxy.clear_caches();
     state.folder_refreshes.clear();
     Ok(())
 }
@@ -1584,7 +1585,12 @@ pub async fn download_items(
 }
 
 fn is_blocked_executable_extension(path: &std::path::Path) -> bool {
-    let ext = path
+    let cleaned_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.trim_end_matches(|c: char| c == '.' || c.is_whitespace()))
+        .unwrap_or("");
+    let ext = std::path::Path::new(cleaned_name)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")

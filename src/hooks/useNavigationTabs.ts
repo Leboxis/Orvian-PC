@@ -4,7 +4,7 @@ import {
   restoreNavigationTabSnapshot,
   type NavigationTab,
 } from '../lib/navigationTabs';
-import { useDriveStore } from '../stores/driveStore';
+import { getIsPaginated, setIsPaginated, useDriveStore } from '../stores/driveStore';
 import type { BreadcrumbNode } from '../stores/driveTypes';
 
 let tabSequence = 0;
@@ -48,6 +48,7 @@ export function useNavigationTabs(enabled: boolean): NavigationTabsApi {
   const [activeTabId, setActiveTabId] = useState(() => tabs[0].id);
   const activeTabIdRef = useRef(activeTabId);
   const transitioningRef = useRef(false);
+  const tabPaginatedRef = useRef(new Map<string, boolean>());
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
   const authenticated = useDriveStore((state) => state.authenticated);
@@ -98,6 +99,7 @@ export function useNavigationTabs(enabled: boolean): NavigationTabsApi {
     const wasAuthenticated = wasAuthenticatedRef.current;
     wasAuthenticatedRef.current = authenticated;
     if (wasAuthenticated && !authenticated) {
+      tabPaginatedRef.current.clear();
       const fresh = makeTab();
       transitioningRef.current = true;
       commitTabs([fresh]);
@@ -113,6 +115,7 @@ export function useNavigationTabs(enabled: boolean): NavigationTabsApi {
       commitActiveTab(tab.id);
       const drive = useDriveStore.getState();
       drive.invalidatePendingRequests();
+      setIsPaginated(tabPaginatedRef.current.get(tab.id) ?? false);
       useDriveStore.setState(restoreNavigationTabSnapshot(tab.snapshot));
       transitioningRef.current = false;
       captureActiveTab();
@@ -128,6 +131,7 @@ export function useNavigationTabs(enabled: boolean): NavigationTabsApi {
       if (!target) return;
       const currentSnapshot = captureNavigationTabSnapshot(useDriveStore.getState());
       const currentId = activeTabIdRef.current;
+      tabPaginatedRef.current.set(currentId, getIsPaginated());
       commitTabs(
         tabsRef.current.map((tab) =>
           tab.id === currentId ? { ...tab, snapshot: currentSnapshot } : tab,
@@ -149,6 +153,7 @@ export function useNavigationTabs(enabled: boolean): NavigationTabsApi {
 
       const currentSnapshot = captureNavigationTabSnapshot(drive);
       const currentId = activeTabIdRef.current;
+      tabPaginatedRef.current.set(currentId, getIsPaginated());
       const fresh = { id: nextTabId(), snapshot: currentSnapshot };
       commitTabs([
         ...tabsRef.current.map((tab) =>
@@ -185,10 +190,12 @@ export function useNavigationTabs(enabled: boolean): NavigationTabsApi {
       const index = tabsRef.current.findIndex((tab) => tab.id === id);
       if (index < 0) return;
       if (id !== activeTabIdRef.current) {
+        tabPaginatedRef.current.delete(id);
         commitTabs(tabsRef.current.filter((tab) => tab.id !== id));
         return;
       }
 
+      tabPaginatedRef.current.delete(id);
       const currentSnapshot = captureNavigationTabSnapshot(useDriveStore.getState());
       const remaining = tabsRef.current
         .map((tab) => (tab.id === id ? { ...tab, snapshot: currentSnapshot } : tab))

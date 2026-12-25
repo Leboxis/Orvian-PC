@@ -92,6 +92,11 @@ impl HeadCache {
     fn is_fresh(&mut self, file_id: u64) -> bool {
         self.get_fresh(file_id).is_some()
     }
+
+    fn clear(&mut self) {
+        self.map.clear();
+        self.total_bytes = 0;
+    }
 }
 
 struct InflightPrewarmGuard {
@@ -190,6 +195,7 @@ impl ProxyState {
         method: reqwest::Method,
         range: Option<&str>,
     ) -> Result<reqwest::Response, StatusCode> {
+        let tok = self.client.token().ok_or(StatusCode::UNAUTHORIZED)?;
         let had_cached = self.get_cached_redirect(file_id).is_some();
         if had_cached {
             if let Some(signed_url) = self.get_cached_redirect(file_id) {
@@ -210,7 +216,6 @@ impl ProxyState {
             }
         }
 
-        let tok = self.client.token().ok_or(StatusCode::UNAUTHORIZED)?;
         let api_url = format!(
             "{}/2/drive/{DRIVE_ID}/files/{file_id}/download",
             self.client.base_url()
@@ -443,6 +448,24 @@ impl MediaProxy {
             state,
             runtime,
         })
+    }
+
+    pub fn clear_caches(&self) {
+        self.state
+            .redirect_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.state
+            .head_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.state
+            .internal_tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     pub fn warmup_connections(&self) {
@@ -1191,6 +1214,10 @@ async fn handle_media(
         return (StatusCode::FORBIDDEN, "Forbidden").into_response();
     }
 
+    if state.client.token().is_none() {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+
     if query.mode.as_deref() == Some("probe") {
         return handle_probe(&state, &method, file_id, &headers).await;
     }
@@ -1216,7 +1243,7 @@ async fn handle_media(
                     (Some(_), Some((s, e))) => (s, e),
                     (Some(_), None) => (u64::MAX, None),
                 };
-                if req_start < entry.bytes.len() as u64 {
+                if req_start < entry.bytes.len() as u64 && req_start < entry.total_size {
                     let max_end = entry.total_size.saturating_sub(1);
                     let eff_end = req_end_opt.unwrap_or(max_end).min(max_end);
                     let cached_len = entry.bytes.len() as u64;

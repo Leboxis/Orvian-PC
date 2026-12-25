@@ -303,11 +303,13 @@ async function resolveGlobalLocalSort(reqSeq: number): Promise<void> {
       return;
     }
     const sorted = sortItems(baseItems, latest.sortBy, latest.sortDir);
+    viewRequestSeq += 1;
     useDriveStore.setState({
       items: sorted,
       totalCount: res.key === null ? baseItems.length : res.items.length,
       totalCountComplete: true,
       filteredTotalCount: hasActiveClientFilter(latest) ? filtered.length : null,
+      loadingMore: false,
       hasMore: false,
       nextCursor: null,
     });
@@ -399,7 +401,16 @@ function flushPendingVideoMeta() {
 const batchUploadPaths = new Map<string, string[]>();
 const inFlightVideoOrientations = new Set<number>();
 let viewRequestSeq = 0;
+let sessionGeneration = 0;
 let isPaginated = false;
+
+export function getIsPaginated(): boolean {
+  return isPaginated;
+}
+
+export function setIsPaginated(value: boolean): void {
+  isPaginated = value;
+}
 
 export const useDriveStore = create<DriveState>((set, get) => ({
   authenticated: false,
@@ -462,6 +473,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       return;
     }
     viewRequestSeq += 1;
+    sessionGeneration += 1;
     isPaginated = false;
     clearMemoryCache();
     batchUploadPaths.clear();
@@ -937,7 +949,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       localFilter: '',
     });
     if (view === 'categories' && categoryId == null) {
+      const gen = sessionGeneration;
       const cats = await api.listCategories().catch(() => get().categories);
+      if (gen !== sessionGeneration) return;
       if (reqSeq === viewRequestSeq) {
         set({ categories: cats ?? [], items: [], loading: false, totalCount: null, totalCountKey: null });
       } else {
@@ -1188,9 +1202,14 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   },
 
   refreshTrashCount: async () => {
+    const gen = sessionGeneration;
+    const prevTrashCount = get().trashCount;
     try {
       const res = await api.getTrashCount();
+      if (gen !== sessionGeneration) return;
       if (res && typeof res.count === 'number') {
+        // Avoid restoring a stale non-zero count right after emptyTrash() resolved.
+        if (get().trashCount !== prevTrashCount && get().trashCount === 0 && res.count > 0) return;
         set({ trashCount: res.count });
       }
     } catch {
@@ -1947,8 +1966,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
         items: files,
         hasMore,
         nextCursor: cursor,
-        totalCount,
-        totalCountComplete: totalComplete,
+        ...(totalCount != null ? { totalCount, totalCountComplete: totalComplete } : {}),
         loading: false,
         error: null,
       });
@@ -1991,6 +2009,16 @@ export const useDriveStore = create<DriveState>((set, get) => ({
   applyViewTotal: (summary) => {
     const latest = get();
     if (latest.totalCountKey !== summary.key) return;
+    if (latest.view === 'search') {
+      const parsed = parseSearchQuery(latest.searchQuery);
+      if (
+        latest.searchClientMatch ||
+        parsed.branches.some((b) => b.phrases.length > 0) ||
+        parsed.excludes.length > 0
+      ) {
+        return;
+      }
+    }
     set({
       totalCount: summary.total,
       totalCountComplete: summary.complete,
@@ -2039,11 +2067,16 @@ export const useDriveStore = create<DriveState>((set, get) => ({
 
   failTransfer: (id, error) =>
     set((s) => {
+      batchUploadPaths.delete(id);
       const cur = s.transfers[id];
+      if (!cur && Object.keys(s.transfers).some((k) => k.startsWith(`${id}#`))) {
+        return s;
+      }
       return {
         transfers: {
           ...s.transfers,
           [id]: {
+            ...cur,
             id,
             name: cur?.name ?? 'Transfert',
             kind: cur?.kind ?? 'upload',
@@ -2224,6 +2257,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
       )
       .map((i) => i.id);
     if (missing.length === 0) return;
+    const gen = sessionGeneration;
     for (const id of missing) inFlightVideoOrientations.add(id);
     try {
       const { searchOrigin } = get();
@@ -2233,6 +2267,7 @@ export const useDriveStore = create<DriveState>((set, get) => ({
           (searchScope === 'trash' ||
             (searchScope === 'folder' && searchOrigin?.view === 'trash')));
       const resolved = await api.getVideoOrientations(missing, inTrash);
+      if (gen !== sessionGeneration) return;
       if (resolved && Object.keys(resolved).length > 0) {
         set((s) => ({
           videoOrientations: { ...s.videoOrientations, ...resolved },
@@ -2242,7 +2277,9 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     } catch {
       // ignore transient thumbnail errors
     } finally {
-      for (const id of missing) inFlightVideoOrientations.delete(id);
+      if (gen === sessionGeneration) {
+        for (const id of missing) inFlightVideoOrientations.delete(id);
+      }
     }
   },
 
@@ -2262,8 +2299,10 @@ export const useDriveStore = create<DriveState>((set, get) => ({
     const existing = get().videoMeta;
     const missing = fileIds.filter((id) => !existing[id]);
     if (missing.length === 0) return;
+    const gen = sessionGeneration;
     try {
       const resolved = await api.getVideoMetadata(missing);
+      if (gen !== sessionGeneration) return;
       if (resolved && Object.keys(resolved).length > 0) {
         set((s) => ({
           videoMeta: { ...s.videoMeta, ...resolved },
