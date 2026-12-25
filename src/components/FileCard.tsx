@@ -327,7 +327,7 @@ export const FileCard = memo(function FileCard({
       <div
         className={
           mosaic
-            ? 'mosaic-metadata absolute inset-x-0 bottom-0 z-10 min-w-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-3 pb-3 pt-10 text-left'
+            ? 'mosaic-metadata absolute inset-x-0 bottom-0 z-10 min-w-0 bg-gradient-to-t from-black/85 via-black/60 to-transparent px-3 pb-2 pt-4 text-left'
             : 'px-1.5 pt-1 pb-1.5 min-w-0 text-center'
         }
       >
@@ -336,6 +336,7 @@ export const FileCard = memo(function FileCard({
             mosaic ? 'text-white' : 'text-ink'
           }`}
           title={name}
+          style={{ textShadow: mosaic ? '0 1px 3px rgba(0,0,0,0.95)' : undefined }}
         >
           {name}
         </div>

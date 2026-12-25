@@ -10,6 +10,16 @@ export interface GridRow<T> {
   entries: GridRowEntry<T>[];
 }
 
+const MOSAIC_WIDE_SPAN = 16;
+const MOSAIC_BASE_SPAN = 11;
+
+export function getMosaicTrackCount(columns: number, rowIndex: number): number {
+  const cols = Number.isFinite(columns) ? Math.max(1, Math.floor(columns)) : 1;
+  if (cols === 1) return 1;
+  if (cols === 2) return rowIndex % 2 === 0 ? MOSAIC_WIDE_SPAN : MOSAIC_BASE_SPAN * 2;
+  return MOSAIC_WIDE_SPAN + MOSAIC_BASE_SPAN * (cols - 2);
+}
+
 function makeRow<T>(items: T[], spans: number[]): GridRow<T> {
   let column = 0;
   return {
@@ -45,10 +55,12 @@ export function packGridRows<T>(
   while (itemIndex < items.length) {
     let spans: number[];
     if (cols === 2) {
-      spans = rowIndex % 2 === 0 ? [2] : [1, 1];
+      spans = rowIndex % 2 === 0 ? [MOSAIC_WIDE_SPAN] : [MOSAIC_BASE_SPAN, MOSAIC_BASE_SPAN];
     } else {
       const wideIndex = rowIndex % 2 === 0 ? 0 : cols - 2;
-      spans = Array.from({ length: cols - 1 }, (_, index) => (index === wideIndex ? 2 : 1));
+      spans = Array.from({ length: cols - 1 }, (_, index) =>
+        index === wideIndex ? MOSAIC_WIDE_SPAN : MOSAIC_BASE_SPAN,
+      );
     }
 
     const rowItems = items.slice(itemIndex, itemIndex + spans.length);

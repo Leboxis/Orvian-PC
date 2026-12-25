@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { FileCard } from '../components/FileCard';
 import { FileGrid } from '../components/FileGrid';
 import { Sidebar } from '../components/Sidebar';
-import { getMosaicNavigationItem, packGridRows } from '../lib/gridLayout';
+import { getMosaicNavigationItem, getMosaicTrackCount, packGridRows } from '../lib/gridLayout';
 import { api, type Category, type FileItem } from '../lib/tauri';
 import { useDriveStore } from '../stores/driveStore';
 import { DEFAULT_PREFS, usePrefsStore } from '../stores/prefsStore';
@@ -50,26 +50,27 @@ describe('mosaic layout', () => {
     );
   });
 
-  it('alternates wide cards on the left and right with three columns', () => {
+  it('uses a 16:11 ratio and alternates wide cards on the left and right', () => {
     const rows = packGridRows(items, 3, 'mosaic');
-    expect(spans(rows).slice(0, 4)).toEqual([[2, 1], [1, 2], [2, 1], [1, 2]]);
-    expect(rows[0]?.entries.map((entry) => entry.column)).toEqual([0, 2]);
-    expect(rows[1]?.entries.map((entry) => entry.column)).toEqual([0, 1]);
+    expect(spans(rows).slice(0, 4)).toEqual([[16, 11], [11, 16], [16, 11], [11, 16]]);
+    expect(rows[0]?.entries.map((entry) => entry.column)).toEqual([0, 16]);
+    expect(rows[1]?.entries.map((entry) => entry.column)).toEqual([0, 11]);
   });
 
-  it.each([1, 2, 4, 7])('packs every item without gaps with %i columns', (cols) => {
+  it.each([1, 2, 3, 4, 5, 6, 7])('packs every item without gaps with %i columns', (cols) => {
     const rows = packGridRows(items, cols, 'mosaic');
     expect(rows.flatMap((row) => row.entries.map((entry) => entry.item.id))).toEqual(
       items.map((item) => item.id),
     );
     for (const [rowIndex, row] of rows.entries()) {
+      const trackCount = getMosaicTrackCount(cols, rowIndex);
       const usedColumns = row.entries.reduce((total, entry) => total + entry.span, 0);
-      if (rowIndex < rows.length - 1) expect(usedColumns).toBe(cols);
+      if (rowIndex < rows.length - 1) expect(usedColumns).toBe(trackCount);
       for (const entry of row.entries) {
         expect(entry.span).toBeGreaterThanOrEqual(1);
-        expect(entry.span).toBeLessThanOrEqual(cols);
+        expect(entry.span).toBeLessThanOrEqual(trackCount);
         expect(entry.column).toBeGreaterThanOrEqual(0);
-        expect(entry.column + entry.span).toBeLessThanOrEqual(cols);
+        expect(entry.column + entry.span).toBeLessThanOrEqual(trackCount);
       }
     }
   });
@@ -118,6 +119,11 @@ describe('mosaic integration', () => {
     expect(card).toHaveClass('ring-2');
     expect(card).not.toHaveClass('ring-inset');
     expect(screen.getByText('Banner.png')).toHaveClass('text-white');
+    expect(screen.getByText('Banner.png')).toHaveStyle({
+      textShadow: '0 1px 3px rgba(0,0,0,0.95)',
+    });
+    expect(screen.getByText('Banner.png').parentElement).toHaveClass('pt-4', 'pb-2');
+    expect(screen.getByText('Banner.png').parentElement).not.toHaveClass('pt-10');
     fireEvent.click(card);
     fireEvent.contextMenu(card, { clientX: 10, clientY: 20 });
     expect(onClick).toHaveBeenCalledWith(42, expect.anything());
@@ -150,15 +156,17 @@ describe('mosaic integration', () => {
     const firstCells = within(rows[0]!).getAllByRole('gridcell');
     const secondCells = within(rows[1]!).getAllByRole('gridcell');
     expect(firstCells.map((cell) => cell.parentElement?.style.gridColumn)).toEqual([
-      'span 2',
-      'span 1',
-      'span 1',
+      'span 16',
+      'span 11',
+      'span 11',
     ]);
     expect(secondCells.map((cell) => cell.parentElement?.style.gridColumn)).toEqual([
-      'span 1',
-      'span 1',
-      'span 2',
+      'span 11',
+      'span 11',
+      'span 16',
     ]);
+    expect(rows[0]?.style.gridTemplateColumns).toContain('repeat(38');
+    expect(rows[1]?.style.gridTemplateColumns).toContain('repeat(38');
     expect(firstCells[0]?.parentElement).toHaveAttribute('role', 'presentation');
 
     fireEvent.click(firstCells[0]!);

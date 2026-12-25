@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFolderOpen } from '@tabler/icons-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { classifyPreview } from '../lib/format';
-import { packGridRows, type GridVariant } from '../lib/gridLayout';
+import { getMosaicTrackCount, packGridRows, type GridVariant } from '../lib/gridLayout';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
 import { cancelVideoPrewarm, scheduleVideoPrewarm } from '../lib/videoPrewarm';
 import type { Category, FileItem } from '../lib/tauri';
@@ -434,6 +434,7 @@ export const FileGrid = memo(function FileGrid({
           {virtualRows.map((vRow) => {
             const row = rows[vRow.index];
             if (!row) return null;
+            const trackCount = mosaic ? getMosaicTrackCount(cols, vRow.index) : cols;
             return (
               <div
                 key={vRow.key}
@@ -448,7 +449,7 @@ export const FileGrid = memo(function FileGrid({
                   transform: `translate3d(0, ${vRow.start}px, 0)`,
                   contain: mosaic ? 'layout style' : 'layout style paint',
                   display: 'grid',
-                  gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                  gridTemplateColumns: `repeat(${trackCount}, minmax(0, 1fr))`,
                   gridTemplateRows: mosaic ? 'minmax(0, 1fr)' : undefined,
                   columnGap: `${gap}px`,
                   paddingBottom: `${gap}px`,
