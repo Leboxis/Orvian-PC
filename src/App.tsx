@@ -17,6 +17,7 @@ import { FolderColorModal } from './components/FolderColorModal';
 import { FolderPickerModal } from './components/FolderPickerModal';
 import { PromptModal } from './components/PromptModal';
 import { classifyPreview } from './lib/format';
+import { getMosaicNavigationItem } from './lib/gridLayout';
 import { matchesSearchQuery, parseSearchQuery } from './lib/searchQuery';
 import { prewarmVideoImmediate, warmProxySessionInfo } from './lib/videoPrewarm';
 import { useAutoLoadFilteredEmpty } from './hooks/useAutoLoadFilteredEmpty';
@@ -897,20 +898,32 @@ export default function App() {
       } else if (e.key === 'Enter' && noMods && !onInteractive && store.focusedId != null) {
         const item = st.visibleItems.find((i) => i.id === store.focusedId);
         if (item) handleOpenItem(item);
-      } else if ((e.key === 'ArrowRight' || e.key === 'ArrowDown') && noMods && !onInteractive) {
+      } else if (
+        ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.key) &&
+        noMods &&
+        !onInteractive
+      ) {
         e.preventDefault();
+        const direction = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+        if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && store.viewMode === 'mosaic') {
+          const next = getMosaicNavigationItem(
+            st.visibleItems,
+            store.focusedId,
+            store.visibleColumns,
+            direction,
+          );
+          if (next) selectOnly(next.id);
+          return;
+        }
         const idx = st.visibleItems.findIndex((i) => i.id === store.focusedId);
-        const step = e.key === 'ArrowDown' && store.viewMode === 'grid' ? store.visibleColumns : 1;
-        const nextIdx = idx < 0 ? 0 : Math.min(st.visibleItems.length - 1, idx + step);
+        const vertical = e.key === 'ArrowDown' || e.key === 'ArrowUp';
+        const step = vertical && store.viewMode === 'grid' ? store.visibleColumns : 1;
+        const nextIdx =
+          idx < 0
+            ? 0
+            : Math.max(0, Math.min(st.visibleItems.length - 1, idx + direction * step));
         const next = st.visibleItems[nextIdx];
         if (next) selectOnly(next.id);
-      } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowUp') && noMods && !onInteractive) {
-        e.preventDefault();
-        const idx = st.visibleItems.findIndex((i) => i.id === store.focusedId);
-        const step = e.key === 'ArrowUp' && store.viewMode === 'grid' ? store.visibleColumns : 1;
-        const prevIdx = idx < 0 ? 0 : Math.max(0, idx - step);
-        const prev = st.visibleItems[prevIdx];
-        if (prev) selectOnly(prev.id);
       } else {
         const inTrash =
           st.view === 'trash' ||
@@ -1043,8 +1056,9 @@ export default function App() {
                   }}
                 />
               </Suspense>
-            ) : viewMode === 'grid' ? (
+            ) : viewMode !== 'list' ? (
               <FileGrid
+                variant={viewMode}
                 items={visibleItems}
                 categories={categories}
                 inTrash={isTrashContext}

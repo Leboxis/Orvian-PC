@@ -142,7 +142,7 @@ export interface DriveState {
   videoQualityFilter: VideoQualityFilter;
   videoOrientations: Record<number, VideoOrientation>;
   videoMeta: Record<number, VideoMeta>;
-  viewMode: 'grid' | 'list';
+  viewMode: 'grid' | 'mosaic' | 'list';
   visibleColumns: number;
   selectedIds: Set<number>;
   selectAllMode: boolean;
@@ -225,7 +225,7 @@ export interface DriveState {
   resolveVisibleVideoOrientations: () => Promise<void>;
   applyVideoMeta: (fileId: number, meta: VideoMeta) => void;
   fetchVideoMetadata: (fileIds: number[]) => Promise<void>;
-  setViewMode: (mode: 'grid' | 'list') => void;
+  setViewMode: (mode: 'grid' | 'mosaic' | 'list') => void;
   setVisibleColumns: (columns: number) => void;
   setLocalFilter: (filter: string) => void;
   setSearchScope: (scope: SearchScope) => void;

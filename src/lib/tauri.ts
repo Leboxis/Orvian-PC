@@ -87,7 +87,7 @@ export interface UserPreferences {
   show_date: boolean;
   show_categories: boolean;
   show_extension: boolean;
-  default_view: 'grid' | 'list' | string;
+  default_view: 'grid' | 'mosaic' | 'list' | string;
   double_click_action: 'quicklook' | 'download_open' | string;
   conflict_policy: 'rename' | 'version' | 'error' | string;
   download_dir: string;

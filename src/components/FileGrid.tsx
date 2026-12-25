@@ -1,7 +1,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { IconAlertTriangle, IconFolderOpen } from '@tabler/icons-react';
+import { motion, useReducedMotion } from 'motion/react';
 import { classifyPreview } from '../lib/format';
+import { packGridRows, type GridVariant } from '../lib/gridLayout';
 import { preloadImageViewer, preloadVideoPlayer } from '../lib/preload';
 import { cancelVideoPrewarm, scheduleVideoPrewarm } from '../lib/videoPrewarm';
 import type { Category, FileItem } from '../lib/tauri';
@@ -13,6 +15,7 @@ import { SmoothScroll } from './SmoothScroll';
 const EMPTY_CAT_IDS: number[] = [];
 
 interface FileGridProps {
+  variant?: GridVariant;
   items: FileItem[];
   categories: Category[];
   inTrash?: boolean;
@@ -29,6 +32,7 @@ interface FileGridProps {
 }
 
 export const FileGrid = memo(function FileGrid({
+  variant = 'grid',
   items,
   categories,
   inTrash = false,
@@ -165,7 +169,10 @@ export const FileGrid = memo(function FileGrid({
 
   const gap = 12;
   const cols = Math.max(1, Math.floor((containerWidth + gap) / (cardWidth + gap)));
-  const rowCount = Math.ceil(items.length / cols);
+  const rows = useMemo(() => packGridRows(items, cols, variant), [items, cols, variant]);
+  const rowCount = rows.length;
+  const mosaic = variant === 'mosaic';
+  const reducedMotion = useReducedMotion();
 
   const setVisibleColumns = useDriveStore((s) => s.setVisibleColumns);
   useEffect(() => {
@@ -174,6 +181,7 @@ export const FileGrid = memo(function FileGrid({
 
   const estimatedRowHeight = useMemo(() => {
     const cardW = (containerWidth - gap * (cols - 1)) / cols;
+    if (mosaic) return Math.max(120, Math.round(cardW * 1.35 + gap));
     const thumbH =
       cardAspect === '1:1'
         ? cardW
@@ -191,6 +199,7 @@ export const FileGrid = memo(function FileGrid({
     cardAspect,
     showSize,
     showCategories,
+    mosaic,
   ]);
 
   const virtualizer = useVirtualizer({
@@ -205,11 +214,12 @@ export const FileGrid = memo(function FileGrid({
     cols: number;
     rowHeight: number;
     scrollKey: string | undefined;
+    mosaic: boolean;
   } | null>(null);
 
   useLayoutEffect(() => {
     const prev = prevLayoutRef.current;
-    prevLayoutRef.current = { cols, rowHeight: estimatedRowHeight, scrollKey };
+    prevLayoutRef.current = { cols, rowHeight: estimatedRowHeight, scrollKey, mosaic };
 
     virtualizer.measure();
 
@@ -217,7 +227,7 @@ export const FileGrid = memo(function FileGrid({
       scrollEl &&
       prev &&
       prev.scrollKey === scrollKey &&
-      (prev.cols !== cols || prev.rowHeight !== estimatedRowHeight) &&
+      (prev.cols !== cols || prev.rowHeight !== estimatedRowHeight || prev.mosaic !== mosaic) &&
       scrollEl.scrollTop > 0
     ) {
       const nextScrollTop = Math.max(
@@ -230,7 +240,7 @@ export const FileGrid = memo(function FileGrid({
         scrollEl.scrollTop = nextScrollTop;
       }
     }
-  }, [estimatedRowHeight, cols, containerWidth, scrollEl, scrollKey, virtualizer]);
+  }, [estimatedRowHeight, cols, containerWidth, scrollEl, scrollKey, virtualizer, mosaic]);
 
   useEffect(() => {
     if (revealItemId == null || !scrollEl) return;
@@ -239,7 +249,13 @@ export const FileGrid = memo(function FileGrid({
       if (!loading && items.length > 0) clearRevealItem();
       return;
     }
-    const rowIndex = Math.floor(idx / cols);
+    const rowIndex = rows.findIndex((row) =>
+      row.entries.some((entry) => entry.item.id === revealItemId),
+    );
+    if (rowIndex < 0) {
+      clearRevealItem();
+      return;
+    }
     selectOnly(revealItemId);
     let raf1 = 0;
     let raf2 = 0;
@@ -254,7 +270,7 @@ export const FileGrid = memo(function FileGrid({
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
     };
-  }, [revealItemId, items, cols, scrollEl, loading, virtualizer, selectOnly, clearRevealItem]);
+  }, [revealItemId, items, rows, scrollEl, loading, virtualizer, selectOnly, clearRevealItem]);
 
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -331,10 +347,10 @@ export const FileGrid = memo(function FileGrid({
     if (inTrash || firstVisibleRow < 0 || lastVisibleRow < firstVisibleRow) return;
     const videoIds: number[] = [];
     for (let rowIdx = firstVisibleRow; rowIdx <= lastVisibleRow; rowIdx++) {
-      const start = rowIdx * cols;
-      for (let idx = start; idx < Math.min(items.length, start + cols); idx++) {
-        const it = items[idx];
-        if (it && it.type !== 'dir' && (it.extension_type === 'video' || classifyPreview(it.name, it.mime_type) === 'video')) {
+      const row = rows[rowIdx];
+      if (!row) continue;
+      for (const { item: it } of row.entries) {
+        if (it.type !== 'dir' && (it.extension_type === 'video' || classifyPreview(it.name, it.mime_type) === 'video')) {
           videoIds.push(it.id);
         }
       }
@@ -344,7 +360,7 @@ export const FileGrid = memo(function FileGrid({
       void fetchVideoMetadata(videoIds);
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [firstVisibleRow, lastVisibleRow, cols, items, inTrash, fetchVideoMetadata]);
+  }, [firstVisibleRow, lastVisibleRow, rows, inTrash, fetchVideoMetadata]);
 
   if (error && items.length === 0) {
     return (
@@ -416,8 +432,8 @@ export const FileGrid = memo(function FileGrid({
           }}
         >
           {virtualRows.map((vRow) => {
-            const start = vRow.index * cols;
-            const rowItems = items.slice(start, start + cols);
+            const row = rows[vRow.index];
+            if (!row) return null;
             return (
               <div
                 key={vRow.key}
@@ -428,44 +444,56 @@ export const FileGrid = memo(function FileGrid({
                   top: 0,
                   left: 0,
                   width: '100%',
+                  height: mosaic ? `${estimatedRowHeight}px` : undefined,
                   transform: `translate3d(0, ${vRow.start}px, 0)`,
-                  contain: 'layout style paint',
+                  contain: mosaic ? 'layout style' : 'layout style paint',
                   display: 'grid',
                   gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                  gridTemplateRows: mosaic ? 'minmax(0, 1fr)' : undefined,
                   columnGap: `${gap}px`,
                   paddingBottom: `${gap}px`,
                 }}
               >
-                {rowItems.map((item) => (
-                  <FileCard
+                {row.entries.map(({ item, span }) => (
+                  <motion.div
                     key={item.id}
-                    id={item.id}
-                    name={item.name}
-                    kind={item.type}
-                    size={item.size ?? 0}
-                    hasThumbnail={item.has_thumbnail}
-                    isFavorite={item.is_favorite}
-                    color={item.color ?? null}
-                    categoryIds={catIdsById.get(item.id) ?? EMPTY_CAT_IDS}
-                    categoryMap={categoryMap}
-                    videoMeta={videoMeta[item.id]}
-                    inTrash={inTrash}
-                    aspect={cardAspect}
-                    showSize={showSize}
-                    showCategories={showCategories}
-                    showExtension={showExtension}
-                    priority
-                    selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
-                    focused={focusedId === item.id}
-                    onClick={handleCardClick}
-                    onAuxClick={handleCardAuxClick}
-                    onDoubleClick={handleCardDoubleClick}
-                    onContextMenu={handleCardContextMenu}
-                    onDropMove={onDropMove}
-                    onHoverDir={handleHoverDir}
-                    onHoverMedia={handleHoverMedia}
-                    onLeaveMedia={handleLeaveMedia}
-                  />
+                    role="presentation"
+                    layout={mosaic && !reducedMotion ? 'position' : undefined}
+                    layoutDependency={`${variant}-${cols}-${span}`}
+                    transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
+                    style={{ gridColumn: `span ${span}`, minWidth: 0, minHeight: 0 }}
+                    className={mosaic ? 'h-full' : undefined}
+                  >
+                    <FileCard
+                      variant={variant}
+                      id={item.id}
+                      name={item.name}
+                      kind={item.type}
+                      size={item.size ?? 0}
+                      hasThumbnail={item.has_thumbnail}
+                      isFavorite={item.is_favorite}
+                      color={item.color ?? null}
+                      categoryIds={catIdsById.get(item.id) ?? EMPTY_CAT_IDS}
+                      categoryMap={categoryMap}
+                      videoMeta={videoMeta[item.id]}
+                      inTrash={inTrash}
+                      aspect={cardAspect}
+                      showSize={showSize}
+                      showCategories={showCategories}
+                      showExtension={showExtension}
+                      priority
+                      selected={selectAllMode ? !excludedIds.has(item.id) : selectedIds.has(item.id)}
+                      focused={focusedId === item.id}
+                      onClick={handleCardClick}
+                      onAuxClick={handleCardAuxClick}
+                      onDoubleClick={handleCardDoubleClick}
+                      onContextMenu={handleCardContextMenu}
+                      onDropMove={onDropMove}
+                      onHoverDir={handleHoverDir}
+                      onHoverMedia={handleHoverMedia}
+                      onLeaveMedia={handleLeaveMedia}
+                    />
+                  </motion.div>
                 ))}
               </div>
             );

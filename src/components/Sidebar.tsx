@@ -6,6 +6,7 @@ import {
   IconHome,
   IconHomeFilled,
   IconLayout,
+  IconLayoutGrid,
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
   IconList,
@@ -210,13 +211,21 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
         {!collapsed && (
           <div className="flex items-center justify-between gap-1.5 px-0.5">
             <div className="relative flex items-center p-0.5 rounded-[10px] bg-tray border border-border-subtle">
-              {(['grid', 'list'] as const).map((mode) => {
+              {(
+                [
+                  { mode: 'grid', label: 'Vue grille', icon: IconLayout },
+                  { mode: 'mosaic', label: 'Vue mosaïque', icon: IconLayoutGrid },
+                  { mode: 'list', label: 'Vue liste', icon: IconList },
+                ] as const
+              ).map(({ mode, label, icon: Icon }) => {
                 const active = viewMode === mode;
                 return (
                   <button
                     key={mode}
                     type="button"
-                    aria-label={mode === 'grid' ? 'Vue grille' : 'Vue liste'}
+                    aria-label={label}
+                    aria-pressed={active}
+                    title={label}
                     onClick={() => setViewMode(mode)}
                     className={`relative z-10 w-7 h-7 flex items-center justify-center rounded-[8px] transition-colors cursor-pointer ${
                       active ? 'text-ink' : 'text-ink-muted hover:text-ink-secondary'
@@ -229,11 +238,7 @@ export const Sidebar = memo(function Sidebar({ onNewFolder }: SidebarProps) {
                         className="absolute inset-0 rounded-[8px] bg-surface-active -z-10"
                       />
                     )}
-                    {mode === 'grid' ? (
-                      <IconLayout size={15} stroke={1.75} />
-                    ) : (
-                      <IconList size={15} stroke={1.75} />
-                    )}
+                    <Icon size={15} stroke={1.75} />
                   </button>
                 );
               })}

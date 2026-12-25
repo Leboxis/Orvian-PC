@@ -28,6 +28,7 @@ export interface FileCardProps {
   categoryMap?: Map<number, Category>;
   videoMeta?: VideoMeta;
   inTrash?: boolean;
+  variant?: 'grid' | 'mosaic';
   aspect: string;
   showSize: boolean;
   showCategories: boolean;
@@ -101,6 +102,7 @@ export const FileCard = memo(function FileCard({
   categoryMap,
   videoMeta,
   inTrash = false,
+  variant = 'grid',
   aspect,
   showSize,
   showCategories,
@@ -125,6 +127,7 @@ export const FileCard = memo(function FileCard({
   const [imgErr, setImgErr] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(() => thumbWasLoaded(thumbKey));
   const [dragOver, setDragOver] = useState(false);
+  const mosaic = variant === 'mosaic';
 
   useLayoutEffect(() => {
     setImgErr(false);
@@ -153,6 +156,9 @@ export const FileCard = memo(function FileCard({
       }
     }
   }
+  const videoQuality = videoQualityLabel(videoMeta);
+  const videoDuration = formatVideoDuration(videoMeta?.duration_secs);
+  const hasVideoMeta = previewKind === 'video' && Boolean(videoQuality || videoDuration);
 
   return (
     <div
@@ -215,24 +221,30 @@ export const FileCard = memo(function FileCard({
         e.preventDefault();
         onContextMenu(id, e);
       }}
-      className={`group overflow-hidden rounded-[14px] bg-surface border flex flex-col transition-[background-color,border-color,transform] duration-120 active:scale-[0.98] cursor-pointer outline-none ${
+      className={`group overflow-hidden ${
+        mosaic ? 'relative h-full min-h-0 rounded-[16px]' : 'rounded-[14px]'
+      } bg-surface border flex flex-col transition-[background-color,border-color,transform] duration-120 active:scale-[0.98] cursor-pointer outline-none ${
         dragOver
           ? 'border-[var(--user-accent)] bg-surface-active'
           : selected
             ? 'border-[var(--user-accent)] bg-surface-active'
             : focused
-              ? 'border-border-strong bg-surface-hover'
+              ? `${mosaic ? 'ring-2 ring-[var(--user-accent)]' : ''} border-border-strong bg-surface-hover`
               : 'border-border-subtle hover:border-border-default hover:bg-surface-hover'
       }`}
     >
       <div
-        className={`relative w-full overflow-hidden flex items-center justify-center ${
-          aspect === '1:1'
-            ? 'aspect-square'
-            : aspect === '16:10'
-              ? 'aspect-[16/10]'
-              : 'aspect-[4/3]'
-        }`}
+        className={
+          mosaic
+            ? 'absolute inset-0 w-full h-full overflow-hidden flex items-center justify-center bg-tray'
+            : `relative w-full overflow-hidden flex items-center justify-center ${
+                aspect === '1:1'
+                  ? 'aspect-square'
+                  : aspect === '16:10'
+                    ? 'aspect-[16/10]'
+                    : 'aspect-[4/3]'
+              }`
+        }
       >
         {isDir ? (
           <IconFolderFilled
@@ -282,50 +294,83 @@ export const FileCard = memo(function FileCard({
         )}
 
         {showExtension && ext && (
-          <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-[5px] bg-canvas/85 text-[10px] font-semibold uppercase tracking-[0.04em] text-ink-secondary">
+          <span
+            className={`absolute px-1.5 py-0.5 rounded-[5px] text-[10px] font-semibold uppercase tracking-[0.04em] ${
+              mosaic
+                ? 'top-1.5 left-1.5 bg-black/65 text-white/85'
+                : 'bottom-1.5 left-1.5 bg-canvas/85 text-ink-secondary'
+            }`}
+          >
             {ext}
           </span>
         )}
 
-        {previewKind === 'video' && (() => {
-          const quality = videoQualityLabel(videoMeta);
-          const dur = formatVideoDuration(videoMeta?.duration_secs);
-          if (!quality && !dur) return null;
-          return (
-            <span className="pointer-events-none absolute bottom-1.5 right-1.5 px-1.5 py-[1px] rounded-[5px] bg-black/80 text-[10px] font-medium tabular-data text-white/95 flex items-center gap-1 leading-tight">
-              {quality && (
-                <span className="text-[9px] font-bold tracking-[0.03em] text-white/85">
-                  {quality}
-                </span>
-              )}
-              {quality && dur && <span className="opacity-45">·</span>}
-              {dur && <span>{dur}</span>}
-            </span>
-          );
-        })()}
+        {hasVideoMeta && (
+          <span
+            className={`pointer-events-none absolute px-1.5 py-[1px] rounded-[5px] bg-black/80 text-[10px] font-medium tabular-data text-white/95 flex items-center gap-1 leading-tight ${
+              mosaic
+                ? `${isFavorite ? 'top-9' : 'top-1.5'} right-1.5`
+                : 'bottom-1.5 right-1.5'
+            }`}
+          >
+            {videoQuality && (
+              <span className="text-[9px] font-bold tracking-[0.03em] text-white/85">
+                {videoQuality}
+              </span>
+            )}
+            {videoQuality && videoDuration && <span className="opacity-45">·</span>}
+            {videoDuration && <span>{videoDuration}</span>}
+          </span>
+        )}
       </div>
 
-      <div className="px-1.5 pt-1 pb-1.5 min-w-0 text-center">
-        <div className="text-[12px] font-medium text-ink truncate leading-tight" title={name}>
+      <div
+        className={
+          mosaic
+            ? 'mosaic-metadata absolute inset-x-0 bottom-0 z-10 min-w-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-3 pb-3 pt-10 text-left'
+            : 'px-1.5 pt-1 pb-1.5 min-w-0 text-center'
+        }
+      >
+        <div
+          className={`text-[12px] font-medium truncate leading-tight ${
+            mosaic ? 'text-white' : 'text-ink'
+          }`}
+          title={name}
+        >
           {name}
         </div>
         {showSize && (
           <div
             aria-hidden={isDir ? true : undefined}
-            className="mt-0.5 text-[10.5px] leading-tight text-ink-muted tabular-data truncate text-center"
+            className={`mt-0.5 text-[10.5px] leading-tight tabular-data truncate ${
+              mosaic ? 'text-white/85 text-left' : 'text-ink-muted text-center'
+            }`}
           >
             {!isDir ? formatBytes(size) : '\u00A0'}
           </div>
         )}
         {showCategories && (
-          <div className="mt-0.5 min-h-[12px] flex flex-nowrap items-center justify-center gap-1 overflow-hidden">
+          <div
+            className={`mt-0.5 min-h-[12px] flex flex-nowrap items-center gap-1 overflow-hidden ${
+              mosaic ? 'justify-start' : 'justify-center'
+            }`}
+          >
             {resolvedCats.map((cat) => (
               <span
                 key={cat.id}
-                className="px-1.5 py-[1px] rounded-full text-[8px] leading-[10px] font-medium truncate min-w-0"
+                className={`px-1.5 py-[1px] rounded-full text-[8px] leading-[10px] font-medium truncate min-w-0 ${
+                  mosaic ? 'text-white' : ''
+                }`}
                 style={{
-                  backgroundColor: cat.color ? `${cat.color}24` : 'var(--badge-neutral-bg)',
-                  color: cat.color || 'var(--badge-neutral-ink)',
+                  backgroundColor: mosaic
+                    ? 'rgba(0,0,0,0.65)'
+                    : cat.color
+                      ? `${cat.color}24`
+                      : 'var(--badge-neutral-bg)',
+                  color: mosaic ? undefined : cat.color || 'var(--badge-neutral-ink)',
+                  border: mosaic
+                    ? `1px solid ${cat.color || 'rgba(255,255,255,0.35)'}`
+                    : undefined,
                 }}
               >
                 {cat.name}

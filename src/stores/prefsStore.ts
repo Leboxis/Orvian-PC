@@ -157,7 +157,11 @@ export const usePrefsStore = create<PrefsState>((set, get) => ({
       });
       useDriveStore
         .getState()
-        .setViewMode(merged.default_view === 'list' ? 'list' : 'grid');
+        .setViewMode(
+          merged.default_view === 'list' || merged.default_view === 'mosaic'
+            ? merged.default_view
+            : 'grid',
+        );
     } catch {
       if (generation === getCacheGeneration()) applyThemeAndAccent(DEFAULT_PREFS);
     }

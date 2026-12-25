@@ -422,6 +422,7 @@ function PersonalizeDrawerContent() {
           rows: (
             [
               ['grid', 'Grille'],
+              ['mosaic', 'Mosaïque'],
               ['list', 'Liste'],
             ] as const
           ).map(([mode, label]) => ({

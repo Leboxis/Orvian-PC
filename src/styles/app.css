@@ -51,3 +51,10 @@ html, body, #root {
 ::view-transition-new(root) {
   z-index: 9999;
 }
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .mosaic-metadata {
+    background-image: none;
+    background-color: rgb(0 0 0 / 0.9);
+  }
+}
